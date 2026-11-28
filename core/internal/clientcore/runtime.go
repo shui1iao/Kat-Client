@@ -88,6 +88,7 @@ type Host struct {
 	state                    string
 	probes                   map[string]kernel.ProbeResult
 	history                  history
+	speed                    speedHistory
 	cancel                   context.CancelFunc
 	done                     chan struct{}
 	localReady               bool
@@ -195,6 +196,7 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 	}
 	histDone := make(chan error, 1)
 	go func() {
+		h.loadSpeedHistory()
 		histDone <- h.loadHistory()
 	}()
 	var de *Error
@@ -608,6 +610,7 @@ func (h *Host) startLocked() *Error {
 	h.probeCtx, h.probeCancel = context.WithCancel(context.Background())
 	h.resetManualLocked()
 	h.history.resetBaseline()
+	h.speed.resetBaseline()
 	h.state = "running"
 	b.start()
 	h.localReady = h.checkLocal()
@@ -653,6 +656,10 @@ func (h *Host) stopWithDrainLocked(drain time.Duration, allowTimeout bool) *Erro
 	e := h.server.Close(ctx)
 	h.sampleLocked(time.Now())
 	h.server = nil
+	h.speed.resetBaseline()
+	if h.speed.dirty {
+		_ = h.saveSpeedHistory(false)
+	}
 	h.connectionInstance = ""
 	h.bridge = nil
 	h.state = "stopped"
@@ -712,6 +719,7 @@ func (h *Host) Close() error {
 	if he := h.saveHistory(); he != nil && e == nil {
 		e = fail("history_save_failed", "traffic", "Cannot save history")
 	}
+	_ = h.saveSpeedHistory(true)
 	if h.release != nil {
 		h.release()
 		h.release = nil

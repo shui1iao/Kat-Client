@@ -54,7 +54,7 @@ func storeUDPTuple(q Query, id Identity) {
 	}
 	udpTupleCache.Lock()
 	defer udpTupleCache.Unlock()
-	if id.Status != "known" {
+	if id.Status != "known" && id.Status != "unknown" && id.Status != "denied" {
 		if udpTupleCache.m != nil {
 			delete(udpTupleCache.m, q.Source)
 		}

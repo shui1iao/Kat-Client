@@ -16,8 +16,6 @@ import { Connections } from './pages/Connections';
 import { Logs, type LogTab } from './pages/Logs';
 import { Dns, type DnsTab } from './pages/Dns';
 import { useClient } from './client/useClient';
-import { configurationMeta } from './client/daily';
-import { exitChain } from './client/display';
 import { useTheme } from './lib/theme';
 import { useSidebar } from './lib/sidebar';
 import { SelectPopover } from './components/SelectPopover';
@@ -110,29 +108,8 @@ export default function App() {
     setPage(p);
   };
 
-  const groups = c.source?.kernel.groups ?? [];
-  const nodes = c.status?.nodes?.length ?? c.source?.kernel.outbounds?.length ?? 0;
-  const subsCount = c.source?.subscriptions?.length ?? 0;
-  const chain = exitChain(c.status, c.source).map(c.label);
   const running = c.status?.runtime.state === 'running';
   const activeCount = running ? c.status?.connections?.active ?? c.status?.connections?.items?.length ?? 0 : 0;
-
-  const meta: Record<PageId, string> = {
-    overview: '',
-    connections: '', // count already shown on the 活跃 tab and the sidebar badge
-    dns: (() => {
-      // Same rule as the DNS page: `servers` list, or the legacy single `server`.
-      const d = c.source?.kernel?.dns;
-      const servers: unknown[] = Array.isArray(d?.servers) ? d.servers : typeof d?.server === 'string' && d.server ? [d.server] : [];
-      return servers.length > 0 && !(servers.length === 1 && servers[0] === 'system') ? `自定义上游 (${servers.length})` : '系统 DNS';
-    })(),
-    logs: '',
-    policies: `${groups.length} 组${chain.at(-1) ? ' · ' + chain.at(-1) : ''}`,
-    nodes: `${nodes} 个节点${subsCount ? ` · ${subsCount} 个订阅` : ''}`,
-    rules: `${(c.source?.kernel.routing?.rules?.length ?? 0) + 1} 条规则`,
-    config: configurationMeta(c.doc),
-    settings: '',
-  };
 
   return (
     <EditorSessionContext.Provider value={c.doc}>
@@ -165,7 +142,7 @@ export default function App() {
             }
           />
           <div className={'workspace' + (CAPPED_PAGES.includes(page) ? ' is-capped' + (page === 'overview' ? ' is-flush' : '') : '')}>
-            <TitleBar c={c} title={PAGE_LABEL[page]} meta={meta[page]} />
+            <TitleBar c={c} title={PAGE_LABEL[page]} />
             <main className="main">
               <div className={'content page-' + page}>
                 <CoreFaultBanner c={c} />

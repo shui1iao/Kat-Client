@@ -172,11 +172,39 @@ func (s *Server) ServeHTTPConnect(tunnelCtx context.Context, client net.Conn, ta
 
 type directDialConn struct {
 	net.Conn
-	f       *flow
-	up      meter
-	down    meter
-	done    func()
-	endOnce sync.Once
+	f        *flow
+	up       meter
+	down     meter
+	done     func()
+	stopMu   sync.Mutex
+	closed   bool
+	stopFlow func() bool
+	stopLife func() bool
+	endOnce  sync.Once
+}
+
+func (c *directDialConn) attachCancelers(fctx, clientLife context.Context) {
+	var sf, sl func() bool
+	if fctx != nil {
+		sf = context.AfterFunc(fctx, func() { _ = c.Close() })
+	}
+	if clientLife != nil {
+		sl = context.AfterFunc(clientLife, func() { _ = c.Close() })
+	}
+	c.stopMu.Lock()
+	if c.closed {
+		c.stopMu.Unlock()
+		if sf != nil {
+			sf()
+		}
+		if sl != nil {
+			sl()
+		}
+		return
+	}
+	c.stopFlow = sf
+	c.stopLife = sl
+	c.stopMu.Unlock()
 }
 
 func (c *directDialConn) Read(b []byte) (int, error) {
@@ -196,6 +224,17 @@ func (c *directDialConn) CloseWrite() error {
 }
 
 func (c *directDialConn) Close() error {
+	c.stopMu.Lock()
+	c.closed = true
+	sf, sl := c.stopFlow, c.stopLife
+	c.stopFlow, c.stopLife = nil, nil
+	c.stopMu.Unlock()
+	if sf != nil {
+		sf()
+	}
+	if sl != nil {
+		sl()
+	}
 	err := c.Conn.Close()
 	c.endOnce.Do(func() {
 		if c.f != nil {
@@ -241,11 +280,10 @@ func (s *Server) DialHTTPDirect(reqCtx context.Context, targetAddr string, p HTT
 	}
 	up, down := meters(fctx)
 	dc := &directDialConn{Conn: out, f: f, up: up, down: down, done: done}
+	var flowCtx context.Context
 	if f != nil && f.cancel != nil {
-		context.AfterFunc(fctx, func() { _ = dc.Close() })
+		flowCtx = fctx
 	}
-	if g.clientLife != nil {
-		context.AfterFunc(g.clientLife, func() { _ = dc.Close() })
-	}
+	dc.attachCancelers(flowCtx, g.clientLife)
 	return dc, nil
 }

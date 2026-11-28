@@ -383,6 +383,9 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 	}
 	c.rmu.Lock()
 	defer c.rmu.Unlock()
+	if len(c.pending) == 0 && c.rerr != nil {
+		return 0, c.rerr
+	}
 	if c.br == nil {
 		n := readBufSize2017
 		if c.s.m.v2022 {
@@ -398,6 +401,7 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 			c.rerr = e
 			c.pending = nil
 			c.rbuf = nil
+			c.br = nil
 			return 0, e
 		}
 	}
@@ -484,6 +488,29 @@ func (c *tcpConn) readPayload(length int) error {
 	}
 	c.pending, e = c.open(b)
 	return e
+}
+
+// Close closes the underlying transport and eagerly releases idle read/write buffers
+// without blocking if a concurrent Read or Write is in progress.
+func (c *tcpConn) Close() error {
+	err := c.Conn.Close()
+	if c.rmu.TryLock() {
+		if c.rerr == nil {
+			c.rerr = net.ErrClosed
+		}
+		c.pending = nil
+		c.rbuf = nil
+		c.br = nil
+		c.rmu.Unlock()
+	}
+	if c.wmu.TryLock() {
+		if c.werr == nil {
+			c.werr = net.ErrClosed
+		}
+		c.wbuf = nil
+		c.wmu.Unlock()
+	}
+	return err
 }
 
 // CloseWrite sends the header if needed, then half-closes the transport.

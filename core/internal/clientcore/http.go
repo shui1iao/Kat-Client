@@ -124,7 +124,7 @@ func newHTTPBridge(hp, sp int, sinks ...func(kernel.ClientLogEvent)) (*httpBridg
 		b.log = sinks[0]
 	}
 	b.setSOCKSPort(sp)
-	b.transport = &http.Transport{Proxy: nil, DialContext: b.dial, DisableCompression: true, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 30 * time.Second}
+	b.transport = &http.Transport{Proxy: nil, DialContext: b.dial, DisableCompression: true, MaxIdleConns: 16, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 30 * time.Second}
 	b.server = &http.Server{Handler: b, DisableGeneralOptionsHandler: true, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10, ErrorLog: log.New(io.Discard, "", 0)}
 	b.server.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 		if tc, ok := c.(*net.TCPConn); ok {

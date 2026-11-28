@@ -34,7 +34,54 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
   const s = c.status;
   const t = s?.traffic;
   const nowMs = Date.now();
-  const history = c.samples.filter((x) => x.at > nowMs - { '5m': 300000, '1h': 3600000, '12h': 43200000 }[range]);
+  const windowMs = { '5m': 300000, '1h': 3600000, '12h': 43200000 }[range];
+  const minSlotMs = range === '5m' ? 2500 : 30000;
+  const windowStart = nowMs - windowMs;
+  const speedFine = c.speedHistory?.fine ?? [];
+  const speedCoarse = c.speedHistory?.coarse ?? [];
+  const maxAt = nowMs + 2000;
+  const clampSample = (x: { at: number; down: number; up: number }) =>
+    x.at > nowMs ? { at: nowMs, down: x.down, up: x.up } : x;
+  const history = (() => {
+    if (range === '5m') {
+      const base = speedFine.length > 0 ? speedFine : c.samples;
+      const out = base.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
+      if (speedFine.length > 0 && c.samples.length > 0) {
+        const lastAt = out.length > 0 ? out[out.length - 1].at : 0;
+        for (const x of c.samples) {
+          if (x.at > lastAt && x.at >= windowStart && x.at <= maxAt) out.push(clampSample(x));
+        }
+      }
+      return out;
+    }
+    const coarseInWindow = speedCoarse.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
+    if (coarseInWindow.length === 0) {
+      return c.samples.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
+    }
+    const lastCoarseAt = coarseInWindow[coarseInWindow.length - 1].at;
+    const liveTail = (speedFine.length > 0 ? speedFine : c.samples).filter(
+      (x) => x.at > lastCoarseAt && x.at <= maxAt,
+    );
+    if (liveTail.length === 0) return coarseInWindow;
+    let sumDown = 0;
+    let sumUp = 0;
+    for (const x of liveTail) {
+      sumDown += x.down;
+      sumUp += x.up;
+    }
+    return [
+      ...coarseInWindow,
+      {
+        at: Math.min(liveTail[liveTail.length - 1].at, nowMs),
+        down: sumDown / liveTail.length,
+        up: sumUp / liveTail.length,
+      },
+    ];
+  })();
+  const onSpeedRangeChange = (next: SpeedRange) => {
+    setRange(next);
+    if (next !== '5m') void c.refreshSpeedHistory?.(speedCoarse.length === 0);
+  };
   const running = s?.runtime.state === 'running';
 
   const nowDate = new Date();
@@ -253,7 +300,7 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
           <Segmented
             size="sm"
             value={range}
-            onChange={setRange}
+            onChange={onSpeedRangeChange}
             options={[
               { value: '5m', label: '5 分钟' },
               { value: '1h', label: '1 小时' },
@@ -285,12 +332,10 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
 
         <div className="speed-chart-box">
           <SpeedChart
-            down={history.map((x) => x.down)}
-            up={history.map((x) => x.up)}
-            times={history.map((x) => {
-              const d = new Date(x.at);
-              return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
-            })}
+            samples={history}
+            windowMs={windowMs}
+            nowMs={nowMs}
+            minSlotMs={minSlotMs}
             withSec={range === '5m'}
             density={range === '5m' ? 'relaxed' : 'default'}
           />

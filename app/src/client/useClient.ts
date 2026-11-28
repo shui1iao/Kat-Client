@@ -8,12 +8,30 @@ import {hydrateIcons,cachedIcon} from './iconCache';
 import {originalNames} from './names';
 import { acceptSubscription, backgroundSubscription, dueSubscriptions } from './subscription';
 import { core, hasHost, host } from './ipc';
-import { normalizeConnections, normalizePreview, normalizeStatus } from './normalize';
+import { normalizeConnections, normalizePreview, normalizeSpeedHistory, normalizeStatus } from './normalize';
 import { errorText, isMutationUncertain, subscriptionFailureText } from '../lib/errors';
 import { updatePreferences } from './daily';
 import { DocumentSession } from './session';
-import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SubscriptionPreview, SubscriptionStatus } from './types';
-interface Sample { at: number; down: number; up: number }
+import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
+type Sample = SpeedSample;
+function mergeSamples(base: readonly Sample[], incoming: readonly Sample[], now: number, windowMs: number, maxCount: number): Sample[] {
+  const cutoff = now - windowMs, future = now + 35000;
+  const combined: Sample[] = [];
+  for (const s of base) if (s.at > cutoff && s.at <= future) combined.push(s);
+  for (const s of incoming) if (s.at > cutoff && s.at <= future) combined.push(s);
+  if (combined.length === 0) return [];
+  combined.sort((a, b) => a.at - b.at);
+  const dedup: Sample[] = [];
+  for (const s of combined) {
+    const prev = dedup[dedup.length - 1];
+    if (prev && s.at - prev.at < 500) {
+      dedup[dedup.length - 1] = s;
+    } else {
+      dedup.push(s);
+    }
+  }
+  return dedup.length > maxCount ? dedup.slice(dedup.length - maxCount) : dedup;
+}
 function appendSample(old: readonly Sample[], sample: Sample, now = sample.at, windowMs = 3600000, maxCount = 1801): Sample[] {
   const cutoff = now - windowMs, keepLast = sample.at > cutoff ? 1 : 0;
   let count = keepLast, start = old.length;
@@ -127,6 +145,11 @@ export function useClient() {
   const [connectionSpeeds,setConnectionSpeeds]=useState<Record<number,number|null>>({});
   const lastConnections=useRef<{at:number;items:CoreStatus['connections']['items']}|null>(null);
   const [samples, setSamples] = useState<Sample[]>(() => Array.isArray((globalThis as any).__KAT_INITIAL_SAMPLES) ? (globalThis as any).__KAT_INITIAL_SAMPLES : []);
+  const [speedHistory, setSpeedHistory] = useState<SpeedHistoryReply>(() => ({
+    fine: Array.isArray((globalThis as any).__KAT_INITIAL_SAMPLES) ? (globalThis as any).__KAT_INITIAL_SAMPLES : [],
+    coarse: [],
+  }));
+  const lastSpeedSync = useRef(0);
   const [kernelRestarting,setKernelRestarting]=useState(false);
   const [appRestarting,setAppRestarting]=useState(false);
   const [quitCleanupPending,setQuitCleanupPending]=useState(false);
@@ -137,6 +160,26 @@ export function useClient() {
  const subscriptionResultsRef=useRef(subscriptionResults);subscriptionResultsRef.current=subscriptionResults;
  const showSubscriptionFailure=(e:unknown)=>{const text=subscriptionFailureText(e);setErrorState(text);setErrorQueue(q=>[...q,text]);};
  async function refreshSubscriptionResults(){if(!coreReachable.current)return;try{const r=await core<Record<string,SubscriptionStatus>>('subscription.status');if(mounted.current){subscriptionResultsRef.current=r;setSubscriptionResults(r);}}catch{/* older host cannot provide persisted attempt details */}}
+ async function refreshSpeedHistory(force = false){
+  if(!coreReachable.current)return;
+  const now=Date.now();
+  if(!force && now - lastSpeedSync.current < 5000)return;
+  lastSpeedSync.current=now;
+  try{
+   const r=normalizeSpeedHistory(await core<unknown>('traffic.speed_history'));
+   if(!mounted.current)return;
+   const t=Date.now();
+   setSpeedHistory(old=>{
+    const fineLast = r.fine.length > 0 ? r.fine[r.fine.length - 1].at : 0;
+    const liveFineTail = fineLast > 0 ? old.fine.filter(x => x.at > fineLast + 500) : old.fine;
+    return {
+     fine: mergeSamples(r.fine, liveFineTail, t, 310000, 360),
+     coarse: mergeSamples([], r.coarse, t, 12 * 3600000 + 60000, 1500),
+    };
+   });
+   setSamples(old=>mergeSamples(old, r.fine, t, 12 * 3600000, 21601));
+  }catch{/* older core without traffic.speed_history falls back to in-memory samples */}
+ }
  const [subscriptionNotices,setSubscriptionNotices]=useState<Record<string,string>>({});
   const subscriptionPause=useRef(0),subscriptionAttempts=useRef(new Map<string,number>());
   const pauseSubscriptions=(paused:boolean)=>{subscriptionPause.current=Math.max(0,subscriptionPause.current+(paused?1:-1));};
@@ -176,13 +219,20 @@ export function useClient() {
     const next={at:Date.now(),items:s.runtime.state==='running'?s.connections.items:[]};
     const nextRates=connectionRates(lastConnections.current,next);
     setConnectionSpeeds(old=>Object.keys(old).length===0&&Object.keys(nextRates).length===0?old:nextRates);lastConnections.current=next;
+    const reconnected = !coreReachable.current;
     coreReachable.current=true;
     setStatus(s);
     setStatusError(old=>old?'':old);
-    if (s.traffic?.down_rate != null && s.traffic?.up_rate != null) setSamples(old => {
+    if (s.runtime.state === 'running' && s.traffic?.down_rate != null && s.traffic?.up_rate != null) {
       const now = Date.now();
-      return appendSample(old, { at: now, down: s.traffic.down_rate!, up: s.traffic.up_rate! }, now, 12 * 3600000, 21601);
-    });
+      const point = { at: now, down: s.traffic.down_rate!, up: s.traffic.up_rate! };
+      setSamples(old => appendSample(old, point, now, 12 * 3600000, 21601));
+      setSpeedHistory(old => ({
+        fine: appendSample(old.fine, point, now, 310000, 360),
+        coarse: old.coarse,
+      }));
+    }
+    if (reconnected) void refreshSpeedHistory(true);
     return s;
   }
   async function refreshNetwork() { const request=++networkRequest.current,life=lifetime.current;try { const n=normalizeNetworkStatus(await host<unknown>('network_status'));if(active(life)&&request===networkRequest.current)setNetwork(n);return n; } catch(e) { if(active(life)&&request===networkRequest.current){observeUncertain(e);setNetwork(null);}throw e; } }
@@ -239,7 +289,8 @@ export function useClient() {
       if(active(life)){
        setErrorState('');
        for(const p of [...(doc.source?.kernel.providers??[])]){if(!active(life))break;await migrateOne(p.name);}
-       await Promise.all([refreshStatus(), refreshSubscriptionResults()]);
+       await refreshStatus();
+       await Promise.all([refreshSubscriptionResults(), refreshSpeedHistory(true)]);
       }
     },e=>{
       if(active(life)){
@@ -303,8 +354,8 @@ export function useClient() {
         else if(live&&coreReachable.current&&doc.saved===null&&!jobs.current.has('connect'))void connect();
       } finally { polling = false; }
     };
-    const id = setInterval(() => { void poll(); }, 2000);
-    const shown = () => { if (!mainWindowHidden()) void poll(true); };
+    const id = setInterval(() => { void poll(); if (!mainWindowHidden() && Date.now() - lastSpeedSync.current >= 30000) void refreshSpeedHistory(); }, 2000);
+    const shown = () => { if (!mainWindowHidden()) { void poll(true); void refreshSpeedHistory(true); } };
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
     document.addEventListener('visibilitychange', shown);
     return () => { live = false;mounted.current=false;lifetime.current++;statusRequest.current++;networkRequest.current++;window.clearTimeout(burstTimer);clearInterval(id);window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);document.removeEventListener('visibilitychange', shown); };
@@ -524,6 +575,6 @@ export function useClient() {
     return()=>{live=false;trayListenerReady.current=false;for(const stop of stops.splice(0))stop();void host('tray_sync',{listener_ready:false}).catch(()=>{});};
   },[]);
   useEffect(()=>{if(hasHost())void host('tray_sync',{snapshot:trayPayload,listener_ready:trayListenerReady.current}).catch(()=>{/* native tray errors must not alter confirmed configuration */});},[trayState]);
-  return { selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: projectedSource, status:projectedStatus, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
+  return { selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: projectedSource, status:projectedStatus, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

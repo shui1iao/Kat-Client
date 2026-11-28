@@ -20,7 +20,9 @@ func LookupTuple(ctx context.Context, q Query) Identity {
 		return id
 	}
 	id := budgetTuple(ctx, q, lookupLocal)
-	storeUDPTuple(q, id)
+	if ctx.Err() == nil {
+		storeUDPTuple(q, id)
+	}
 	return id
 }
 func budgetTuple(ctx context.Context, q Query, lookup func(context.Context, Query) Identity) Identity {

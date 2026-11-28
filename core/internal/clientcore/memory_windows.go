@@ -39,9 +39,9 @@ func processMemorySnapshot() (privateBytes, workingSetBytes uint64, ok bool) {
 	return uint64(c.privateUsage), uint64(c.workingSetSize), true
 }
 
-// processMemoryBytes reports this core process private bytes, the figure closest
-// to Task Manager memory for a Go process. ok=false when the API is unavailable.
+// processMemoryBytes reports this core process working set, matching Windows
+// Task Manager memory and Linux VmRSS. ok=false when the API is unavailable.
 func processMemoryBytes() (uint64, bool) {
-	priv, _, ok := processMemorySnapshot()
-	return priv, ok
+	_, ws, ok := processMemorySnapshot()
+	return ws, ok
 }

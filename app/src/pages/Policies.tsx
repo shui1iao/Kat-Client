@@ -5,7 +5,7 @@ import { subscriptionGroup } from '../client/subscription';
 import { Checkbox, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, StableText } from '../components/ui';
 import { durationNumber, smartHeaderMember } from '../client/groupSelection';
 import { protocolInfo } from '../components/ProtocolTag';
-import { useState, useEffect, useLayoutEffect, type KeyboardEvent } from 'react';
+import { Fragment, useState, useEffect, useLayoutEffect, type KeyboardEvent } from 'react';
 import { GroupIcon } from '../components/GroupIcon';
 import { PolicyReveal } from '../components/PolicyReveal';
 import { core } from '../client/ipc';
@@ -220,10 +220,21 @@ export function Policies({
                     <i className="pc-type-sep" aria-hidden="true">·</i>
                     <span className="pc-current">
                       {routeHops.map((hop, i) => (
-                        <span key={i} className={'pc-hop' + (i === routeHops.length - 1 ? ' is-leaf' : '')}>
+                        <Fragment key={i}>
                           {i > 0 && <i className="pc-hop-arrow" aria-hidden="true">›</i>}
-                          {hop}
-                        </span>
+                          <span
+                            className={
+                              'pc-hop' +
+                              (i === routeHops.length - 1
+                                ? ' is-leaf'
+                                : [...hop].length >= 5
+                                  ? ' has-min'
+                                  : '')
+                            }
+                          >
+                            {hop}
+                          </span>
+                        </Fragment>
                       ))}
                     </span>
                   </span>

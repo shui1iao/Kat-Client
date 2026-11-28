@@ -976,21 +976,27 @@
 .pc-hop {
   /* Block (not inline-flex) so text-overflow can draw the ellipsis. */
   display: block;
-  flex: 0 4 auto;
-  min-width: 2.5em;
+  flex: none;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.pc-hop.has-min {
+  flex: 0 4 auto;
+  min-width: 2.5em;
+}
+
 .pc-hop.is-leaf {
-  flex-shrink: 1;
+  flex: 0 1 auto;
   min-width: 0;
   color: var(--text);
   font-weight: 500;
 }
 
 .pc-hop-arrow {
+  flex: none;
   font-style: normal;
   margin: 0 5px;
   color: var(--text-3);

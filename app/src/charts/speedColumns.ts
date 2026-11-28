@@ -1,6 +1,9 @@
 // Display aggregation only. Integer boundaries cover every original sample once.
 // SPEC9 keeps real time-group means at every range, at a target 4px pitch; sparse input stays sparse.
 interface SpeedColumn { start:number; end:number; x0:number; x1:number; down:number|null; up:number|null }
+export interface TimedSpeedSample { at:number; down:number; up:number }
+interface TimedSpeedColumn { startAt:number; endAt:number; x0:number; x1:number; down:number|null; up:number|null; count:number }
+
 export function speedColumns(down:number[],up:number[],width:number,left=74,targetPitch=4):SpeedColumn[] {
   const n=down.length,iw=Number.isFinite(width)?Math.max(0,width):0;
   const count=iw<3?0:Math.min(n,Math.max(1,Math.floor(iw/targetPitch)));
@@ -14,11 +17,58 @@ export function speedColumns(down:number[],up:number[],width:number,left=74,targ
     return {start,end,x0:left+i*pitch,x1:left+(i+1)*pitch,down:average(down,start,end),up:average(up,start,end)};
   });
 }
-export function columnAt(columns:SpeedColumn[],x:number):number|null {
+
+export function speedColumnsInWindow(
+  samples: readonly TimedSpeedSample[],
+  windowStart: number,
+  windowEnd: number,
+  width: number,
+  left = 64,
+  targetPitch = 4,
+  minSlotMs = 0,
+): TimedSpeedColumn[] {
+  const iw = Number.isFinite(width) ? Math.max(0, width) : 0;
+  const span = windowEnd - windowStart;
+  if (iw < 3 || !Number.isFinite(span) || span <= 0) return [];
+  const maxBySample = minSlotMs > 0 ? Math.max(1, Math.floor(span / minSlotMs)) : Number.POSITIVE_INFINITY;
+  const count = Math.max(1, Math.min(Math.floor(iw / targetPitch), maxBySample));
+  if (!Number.isFinite(count) || count <= 0) return [];
+  const pitch = iw / count;
+  const slotMs = span / count;
+  const sumDown = new Float64Array(count);
+  const sumUp = new Float64Array(count);
+  const counts = new Uint32Array(count);
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (!Number.isFinite(s.at) || s.at < windowStart || s.at > windowEnd) continue;
+    if (!Number.isFinite(s.down) || s.down < 0 || !Number.isFinite(s.up) || s.up < 0) continue;
+    const rawIdx = Math.floor((s.at - windowStart) / slotMs);
+    const idx = rawIdx < 0 ? 0 : rawIdx >= count ? count - 1 : rawIdx;
+    sumDown[idx] += s.down;
+    sumUp[idx] += s.up;
+    counts[idx] += 1;
+  }
+  const out: TimedSpeedColumn[] = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const c = counts[i];
+    out[i] = {
+      startAt: windowStart + i * slotMs,
+      endAt: windowStart + (i + 1) * slotMs,
+      x0: left + i * pitch,
+      x1: left + (i + 1) * pitch,
+      down: c > 0 ? sumDown[i] / c : null,
+      up: c > 0 ? sumUp[i] / c : null,
+      count: c,
+    };
+  }
+  return out;
+}
+
+export function columnAt(columns:readonly {x0:number;x1:number}[],x:number):number|null {
   if(!columns.length||!Number.isFinite(x)||x<columns[0].x0||x>columns.at(-1)!.x1)return null;
   const i=columns.findIndex((c,j)=>x<c.x1||j===columns.length-1);return i<0?null:i;
 }
-export function speedBar(column:SpeedColumn,value:number|null,max:number,half:number,base:number,direction:-1|1,fill=.7) {
+export function speedBar(column:{x0:number;x1:number},value:number|null,max:number,half:number,base:number,direction:-1|1,fill=.7) {
   if(value==null||!Number.isFinite(value)||value<=0||!Number.isFinite(max)||max<=0||half<=2)return null;
   const pitch=column.x1-column.x0;
   if(!Number.isFinite(pitch)||pitch<=0)return null;

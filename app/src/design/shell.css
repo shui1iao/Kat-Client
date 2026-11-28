@@ -581,15 +581,6 @@
   white-space: nowrap;
 }
 
-.page-meta {
-  font-size: var(--fs-meta);
-  font-weight: 400;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .titlebar-spacer {
   flex: 1;
   height: 100%;

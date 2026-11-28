@@ -1,4 +1,4 @@
-import type { CoreStatus, DocumentSource } from './types';
+import type { CoreStatus } from './types';
 import { bytesStr, rateStr } from '../lib/format';
 
 export const showRate = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? '—' : rateStr(v));
@@ -7,27 +7,6 @@ export const showUptime = (ms: number | null | undefined) =>
   ms == null || !Number.isFinite(ms) || ms < 0
     ? '—'
     : `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
-
-export function exitChain(status: CoreStatus | null, source: DocumentSource | null): string[] {
-  if (!status || status.runtime.state !== 'running') return [];
-  let name =
-    status.mode === 'direct'
-      ? 'direct'
-      : status.mode === 'global'
-        ? source?.client.global_group
-        : source?.kernel.routing?.final ?? 'direct';
-  const chain: string[] = [];
-  const seen = new Set<string>();
-  while (name && !seen.has(name)) {
-    seen.add(name);
-    chain.push(name);
-    const group = status.groups?.find((g) => g.name === name);
-    if (!group) break;
-    if (!group.current) return [...chain, '—'];
-    name = group.current;
-  }
-  return chain;
-}
 
 // Only actual cumulative per-group counters define distribution slices. Missing
 // or unknown counters are not inferred from daily totals or connection counts.

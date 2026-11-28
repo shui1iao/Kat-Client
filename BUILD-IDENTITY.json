@@ -1,39 +1,39 @@
 {
-  "candidate": "v0.2.38-windows-core-v0.8.23",
-  "app_version": "0.2.38",
-  "windows_clientcore_version": "0.8.23",
-  "sequence": 1795859000,
-  "client_sequence": 1795859000,
-  "core_sequence": 1795858000,
-  "core_source_fingerprint": "7d92dba98d7133990b51b134e1fd509b7e9e2645041ac0c4549f7f4951a04720",
-  "core_build_commit": "7d92dba98d7133990b51b134e1fd509b7e9e2645",
+  "candidate": "v0.2.40-windows-core-v0.8.25",
+  "app_version": "0.2.40",
+  "windows_clientcore_version": "0.8.25",
+  "sequence": 1795879000,
+  "client_sequence": 1795879000,
+  "core_sequence": 1795878000,
+  "core_source_fingerprint": "753daf99fbd6fbb7efd040beb9d663c750b29dfafb290b788dfad3a4e4818a79",
+  "core_build_commit": "753daf99fbd6fbb7efd040beb9d663c750b29dfa",
   "core_build_commit_kind": "exact core source fingerprint first40, not a Git commit",
   "executables": {
-    "kat-desktop.exe": "3e9d63e836e32e896575e69b73d4692d6d70dd732888bcf96fec8ffaf9ce9cb4",
-    "kat-elevate-helper.exe": "965a363b99d3a702e504587dc01c98057b982a11c4667b2b5492d599d4208971",
-    "kat-install-helper.exe": "105bd3599d8cde7d671d7d7f8e9123960e089b1720e32cf58934e00838a1f45d",
-    "kat-network-service.exe": "ad836724ec0a4692ff682abf51c202c8f5a76bdfbbce2c4982b23416798d8805",
-    "kat-proxy-watchdog.exe": "1df696b9a54fa1cb02e6fcd8226fea79379f2bd3e01fff1b3f4d0e1f2b59dd41",
-    "kat-client-core.exe": "642444fcfaf2ab6b7108c8914b3f52aac17ed27d1019d22ad034f7ae936c9211"
+    "kat-desktop.exe": "bde5131034f721ca5fd5e0a59e892db5b8c18342c897028244234d139284bea7",
+    "kat-elevate-helper.exe": "5eb80f4da23993d0d4a21f80b815438bc3ac2d6c7070daa90993de44aed8e25e",
+    "kat-install-helper.exe": "ac3dc59a10170d40317ee7980c2b809636f7d7548307f31c2a00b724c4f8f772",
+    "kat-network-service.exe": "1809b94d8c79c0cf71e23cb436cd894275fe148dae11a50edf2f0bb498654061",
+    "kat-proxy-watchdog.exe": "7acd81dfe7e6207668d88ded141f872238d9b694c104a772050502c3e4b7b32b",
+    "kat-client-core.exe": "5e8bc2afa7183a9c3605ffda5b5a1257851e4559f7b6394c1d76194af31de4c5"
   },
   "executable_sizes": {
-    "kat-desktop.exe": 12197376,
+    "kat-desktop.exe": 12210688,
     "kat-elevate-helper.exe": 570880,
     "kat-install-helper.exe": 1445376,
     "kat-network-service.exe": 2072576,
     "kat-proxy-watchdog.exe": 509952,
-    "kat-client-core.exe": 15519232
+    "kat-client-core.exe": 15551488
   },
   "uninstaller": {
     "bytes": 162430,
-    "sha256": "fdf89ed09d1979ee2911a02910dc4b28c4bdd7d737f56e9b65ae8fd287f6a5d1"
+    "sha256": "2ab313c60aac1a3ffcb98d41b3f8d11e6f342df814973b8fb27e147c975bfed1"
   },
   "signature_key_id": "0afa646ee76f17d8",
-  "source_manifest_sha256": "c80d888db0413d491082683117492393dd5eef447beb1ddb082820303112d7a3",
-  "source_manifest_members": 1723,
-  "package_auth_sha256": "6d5e024809b6b0ea9b88d267f3c6e74b56990834de0aaf1cb8b7d0833d70c634",
-  "package_auth_signature_sha256": "771f7d459366f3ac7476ff16cfedf38c4176b8e71f70c6b464dcefa43af33df2",
-  "setup_auth_sha256": "03c0a422ace1450279fdcb22cb49e2653b734a7c9817fe4936076e97df4794c0",
-  "setup_auth_signature_sha256": "3aea5773548bf105dbe6d7c7431dc4a38dbaa96a83758cdcc83547ffe0f26795",
+  "source_manifest_sha256": "93aaa7abdf7d3a2df83c91bf0b41080589971837152205400fcd44aa31311d51",
+  "source_manifest_members": 1726,
+  "package_auth_sha256": "fc443f01702378e79c6bb565d0278fb1e55d1cd8d196afa8d7ccfc5002f27424",
+  "package_auth_signature_sha256": "e30cb68ef78db901f976ef2c8ecbf04a30536dee06de961403263ad573fb7699",
+  "setup_auth_sha256": "4a5d444b92afbe36651a09f8f4348964277f8e6ecd74a6a9b98a3b7bc45644bd",
+  "setup_auth_signature_sha256": "d1c2ef3f401467227a41d75e8d96719a538ca5c7349e7a72f1a4fd3d0c0b03e0",
   "setup_verifier_gate": "passed (schema1 + schema2, 22 files)"
 }

@@ -297,6 +297,15 @@ func (h *Host) sampleLocked(now time.Time) {
 		up, down, directUp, directDown := h.server.TrafficBreakdown()
 		domains := h.server.DomainTraffic()
 		h.history.addDetailed(now, up, down, directUp, directDown, domains)
+		h.speed.record(now, up, down)
+		if h.speed.dirty {
+			_ = h.saveSpeedHistory(false)
+		}
+	} else {
+		h.speed.resetBaseline()
+		if h.speed.dirty {
+			_ = h.saveSpeedHistory(false)
+		}
 	}
 	_ = h.saveHistory()
 }

@@ -1,7 +1,7 @@
 import type {
   ConnLogsReply, ConnectionsReply, CoreStatus, DesktopPreferences, DesktopSettingsReply,
   DiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
-  LogEntry, NetworkStatus, ResourcesReply, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState,
+  LogEntry, NetworkStatus, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState,
 } from './types';
 
 // Go encodes an empty nil slice as JSON `null`, and a missing optional field as
@@ -316,4 +316,27 @@ export function normalizePreview(raw: unknown): SubscriptionPreview {
   if (!isObj(raw)) throw new InvalidReplyError('订阅预览');
   const p = raw as SubscriptionPreview;
   return { ...p, counts: isObj(p.counts) ? p.counts : {}, changes: strList(p.changes), issues: strList(p.issues) };
+}
+
+function speedSamples(raw: unknown): SpeedSample[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SpeedSample[] = [];
+  for (const item of raw) {
+    if (!isObj(item)) continue;
+    const at = typeof item.at === 'number' ? item.at : NaN;
+    const down = typeof item.down === 'number' ? item.down : NaN;
+    const up = typeof item.up === 'number' ? item.up : NaN;
+    if (Number.isFinite(at) && at > 0 && Number.isFinite(down) && down >= 0 && Number.isFinite(up) && up >= 0) {
+      out.push({ at, down, up });
+    }
+  }
+  return out;
+}
+
+export function normalizeSpeedHistory(raw: unknown): SpeedHistoryReply {
+  if (!isObj(raw)) return { fine: [], coarse: [] };
+  return {
+    fine: speedSamples(raw.fine),
+    coarse: speedSamples(raw.coarse),
+  };
 }

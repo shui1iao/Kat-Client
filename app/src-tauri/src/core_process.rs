@@ -172,6 +172,8 @@ impl CoreProcess {
                     | "logs.get"
                     | "logs.connections"
                     | "logs.kernel"
+                    | "traffic.speed_history"
+                    | "diagnostics.heap_top"
                     | "diagnostics.network"
             ) {
                 let deadline = std::time::Instant::now() + Duration::from_secs(3);

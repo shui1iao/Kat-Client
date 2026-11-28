@@ -51,11 +51,9 @@ export function WindowButtons({
 export const TitleBar = memo(function TitleBar({
   c,
   title,
-  meta,
 }: {
   c: Client;
   title?: string;
-  meta?: string;
 }) {
   const action = (act: string) => void c.run('window', () => host('window_action', { action: act }));
   const drag = useWindowDrag(c);
@@ -64,7 +62,6 @@ export const TitleBar = memo(function TitleBar({
     <header className="titlebar" onMouseDown={drag}>
       <div className="titlebar-heading">
         {title && <h1 className="page-title">{title}</h1>}
-        {meta && <span className="page-meta num">{meta}</span>}
       </div>
       <div className="titlebar-spacer" />
       <WindowButtons

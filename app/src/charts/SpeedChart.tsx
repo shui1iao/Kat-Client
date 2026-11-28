@@ -1,53 +1,111 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { Empty, useSize } from '../components/ui';
 import { rateStr, clock } from '../lib/format';
 import { speedAxis, axisLabel, speedTimeTicks } from './scale';
-import { speedColumns, columnAt, speedBar, columnPath } from './speedColumns';
+import {
+  speedColumns,
+  speedColumnsInWindow,
+  columnAt,
+  speedBar,
+  columnPath,
+  type TimedSpeedSample,
+} from './speedColumns';
 
 const PAD = { l: 64, r: 2, t: 8, b: 20 };
 const DENSITY = { default: { pitch: 4, fill: 0.7 }, relaxed: { pitch: 6, fill: 0.52 } } as const;
 
+function msClock(ms: number, withSec: boolean): string {
+  const d = new Date(ms);
+  return clock(d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(), withSec);
+}
+
 export function SpeedChart({
-  down,
-  up,
-  times,
+  down = [],
+  up = [],
+  times = [],
+  samples,
+  windowMs,
+  nowMs,
+  minSlotMs = 0,
   height: fixedH,
   withSec = true,
   density = 'default',
 }: {
-  down: number[];
-  up: number[];
-  times: number[];
+  down?: number[];
+  up?: number[];
+  times?: number[];
+  samples?: readonly TimedSpeedSample[];
+  windowMs?: number;
+  nowMs?: number;
+  minSlotMs?: number;
   height?: number;
   withSec?: boolean;
   density?: keyof typeof DENSITY;
 }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const height = fixedH ?? Math.max(96, h);
-  const n = down.length;
   const [hover, setHover] = useState<number | null>(null);
+  useEffect(() => { setHover(null); }, [windowMs]);
   const [tipWidth, setTipWidth] = useState(240);
   const tipRef = useRef<HTMLDivElement>(null);
 
-  const downAxis = speedAxis(down);
-  const upAxis = speedAxis(up);
-  const downMax = downAxis.top * downAxis.unit;
-  const upMax = upAxis.top * upAxis.unit;
+  const windowed = typeof windowMs === 'number' && Number.isFinite(windowMs) && windowMs > 0;
+  const windowEnd = nowMs ?? Date.now();
+  const windowStart = windowed ? windowEnd - windowMs : 0;
+
   const iw = Math.max(0, w - PAD.l - PAD.r);
   const ih = Math.max(20, height - PAD.t - PAD.b);
   const half = ih / 2;
   const base = PAD.t + half;
   const d = DENSITY[density];
-  const columns = speedColumns(down, up, iw, PAD.l, d.pitch);
-  const column = hover == null ? undefined : columns[hover];
 
-  const bar = (c: (typeof columns)[number], series: 'down' | 'up') =>
+  const validWindowSamples = windowed
+    ? (samples ?? []).filter(
+        (s) =>
+          Number.isFinite(s.at) &&
+          s.at >= windowStart &&
+          s.at <= windowEnd &&
+          Number.isFinite(s.down) &&
+          s.down >= 0 &&
+          Number.isFinite(s.up) &&
+          s.up >= 0,
+      )
+    : [];
+
+  const timedCols = windowed
+    ? speedColumnsInWindow(validWindowSamples, windowStart, windowEnd, iw, PAD.l, d.pitch, minSlotMs)
+    : [];
+  const legacyCols = windowed ? [] : speedColumns(down, up, iw, PAD.l, d.pitch);
+  const columns = windowed ? timedCols : legacyCols;
+
+  const downValues = windowed
+    ? timedCols.length > 0
+      ? timedCols.map((c) => c.down ?? 0)
+      : validWindowSamples.map((s) => s.down)
+    : down;
+  const upValues = windowed
+    ? timedCols.length > 0
+      ? timedCols.map((c) => c.up ?? 0)
+      : validWindowSamples.map((s) => s.up)
+    : up;
+
+  const hasData = windowed ? validWindowSamples.length > 0 : down.length >= 2;
+  const downAxis = speedAxis(downValues);
+  const upAxis = speedAxis(upValues);
+  const downMax = downAxis.top * downAxis.unit;
+  const upMax = upAxis.top * upAxis.unit;
+
+  const column = hover == null ? undefined : columns[hover];
+  const timedCol = windowed && hover != null ? timedCols[hover] : undefined;
+  const legacyCol = !windowed && hover != null ? legacyCols[hover] : undefined;
+
+  const bar = (c: { x0: number; x1: number; down: number | null; up: number | null }, series: 'down' | 'up') =>
     speedBar(c, c[series], series === 'down' ? downMax : upMax, half, base, series === 'down' ? -1 : 1, d.fill);
   const center = column ? (column.x0 + column.x1) / 2 : 0;
 
   useLayoutEffect(() => {
     if (tipRef.current) setTipWidth(tipRef.current.offsetWidth);
-  }, [hover, column?.start, column?.end, column?.down, column?.up, w]);
+  }, [hover, column?.x0, column?.down, column?.up, w]);
 
   const onMove = (e: MouseEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -59,7 +117,7 @@ export function SpeedChart({
 
   return (
     <div className={'speedchart' + (fixedH ? '' : ' fill')} ref={ref} style={fixedH ? { height: fixedH } : undefined}>
-      {n < 2 ? (
+      {!hasData ? (
         <Empty>无数据</Empty>
       ) : (
         w > 0 && (
@@ -77,6 +135,7 @@ export function SpeedChart({
             data-up-axis-unit={upAxis.label}
             data-up-axis-max={upMax}
             data-columns={columns.length}
+            data-window-ms={windowed ? windowMs : undefined}
           >
             {[-1, -0.5, 0, 0.5, 1].map((t) => {
               const axis = t < 0 ? downAxis : upAxis;
@@ -105,17 +164,29 @@ export function SpeedChart({
                 </g>
               );
             })}
-            {speedTimeTicks(n).map((i) => (
-              <text
-                key={i}
-                x={PAD.l + (i * iw) / Math.max(1, n - 1)}
-                y={height - 4}
-                className="speed-axis-text"
-                textAnchor={i === 0 ? 'start' : i === n - 1 ? 'end' : 'middle'}
-              >
-                {clock(times[i], withSec)}
-              </text>
-            ))}
+            {windowed
+              ? [0, 0.5, 1].map((frac, idx) => (
+                  <text
+                    key={idx}
+                    x={PAD.l + frac * iw}
+                    y={height - 4}
+                    className="speed-axis-text"
+                    textAnchor={idx === 0 ? 'start' : idx === 2 ? 'end' : 'middle'}
+                  >
+                    {msClock(windowStart + frac * (windowEnd - windowStart), withSec)}
+                  </text>
+                ))
+              : speedTimeTicks(down.length).map((i) => (
+                  <text
+                    key={i}
+                    x={PAD.l + (i * iw) / Math.max(1, down.length - 1)}
+                    y={height - 4}
+                    className="speed-axis-text"
+                    textAnchor={i === 0 ? 'start' : i === down.length - 1 ? 'end' : 'middle'}
+                  >
+                    {clock(times[i], withSec)}
+                  </text>
+                ))}
             {column && <line x1={center} x2={center} y1={PAD.t} y2={height - PAD.b} className="speed-cross" />}
             {(['down', 'up'] as const).map((series) =>
               columns.map((c, i) => {
@@ -139,17 +210,33 @@ export function SpeedChart({
           </svg>
         )
       )}
-      {n >= 2 && column && (
+      {hasData && column && (
         <div
           ref={tipRef}
           className="tip speed-tip num"
           style={{ left: Math.max(0, Math.min(center - tipWidth / 2, w - tipWidth)), top: 2 }}
         >
-          <time>
-            {clock(times[column.start], true)}
-            {column.end - column.start > 1 ? `–${clock(times[column.end - 1], true)}` : ''}
-          </time>
-          {column.end - column.start > 1 && <span className="speed-average">平均</span>}
+          {timedCol ? (
+            <>
+              <time>
+                {msClock(timedCol.startAt, withSec || timedCol.endAt - timedCol.startAt < 60000)}–
+                {msClock(timedCol.endAt, withSec || timedCol.endAt - timedCol.startAt < 60000)}
+              </time>
+              {(timedCol.count > 1 || timedCol.endAt - timedCol.startAt >= 30000) && timedCol.count > 0 && (
+                <span className="speed-average">平均</span>
+              )}
+            </>
+          ) : (
+            legacyCol && (
+              <>
+                <time>
+                  {clock(times[legacyCol.start], true)}
+                  {legacyCol.end - legacyCol.start > 1 ? `–${clock(times[legacyCol.end - 1], true)}` : ''}
+                </time>
+                {legacyCol.end - legacyCol.start > 1 && <span className="speed-average">平均</span>}
+              </>
+            )
+          )}
           <span className="down">↓ {rate(column.down)}</span>
           <span className="up">↑ {rate(column.up)}</span>
         </div>

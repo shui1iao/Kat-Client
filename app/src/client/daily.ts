@@ -53,7 +53,6 @@ export async function stageDraft(doc:DocumentSession,read:()=>Promise<{text:stri
 export async function exportSaved(confirm:()=>Promise<boolean>,save:()=>Promise<SaveReply>){if(!await confirm())return false;return (await save()).saved;}
 // Shared accepted filename: drafts never rename the on-disk document.
 export const savedDocumentFilename=(doc:{path:string;savedFormat:DocumentFormat})=>filenameOnly(doc.path||`kat-client.${doc.savedFormat}`);
-export const configurationMeta=(doc:{path:string;savedFormat:DocumentFormat;dirty:boolean})=>doc.dirty?'未保存':savedDocumentFilename(doc);
 export const filenameOnly=(s:string)=>s.split(/[\\/]/).at(-1)?.slice(0,180)||'kat-client.json';
 
 function processEvidenceText(p:LogEntry['process']):string{

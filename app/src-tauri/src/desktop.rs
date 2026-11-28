@@ -130,6 +130,8 @@ async fn core_request(
         "logs.get"
             | "logs.connections"
             | "logs.kernel"
+            | "traffic.speed_history"
+            | "diagnostics.heap_top"
             | "logs.dns"
             | "dns.cache.list"
             | "status"

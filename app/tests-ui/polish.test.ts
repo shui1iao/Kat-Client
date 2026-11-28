@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {configurationMeta,savedDocumentFilename} from '../src/client/daily.ts';
+import {savedDocumentFilename} from '../src/client/daily.ts';
 import {probeLabel} from '../src/lib/format.ts';
 
 test('sidebar and Config share the accepted filename, never the draft extension/name',()=>{
   for(const format of ['json','yaml','yml'] as const){
     const doc={path:'',savedFormat:format,dirty:false};
-    assert.equal(configurationMeta(doc),'kat-client.'+format);assert.equal(savedDocumentFilename(doc),configurationMeta(doc));
-    doc.path='C:\\Kat\\custom.'+format;assert.equal(configurationMeta(doc),'custom.'+format);
-    doc.path='/workspace/accepted.'+format;assert.equal(configurationMeta(doc),'accepted.'+format);
-    doc.dirty=true;assert.equal(configurationMeta(doc),'未保存');assert.equal(savedDocumentFilename(doc),'accepted.'+format);
+    assert.equal(savedDocumentFilename(doc),'kat-client.'+format);
+    doc.path='C:\\Kat\\custom.'+format;assert.equal(savedDocumentFilename(doc),'custom.'+format);
+    doc.path='/workspace/accepted.'+format;assert.equal(savedDocumentFilename(doc),'accepted.'+format);
+    doc.dirty=true;assert.equal(savedDocumentFilename(doc),'accepted.'+format);
   }
 });
 

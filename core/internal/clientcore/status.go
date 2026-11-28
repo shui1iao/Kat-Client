@@ -180,7 +180,7 @@ func (h *Host) statusLocked() any {
 		pid = os.Getpid()
 		bd := readRuntimeMemoryBreakdown()
 		if priv, ws, ok := processMemorySnapshot(); ok {
-			memory = priv
+			memory = ws
 			bd["private_bytes"] = priv
 			bd["working_set_bytes"] = ws
 		}
