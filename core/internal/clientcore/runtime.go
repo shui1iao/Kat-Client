@@ -14,6 +14,7 @@ import (
 	"github.com/shui1iao/Kat/internal/tunplatform"
 	"github.com/shui1iao/Kat/internal/userio"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -21,9 +22,19 @@ import (
 	"time"
 )
 
+type tunManager interface {
+	Prepare(context.Context) (tunplatform.Prepared, error)
+	Commit(context.Context, uint64) (tunplatform.Status, error)
+	Disable(context.Context) (tunplatform.Status, error)
+	Status() tunplatform.Status
+	Close() error
+	SetExcludeCIDRs(context.Context, []netip.Prefix) error
+	DataPlaneMemoryStats() (uint64, uint64, uint64, bool)
+}
+
 type Host struct {
 	tunSession *elevated.Session
-	tun        *tunplatform.Manager
+	tun        tunManager
 	ipMu       sync.Mutex
 	ipDisabled bool
 	ipLife     context.Context
@@ -68,6 +79,8 @@ type Host struct {
 	manualWG                 sync.WaitGroup
 	manualPolicy             *kernel.ManualProbePolicy
 	retiredBridges           []*httpBridge
+	mixed                    *mixedBridge
+	retiredMixed             []*mixedBridge
 	egressSwitch             clientegress.Switch
 	egress                   *clientegress.Policy
 	egressOptions            clientegress.Options
@@ -104,6 +117,8 @@ type fastHostSnapshot struct {
 	mode      string
 	httpPort  int
 	socksPort int
+	allowLAN  bool
+	mixedPort int
 	totalUp   uint64
 	totalDown uint64
 }
@@ -116,9 +131,57 @@ func (h *Host) publishFastSnapshotLocked() {
 		mode:      h.doc.client.Mode,
 		httpPort:  h.doc.client.HTTPPort,
 		socksPort: h.doc.client.SOCKSPort,
+		allowLAN:  h.doc.client.AllowLAN,
+		mixedPort: h.doc.client.MixedPort,
 		totalUp:   h.history.TotalUp,
 		totalDown: h.history.TotalDown,
 	})
+}
+
+func (h *Host) retireBridgeLocked(old *httpBridge) {
+	if old == nil {
+		return
+	}
+	prevLen := len(h.retiredBridges)
+	alive := h.retiredBridges[:0]
+	for _, rb := range h.retiredBridges {
+		if !rb.isClosed() {
+			alive = append(alive, rb)
+		}
+	}
+	for i := len(alive); i < prevLen; i++ {
+		h.retiredBridges[i] = nil
+	}
+	h.retiredBridges = append(alive, old)
+}
+
+func (h *Host) retireMixedLocked(old *mixedBridge) {
+	if old == nil {
+		return
+	}
+	prevLen := len(h.retiredMixed)
+	alive := h.retiredMixed[:0]
+	for _, rm := range h.retiredMixed {
+		if !rm.isClosed() {
+			alive = append(alive, rm)
+		}
+	}
+	for i := len(alive); i < prevLen; i++ {
+		h.retiredMixed[i] = nil
+	}
+	h.retiredMixed = append(alive, old)
+}
+
+func prefixesEqual(a, b []netip.Prefix) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func Open(workspace string) (*Host, error) { return openWorkspace(workspace, nil) }
@@ -409,9 +472,12 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		return nil, se
 	}
 	var next *httpBridge
+	var nextMixed *mixedBridge
+	sameHTTPPortHostSwap := h.server != nil && d.client.HTTPPort == h.doc.client.HTTPPort && d.client.AllowLAN != h.doc.client.AllowLAN
+	sameMixedPortHostSwap := h.server != nil && d.client.MixedPort > 0 && d.client.MixedPort == h.doc.client.MixedPort && d.client.AllowLAN != h.doc.client.AllowLAN
 	if h.server != nil && d.client.HTTPPort != h.doc.client.HTTPPort {
 		var err error
-		next, err = newHTTPBridge(d.client.HTTPPort, d.client.SOCKSPort, h.logs.record)
+		next, err = newHTTPBridgeWithBind(d.client.HTTPPort, d.client.SOCKSPort, d.client.AllowLAN, h.logs.record)
 		if err != nil {
 			if tx.rollback() != nil {
 				return nil, fail("rollback_failed", "text", "Runtime retained; cannot restore accepted source")
@@ -421,6 +487,25 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		defer func() {
 			if next != nil {
 				next.close()
+			}
+		}()
+	}
+	if h.server != nil && d.client.MixedPort > 0 && d.client.MixedPort != h.doc.client.MixedPort {
+		targetHTTP := h.bridge
+		if next != nil {
+			targetHTTP = next
+		}
+		var err error
+		nextMixed, err = newMixedBridge(d.client.MixedPort, d.client.AllowLAN, targetHTTP, d.client.SOCKSPort)
+		if err != nil {
+			if tx.rollback() != nil {
+				return nil, fail("rollback_failed", "text", "Runtime retained; cannot restore accepted source")
+			}
+			return nil, fail("apply_failed", "client.mixed_port", "Mixed port unavailable; file and runtime unchanged")
+		}
+		defer func() {
+			if nextMixed != nil {
+				nextMixed.close()
 			}
 		}()
 	}
@@ -475,13 +560,33 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if applied && pendingID == "" && (d.client.CloseOnSwitch == nil || *d.client.CloseOnSwitch) {
 		switchedIDs = h.server.ClientGroupConnectionIDs(manualSelectionChanges(h.doc.config, d.config))
 	}
+	tunExcludeUpdated := false
+	if h.tun != nil && !prefixesEqual(h.doc.tunExcludeCIDRs, d.tunExcludeCIDRs) {
+		if err := h.tun.SetExcludeCIDRs(ctx, d.tunExcludeCIDRs); err != nil {
+			if tx.rollback() != nil {
+				return nil, fail("rollback_failed", "text", "TUN routes failed to update; file restoration FAILED; retry previous document")
+			}
+			if ctx.Err() != nil {
+				return nil, requestCanceled()
+			}
+			return nil, h.tunFailure(err)
+		}
+		tunExcludeUpdated = true
+	}
 	if applied {
 		// The saved candidate is still reversible until the kernel admits
 		// commit. After that call succeeds, finish acceptance even if the
 		// caller cancels: never report cancellation for a committed change.
 		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d.config)); err != nil {
+			tunRollbackErr := error(nil)
+			if tunExcludeUpdated && h.tun != nil {
+				tunRollbackErr = h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs)
+			}
 			if re := tx.rollback(); re != nil {
 				return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
+			}
+			if tunRollbackErr != nil {
+				return nil, fail("rollback_failed", "client.tun_exclude_cidrs", "Kernel apply failed and TUN route rollback failed; restart core required")
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, requestCanceled()
@@ -489,26 +594,135 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 			applyFailure = fail("apply_failed", "kernel", "Previous file and running generation restored")
 			return nil, applyFailure
 		}
+		if sameHTTPPortHostSwap {
+			old := h.bridge
+			old.retire()
+			swapped, err := newHTTPBridgeWithBind(d.client.HTTPPort, d.client.SOCKSPort, d.client.AllowLAN, h.logs.record)
+			if err != nil {
+				rollbackFailed := false
+				// Best-effort restore previous HTTP listener host
+				if restored, rerr := newHTTPBridgeWithBind(h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.AllowLAN, h.logs.record); rerr == nil {
+					restored.setServer(h.server)
+					restored.start()
+					h.bridge = restored
+					h.retireBridgeLocked(old)
+					if h.mixed != nil {
+						h.mixed.updateTargets(h.bridge, h.doc.client.SOCKSPort)
+					}
+				} else {
+					rollbackFailed = true
+				}
+				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
+					rollbackFailed = true
+				}
+				if tunExcludeUpdated && h.tun != nil {
+					if rerr := h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs); rerr != nil {
+						rollbackFailed = true
+					}
+				}
+				if rollbackFailed {
+					h.localReady = h.checkLocal()
+				}
+				if tx.rollback() != nil {
+					if rollbackFailed {
+						return nil, fail("rollback_failed", "text", "Local listener rollback failed (restart core required); file restoration FAILED; retry previous document")
+					}
+					return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
+				}
+				if rollbackFailed {
+					return nil, fail("rollback_failed", "client.http_port", "HTTP port unavailable; local listener rollback failed, restart core required")
+				}
+				return nil, fail("apply_failed", "client.http_port", "HTTP port unavailable; file and runtime unchanged")
+			}
+			next = swapped
+		}
+		httpBridgeSwapped := false
 		if next != nil {
 			next.setServer(h.server)
 			old := h.bridge
 			h.bridge = next
 			next = nil
 			h.bridge.start()
-			old.retire()
-			prevLen := len(h.retiredBridges)
-			alive := h.retiredBridges[:0]
-			for _, rb := range h.retiredBridges {
-				if !rb.isClosed() {
-					alive = append(alive, rb)
-				}
+			if !sameHTTPPortHostSwap {
+				old.retire()
 			}
-			for i := len(alive); i < prevLen; i++ {
-				h.retiredBridges[i] = nil
-			}
-			h.retiredBridges = append(alive, old)
+			h.retireBridgeLocked(old)
+			httpBridgeSwapped = true
 		} else {
 			h.bridge.setSOCKSPort(d.client.SOCKSPort)
+		}
+		if sameMixedPortHostSwap && h.mixed != nil {
+			oldM := h.mixed
+			oldM.retire()
+			swappedM, err := newMixedBridge(d.client.MixedPort, d.client.AllowLAN, h.bridge, d.client.SOCKSPort)
+			if err != nil {
+				rollbackFailed := false
+				if httpBridgeSwapped {
+					swappedBridge := h.bridge
+					swappedBridge.retire()
+					if restoredHTTP, rerr := newHTTPBridgeWithBind(h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.AllowLAN, h.logs.record); rerr == nil {
+						restoredHTTP.setServer(h.server)
+						restoredHTTP.start()
+						h.bridge = restoredHTTP
+						h.retireBridgeLocked(swappedBridge)
+					} else {
+						rollbackFailed = true
+					}
+				} else {
+					h.bridge.setSOCKSPort(h.doc.client.SOCKSPort)
+				}
+				if restoredM, rerr := newMixedBridge(h.doc.client.MixedPort, h.doc.client.AllowLAN, h.bridge, h.doc.client.SOCKSPort); rerr == nil {
+					restoredM.start()
+					h.mixed = restoredM
+					h.retireMixedLocked(oldM)
+				} else {
+					h.retireMixedLocked(oldM)
+					h.mixed = nil
+					rollbackFailed = true
+				}
+				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
+					rollbackFailed = true
+				}
+				if tunExcludeUpdated && h.tun != nil {
+					if rerr := h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs); rerr != nil {
+						rollbackFailed = true
+					}
+				}
+				if rollbackFailed {
+					h.localReady = h.checkLocal()
+				}
+				if tx.rollback() != nil {
+					if rollbackFailed {
+						return nil, fail("rollback_failed", "text", "Local listener rollback failed (restart core required); file restoration FAILED; retry previous document")
+					}
+					return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
+				}
+				if rollbackFailed {
+					return nil, fail("rollback_failed", "client.mixed_port", "Mixed port unavailable; local listener rollback failed, restart core required")
+				}
+				return nil, fail("apply_failed", "client.mixed_port", "Mixed port unavailable; file and runtime unchanged")
+			}
+			nextMixed = swappedM
+			h.retireMixedLocked(oldM)
+			h.mixed = nil
+		}
+		if nextMixed != nil {
+			nextMixed.updateTargets(h.bridge, d.client.SOCKSPort)
+			oldM := h.mixed
+			h.mixed = nextMixed
+			nextMixed = nil
+			h.mixed.start()
+			if oldM != nil {
+				oldM.retire()
+				h.retireMixedLocked(oldM)
+			}
+		} else if d.client.MixedPort == 0 && h.mixed != nil {
+			oldM := h.mixed
+			h.mixed = nil
+			oldM.retire()
+			h.retireMixedLocked(oldM)
+		} else if h.mixed != nil {
+			h.mixed.updateTargets(h.bridge, d.client.SOCKSPort)
 		}
 	}
 	tx.accept()
@@ -593,19 +807,31 @@ func (h *Host) startLocked() *Error {
 	h.publishFastSnapshotLocked()
 	h.starting.Store(true)
 	defer h.starting.Store(false)
-	b, e := newHTTPBridge(h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.logs.record)
+	b, e := newHTTPBridgeWithBind(h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.AllowLAN, h.logs.record)
 	if e != nil {
 		h.state = "error"
 		return fail("start_failed", "client.http_port", "HTTP port unavailable")
 	}
+	var m *mixedBridge
+	if h.doc.client.MixedPort > 0 {
+		m, e = newMixedBridge(h.doc.client.MixedPort, h.doc.client.AllowLAN, b, h.doc.client.SOCKSPort)
+		if e != nil {
+			b.close()
+			h.state = "error"
+			return fail("start_failed", "client.mixed_port", "Mixed port unavailable")
+		}
+	}
 	s, e := kernel.Start(h.runtimeConfig(h.doc.config))
 	if e != nil {
+		if m != nil {
+			m.close()
+		}
 		b.close()
 		h.state = "error"
 		return fail("start_failed", "kernel", "Kat could not start; document retained")
 	}
 	b.setServer(s)
-	h.server, h.bridge = s, b
+	h.server, h.bridge, h.mixed = s, b, m
 	h.connectionInstance = rand.Text()
 	h.probeCtx, h.probeCancel = context.WithCancel(context.Background())
 	h.resetManualLocked()
@@ -613,6 +839,9 @@ func (h *Host) startLocked() *Error {
 	h.speed.resetBaseline()
 	h.state = "running"
 	b.start()
+	if m != nil {
+		m.start()
+	}
 	h.localReady = h.checkLocal()
 	if !h.localReady {
 		_ = h.stopLocked()
@@ -646,6 +875,14 @@ func (h *Host) stopWithDrainLocked(drain time.Duration, allowTimeout bool) *Erro
 	h.probeCancel()
 	h.probeWG.Wait()
 	h.manualWG.Wait()
+	if h.mixed != nil {
+		h.mixed.close()
+		h.mixed = nil
+	}
+	for _, m := range h.retiredMixed {
+		m.close()
+	}
+	h.retiredMixed = nil
 	h.bridge.close()
 	for _, b := range h.retiredBridges {
 		b.close()

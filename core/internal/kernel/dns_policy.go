@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/shui1iao/Kat/internal/outbound"
+	"github.com/shui1iao/Kat/internal/route"
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
+	"time"
 )
 
 type dnsPolicyRuntime struct {
@@ -388,6 +391,7 @@ func (s *Server) configureClientDNS(bootstrap func(context.Context, string, stri
 	return nil
 }
 func (s *Server) bindClientDNS() error {
+	s.bindRespectRulesDNS()
 	if !s.tunDNSActive() || !s.dns.protected {
 		return nil
 	}
@@ -404,12 +408,142 @@ func (s *Server) bindClientDNS() error {
 	}
 	return nil
 }
+
+func (r *internalDNS) bindRuleDial(d dnsDial) {
+	if r == nil {
+		return
+	}
+	if r.respectRules {
+		r.ruleDial = d
+	}
+	for _, p := range r.rules {
+		p.resolver.bindRuleDial(d)
+	}
+}
+
+func (s *Server) bindRespectRulesDNS() {
+	if s.rt == nil {
+		return
+	}
+	s.dns.bindRuleDial(s.respectRulesDial)
+	s.directDNS.bindRuleDial(s.respectRulesDial)
+}
+
+func (s *Server) bootstrapLookupNoProxy(ctx context.Context, host string) ([]netip.Addr, error) {
+	ctx = withDNSNoProxy(ctx)
+	if s.bootstrapDNS != nil {
+		ips, e := s.bootstrapDNS.lookup(ctx, host)
+		return s.realDNSAnswer(ips, e)
+	}
+	if s.dns != nil {
+		ips, e := s.dns.lookupBootstrap(ctx, host)
+		return s.realDNSAnswer(ips, e)
+	}
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func (s *Server) respectRulesDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx = withDNSNoProxy(ctx)
+	host, portStr, e := net.SplitHostPort(addr)
+	if e != nil {
+		return nil, errDNS
+	}
+	portNum, e := strconv.Atoi(portStr)
+	if e != nil || portNum < 1 || portNum > 65535 {
+		return nil, errDNS
+	}
+	port := uint16(portNum)
+	m := route.Metadata{Network: network, Port: port}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		m.IP = ip.Unmap()
+	} else {
+		name, err := dnsName(host)
+		if err != nil {
+			return nil, errDNS
+		}
+		m.Host = name
+		host = name
+	}
+	d, e := s.rt.engine.Decide(ctx, m, s.bootstrapLookupNoProxy)
+	if e != nil {
+		return nil, e
+	}
+	switch d.Kind {
+	case route.Reject:
+		return nil, errRouteReject
+	case route.Proxy:
+		ob := s.rt.nodes[d.Outbound]
+		if ob == nil {
+			return nil, errUnknownOutbound
+		}
+		target := outbound.Addr{Host: host, Port: port}
+		if network == "udp" {
+			if !ob.UDP() {
+				return nil, outbound.ErrUDPUnsupported
+			}
+			pc, err := ob.ListenPacket(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return &udpPacketConnAdapter{pc: pc, dst: target}, nil
+		}
+		return ob.DialTCP(ctx, target)
+	default:
+		// Direct: dial physically using candidates already resolved via bootstrapLookupNoProxy
+		dialFn := (&net.Dialer{}).DialContext
+		if s.dns != nil && s.dns.dial != nil {
+			dialFn = s.dns.dial
+		}
+		for _, ip := range d.Candidates {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if s.cfg.IPv6Disabled() && ip.Unmap().Is6() {
+				continue
+			}
+			c, err := dialFn(ctx, network, net.JoinHostPort(ip.Unmap().String(), portStr))
+			if err == nil {
+				return c, nil
+			}
+		}
+		return nil, errDNS
+	}
+}
+
+type udpPacketConnAdapter struct {
+	pc  outbound.PacketConn
+	dst outbound.Addr
+}
+
+func (a *udpPacketConnAdapter) Read(p []byte) (int, error) {
+	n, _, err := a.pc.ReadFrom(p)
+	return n, err
+}
+func (a *udpPacketConnAdapter) Write(p []byte) (int, error) {
+	return a.pc.WriteTo(p, a.dst)
+}
+func (a *udpPacketConnAdapter) Close() error                       { return a.pc.Close() }
+func (a *udpPacketConnAdapter) LocalAddr() net.Addr                { return &net.UDPAddr{} }
+func (a *udpPacketConnAdapter) RemoteAddr() net.Addr               { return &net.UDPAddr{} }
+func (a *udpPacketConnAdapter) SetReadDeadline(t time.Time) error  { return a.pc.SetReadDeadline(t) }
+func (a *udpPacketConnAdapter) SetWriteDeadline(t time.Time) error { return a.pc.SetWriteDeadline(t) }
+func (a *udpPacketConnAdapter) SetDeadline(t time.Time) error {
+	e1 := a.pc.SetReadDeadline(t)
+	e2 := a.pc.SetWriteDeadline(t)
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
 func (s *Server) closeDNS() {
 	s.dns.close()
 	s.directDNS.close()
 	s.bootstrapDNS.close()
 }
 func (s *Server) directLookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	if isDNSNoProxy(ctx) || isBootstrapDNS(ctx) {
+		return s.bootstrapLookupNoProxy(ctx, host)
+	}
 	var ips []netip.Addr
 	var e error
 	if s.directDNS != nil {
@@ -443,6 +577,30 @@ func (s *Server) realDNSAnswer(ips []netip.Addr, e error) ([]netip.Addr, error) 
 
 type protectedDNSKey struct{}
 type bootstrapDNSKey struct{}
+type dnsNoProxyKey struct{}
+
+func withDNSNoProxy(ctx context.Context) context.Context {
+	if isDNSNoProxy(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, dnsNoProxyKey{}, true)
+}
+
+func isDNSNoProxy(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(dnsNoProxyKey{}).(bool)
+	return v
+}
+
+func isBootstrapDNS(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(bootstrapDNSKey{}).(bool)
+	return v
+}
 
 // Select the role before ListenPacket: its WriteTo resolver intentionally has
 // a background context, but keeps the selected independent direct instance.

@@ -11,45 +11,70 @@ import (
 	"time"
 )
 
+func probeSOCKS5Ready(addr string) bool {
+	c, e := net.DialTimeout("tcp", addr, time.Second)
+	if e != nil {
+		return false
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(time.Second))
+	_, e = c.Write([]byte{5, 1, 0})
+	var b [2]byte
+	if e == nil {
+		_, e = io.ReadFull(c, b[:])
+	}
+	return e == nil && b == [2]byte{5, 0}
+}
+
+func probeHTTPReady(addr string) bool {
+	c, e := net.DialTimeout("tcp", addr, time.Second)
+	if e != nil {
+		return false
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(time.Second))
+	_, e = io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+	if e != nil {
+		return false
+	}
+	r, e := http.ReadResponse(bufio.NewReader(c), nil)
+	if e != nil {
+		return false
+	}
+	r.Body.Close()
+	return r.StatusCode == 204 && r.Header.Get("Kat-Client-Proxy") == "1"
+}
+
+func localStatusMap(allowLAN bool, httpPort, socksPort, mixedPort int, ready bool) map[string]any {
+	host := listenHost(allowLAN)
+	out := map[string]any{
+		"http":  map[string]any{"host": host, "port": httpPort, "ready": ready},
+		"socks": map[string]any{"host": host, "port": socksPort, "ready": ready},
+	}
+	if mixedPort > 0 {
+		out["mixed"] = map[string]any{"host": host, "port": mixedPort, "ready": ready}
+	}
+	return out
+}
+
 // Protocol-level loopback checks, never a bare connect or a remote test.
 func (h *Host) checkLocal() bool {
 	sp := portAddress(h.doc.client.SOCKSPort)
 	hp := portAddress(h.doc.client.HTTPPort)
+	mp := h.doc.client.MixedPort
 	socksDone := make(chan bool, 1)
 	go func() {
-		c, e := net.DialTimeout("tcp", sp, time.Second)
-		if e != nil {
-			socksDone <- false
-			return
-		}
-		c.SetDeadline(time.Now().Add(time.Second))
-		_, e = c.Write([]byte{5, 1, 0})
-		var b [2]byte
-		if e == nil {
-			_, e = io.ReadFull(c, b[:])
-		}
-		c.Close()
-		socksDone <- (e == nil && b == [2]byte{5, 0})
+		socksDone <- probeSOCKS5Ready(sp)
 	}()
-	httpOK := func() bool {
-		c, e := net.DialTimeout("tcp", hp, time.Second)
-		if e != nil {
-			return false
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(time.Second))
-		_, e = io.WriteString(c, "OPTIONS * HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-		if e != nil {
-			return false
-		}
-		r, e := http.ReadResponse(bufio.NewReader(c), nil)
-		if e != nil {
-			return false
-		}
-		r.Body.Close()
-		return r.StatusCode == 204 && r.Header.Get("Kat-Client-Proxy") == "1"
-	}()
-	return <-socksDone && httpOK
+	httpOK := probeHTTPReady(hp)
+	if !(<-socksDone && httpOK) {
+		return false
+	}
+	if mp > 0 {
+		maddr := portAddress(mp)
+		return probeSOCKS5Ready(maddr) && probeHTTPReady(maddr)
+	}
+	return true
 }
 func (h *Host) Status() any {
 	if h.mu.TryLock() {
@@ -102,10 +127,7 @@ func (h *Host) Status() any {
 					"udp":    nil,
 				},
 				"providers": []kernel.ProviderView{},
-				"local": map[string]any{
-					"http":  map[string]any{"host": "127.0.0.1", "port": snap.httpPort, "ready": false},
-					"socks": map[string]any{"host": "127.0.0.1", "port": snap.socksPort, "ready": false},
-				},
+				"local": localStatusMap(snap.allowLAN, snap.httpPort, snap.socksPort, snap.mixedPort, false),
 			}
 		}
 	}
@@ -390,5 +412,5 @@ func (h *Host) statusLocked() any {
 		runtimeDomains = h.server.DomainTraffic()
 		_, _, runtimeDirectUp, runtimeDirectDown = h.server.TrafficBreakdown()
 	}
-	return map[string]any{"probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": h.groupProbeOutcomes, "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": map[string]any{"up_rate": upRate, "down_rate": downRate, "total_up": h.history.TotalUp, "total_down": h.history.TotalDown, "today_up": todayUp, "today_down": todayDown, "today_direct_up": todayDirectUp, "today_direct_down": todayDirectDown, "today_proxy_up": todayProxyUp, "today_proxy_down": todayProxyDown, "direct_up": runtimeDirectUp, "direct_down": runtimeDirectDown, "hourly": todayHourly, "domains": runtimeDomains, "daily": h.history.Daily, "groups": trafficGroups, "rules": trafficRules, "rule_targets": policyHits, "rules_since": rulesSince}, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": map[string]any{"http": map[string]any{"host": "127.0.0.1", "port": h.doc.client.HTTPPort, "ready": h.server != nil && h.localReady}, "socks": map[string]any{"host": "127.0.0.1", "port": h.doc.client.SOCKSPort, "ready": h.server != nil && h.localReady}}}
+	return map[string]any{"probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": h.groupProbeOutcomes, "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": map[string]any{"up_rate": upRate, "down_rate": downRate, "total_up": h.history.TotalUp, "total_down": h.history.TotalDown, "today_up": todayUp, "today_down": todayDown, "today_direct_up": todayDirectUp, "today_direct_down": todayDirectDown, "today_proxy_up": todayProxyUp, "today_proxy_down": todayProxyDown, "direct_up": runtimeDirectUp, "direct_down": runtimeDirectDown, "hourly": todayHourly, "domains": runtimeDomains, "daily": h.history.Daily, "groups": trafficGroups, "rules": trafficRules, "rule_targets": policyHits, "rules_since": rulesSince}, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": localStatusMap(h.doc.client.AllowLAN, h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.MixedPort, h.server != nil && h.localReady)}
 }

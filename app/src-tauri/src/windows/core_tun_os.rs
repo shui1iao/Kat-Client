@@ -142,7 +142,8 @@ pub(super) fn notpresent_removal_safe(j:&Journal)->Result<()> {
  check_compartment(&j.adapter)?;
  // A partial write-ahead set cannot account for all settings which DIF_REMOVE
  // would discard. Keep it fail-closed rather than infer ownership of missing WAL.
- if j.changes.len()!=9{return Err(bad("RECOVERY_PENDING"))}
+ const REQUIRED:[&str;5]=["interface:2","interface:23","address:198.18.0.1","address:fd4b:6174::1","dns"];
+ if j.changes.len()>200||!REQUIRED.iter().all(|id|j.changes.iter().any(|c|c.id==*id))||!j.changes.iter().any(|c|c.installed.route.is_some()){return Err(bad("RECOVERY_PENDING"))}
  let row=alias_row(&j.adapter.alias)?.ok_or_else(||bad("RECOVERY_CONFLICT"))?;
  if row.oper!=6||row.adapter!=j.adapter||row.index==0||!stack_missing(&j.adapter)?||!pnp_present(&j.adapter.guid)?{return Err(bad("RECOVERY_CONFLICT"))}
  for c in &j.changes{removal_value_safe(c,&read(&j.adapter,c)?).map_err(bad)?;}

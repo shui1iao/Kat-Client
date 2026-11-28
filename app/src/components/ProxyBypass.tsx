@@ -41,7 +41,7 @@ function BypassForm({ c }: { c: Client }) {
       <label className="set-row">
         <span className="set-row-copy">
           <b>绕过规则模式</b>
-          <small>控制本地回环地址、局域网段及指定域名是否跳过系统代理</small>
+          <small>控制本地回环地址、局域网段及指定域名是否跳过系统代理；继承模式会自动追加 *.local</small>
         </span>
         <select
           className="inp set-inp-md"
@@ -64,7 +64,7 @@ function BypassForm({ c }: { c: Client }) {
             aria-label="绕过规则（分号 / 通配符）"
             maxLength={32768}
             spellCheck={false}
-            placeholder="localhost;127.*;10.*;192.168.*;<local>"
+            placeholder="localhost;127.*;10.*;192.168.*;*.local;<local>"
             value={value}
             onChange={(e) => draft.set('value', e.target.value)}
           />

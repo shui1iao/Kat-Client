@@ -42,6 +42,9 @@ func (r *connectionRing) record(e kernel.ConnectionEvent) {
 	r.seq++
 	e.DestIPs = append([]string{}, e.DestIPs...)
 	e.Chain = append([]string{}, e.Chain...)
+	e.DNSMs = cloneInt64Ptr(e.DNSMs)
+	e.DialMs = cloneInt64Ptr(e.DialMs)
+	e.HandshakeMs = cloneInt64Ptr(e.HandshakeMs)
 	r.entries[(r.seq-1)%logCapacity] = ConnectionEntry{r.seq, e}
 	if r.size < logCapacity {
 		r.size++
@@ -67,6 +70,9 @@ func (r *connectionRing) read(after uint64, limit int) ConnectionLogsReply {
 		e := r.entries[(seq-1)%logCapacity]
 		e.DestIPs = append([]string{}, e.DestIPs...)
 		e.Chain = append([]string{}, e.Chain...)
+		e.DNSMs = cloneInt64Ptr(e.DNSMs)
+		e.DialMs = cloneInt64Ptr(e.DialMs)
+		e.HandshakeMs = cloneInt64Ptr(e.HandshakeMs)
 		out.Entries = append(out.Entries, e)
 		out.NextSeq = seq
 	}
@@ -100,6 +106,14 @@ func boundedLimit(raw json.RawMessage, limit *int, path string) *Error {
 	}
 	return nil
 }
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func lanSubnetTarget(target string) string {
 	if strings.Contains(target, "/16:") {
 		return target

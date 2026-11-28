@@ -4,7 +4,7 @@ use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 pub const SCHEMA:u32=2;
 pub const ENGINE:&str="core_tun_v1";
-pub const MAX_BYTES:usize=65536;
+pub const MAX_BYTES:usize=131072;
 pub type Result<T> = std::result::Result<T,&'static str>;
 macro_rules! record {($name:ident {$($field:ident:$ty:ty),* $(,)?})=>{
  #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
@@ -87,9 +87,12 @@ impl Value {
  pub fn allowed_installed(&self)->Result<()> {
  self.key()?;
  if let Some(v)=&self.route {
- let v4=["0.0.0.0","128.0.0.0"].contains(&v.destination.as_str());
- let v6=["::","8000::"].contains(&v.destination.as_str());
- if !(v4||v6)||v.prefix!=1||v.next_hop!=if v4{"0.0.0.0"}else{"::"}||v.scope!=0||v.metric!=5||v.protocol!=3||v.site_prefix!=0||v.valid_lifetime!=u32::MAX||v.preferred_lifetime!=u32::MAX||v.loopback||v.autoconfigure||v.publish||v.immortal||v.origin!=0{return Err("JOURNAL_ROUTE")}
+ let valid_dest=match v.destination.parse::<std::net::IpAddr>() {
+  Ok(std::net::IpAddr::V4(ip))=>v.destination==ip.to_string()&&(1..=32).contains(&v.prefix)&&v.next_hop=="0.0.0.0"&&{let bits=u32::from(ip);let mask=!0u32<<(32-v.prefix);(bits&mask)==bits},
+  Ok(std::net::IpAddr::V6(ip))=>v.destination==ip.to_string()&&(1..=128).contains(&v.prefix)&&v.next_hop=="::"&&{let bits=u128::from(ip);let mask=!0u128<<(128-v.prefix);(bits&mask)==bits},
+  Err(_)=>false,
+ };
+ if !valid_dest||v.scope!=0||v.metric!=5||v.protocol!=3||v.site_prefix!=0||v.valid_lifetime!=u32::MAX||v.preferred_lifetime!=u32::MAX||v.loopback||v.autoconfigure||v.publish||v.immortal||v.origin!=0{return Err("JOURNAL_ROUTE")}
  }
  if let Some(v)=&self.address {if !((v.address=="198.18.0.1"&&v.prefix==30)||(v.address=="fd4b:6174::1"&&v.prefix==126))||v.prefix_origin!=1||v.suffix_origin!=1||v.skip_as_source{return Err("JOURNAL_ADDRESS")}}
  if let Some(v)=&self.interface{if ![2,23].contains(&v.family)||![1420,32000,60000].contains(&v.mtu)||v.metric!=5||v.automatic_metric||v.dad_transmits!=0{return Err("JOURNAL_INTERFACE")}}
@@ -98,7 +101,7 @@ impl Value {
  }
 }
 pub fn validate_changes(changes:&[Change])->Result<()> {
- if changes.len()>9{return Err("JOURNAL_LIMIT")}
+ if changes.len()>200{return Err("JOURNAL_LIMIT")}
  let mut ids=std::collections::BTreeSet::new();
  for c in changes {
  c.installed.allowed_installed()?;
@@ -129,7 +132,21 @@ pub fn write_ahead(j:&Journal,r:&WriteRequest)->Result<Journal> {
  validate_changes(&r.desired)?;
  // The full unresolved set survives superseded revisions; never forget A/B
  // just because a new desired set C was received.
- for old in &j.changes {let n=r.desired.iter().find(|c|c.id==old.id).ok_or("JOURNAL_LOST_OWNERSHIP")?;if n.before!=old.before||n.installed!=old.installed{return Err("JOURNAL_REWRITE")}}
+ for old in &j.changes {
+  match r.desired.iter().find(|c|c.id==old.id) {
+   Some(n) => {
+    if n.before!=old.before||n.installed!=old.installed{return Err("JOURNAL_REWRITE")}
+   }
+   None => {
+    // Allow pruning already-confirmed removed historical route entries when hot-reloading
+    // TUN exclude CIDRs, matching Go Core tunplatform/manager.go.
+    if !old.desired && old.state == "restored" && old.installed.route.is_some() {
+     continue;
+    }
+    return Err("JOURNAL_LOST_OWNERSHIP");
+   }
+  }
+ }
  let mut n=j.clone();n.adapter=a.clone();n.changes=r.desired.clone();
  for c in &mut n.changes{c.state="pending".into()}
  Ok(n)
@@ -285,10 +302,87 @@ mod completed_retirement_tests {
 #[cfg(test)]mod tests {
  use super::*;
  fn route()->Change {let v=Value{route:Some(RouteValue{destination:"0.0.0.0".into(),prefix:1,next_hop:"0.0.0.0".into(),scope:0,metric:5,protocol:3,site_prefix:0,valid_lifetime:u32::MAX,preferred_lifetime:u32::MAX,loopback:false,autoconfigure:false,publish:false,immortal:false,origin:0}),address:None,interface:None,dns:None};Change{id:"route:0.0.0.0/1".into(),before:None,installed:v,desired:true,state:"pending".into()}}
- #[test]fn typed_bounds_and_foreign_not_adopted(){let mut c=route();validate_changes(&[c.clone()]).unwrap();c.installed.route.as_mut().unwrap().prefix=32;assert!(validate_changes(&[c]).is_err());let mut c=route();c.before=Some(c.installed.clone());assert!(validate_changes(&[c]).is_err());assert!(serde_json::from_str::<Value>(r#"{"route":null,"path":"C:\\evil"}"#).is_err());}
+ fn route_for(dest:&str,prefix:u8,next_hop:&str)->Change{
+  let v=Value{route:Some(RouteValue{destination:dest.into(),prefix,next_hop:next_hop.into(),scope:0,metric:5,protocol:3,site_prefix:0,valid_lifetime:u32::MAX,preferred_lifetime:u32::MAX,loopback:false,autoconfigure:false,publish:false,immortal:false,origin:0}),address:None,interface:None,dns:None};
+  Change{id:format!("route:{dest}/{prefix}"),before:None,installed:v,desired:true,state:"pending".into()}
+ }
+ #[test]fn typed_bounds_and_foreign_not_adopted(){
+  let c=route();validate_changes(&[c.clone()]).unwrap();
+  // Prefix subtraction routes (e.g. excluding 10.0.0.0/8) plus IPv4 /32 and IPv6 prefixes are accepted.
+  let subtracted:Vec<Change>=[
+   ("0.0.0.0",5,"0.0.0.0"),("8.0.0.0",7,"0.0.0.0"),("11.0.0.0",8,"0.0.0.0"),
+   ("12.0.0.0",6,"0.0.0.0"),("16.0.0.0",4,"0.0.0.0"),("32.0.0.0",3,"0.0.0.0"),
+   ("64.0.0.0",2,"0.0.0.0"),("128.0.0.0",1,"0.0.0.0"),("192.0.2.1",32,"0.0.0.0"),
+   ("2000::",3,"::"),("fd00::1",128,"::"),
+  ].into_iter().map(|(d,p,nh)|route_for(d,p,nh)).collect();
+  validate_changes(&subtracted).unwrap();
+  // Reject prefix == 0, prefix > 32/128, invalid IP, non-standard next_hop, and security field tampering.
+  assert_eq!(validate_changes(&[route_for("0.0.0.0",0,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("::",0,"::")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("10.0.0.1",33,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  // Reject non-zero host bits (unmasked route destinations) for both IPv4 and IPv6.
+  assert_eq!(validate_changes(&[route_for("192.168.1.1",24,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("128.0.0.1",1,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("2000::1",3,"::")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("fd00::1",64,"::")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("2000::",129,"::")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("not-an-ip",24,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("10.0.0.0",8,"192.168.1.1")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("10.0.0.0",8,"::")]),Err("JOURNAL_ROUTE"));
+  assert_eq!(validate_changes(&[route_for("2000::",3,"0.0.0.0")]),Err("JOURNAL_ROUTE"));
+  let mut bad_metric=route_for("16.0.0.0",4,"0.0.0.0");bad_metric.installed.route.as_mut().unwrap().metric=1;
+  assert_eq!(validate_changes(&[bad_metric]),Err("JOURNAL_ROUTE"));
+  let mut bad_origin=route_for("16.0.0.0",4,"0.0.0.0");bad_origin.installed.route.as_mut().unwrap().origin=1;
+  assert_eq!(validate_changes(&[bad_origin]),Err("JOURNAL_ROUTE"));
+  // Changes limit: 200 allowed, 201 rejected.
+  let max_changes:Vec<Change>=(0u16..200).map(|i|route_for(&format!("10.0.{}.0",i),24,"0.0.0.0")).collect();
+  validate_changes(&max_changes).unwrap();
+  let mut over=max_changes;over.push(route_for("10.1.0.0",24,"0.0.0.0"));
+  assert_eq!(validate_changes(&over),Err("JOURNAL_LIMIT"));
+  let mut c=route();c.before=Some(c.installed.clone());assert!(validate_changes(&[c]).is_err());
+  assert!(serde_json::from_str::<Value>(r#"{"route":null,"path":"C:\\evil"}"#).is_err());
+ }
  #[test]fn cas_preserves_third_party_and_retry_after_readback(){let c=route();assert_eq!(cas(&c,&None),Cas::AlreadyOriginal);assert_eq!(cas(&c,&Some(c.installed.clone())),Cas::Restore);let mut v=c.installed.clone();v.route.as_mut().unwrap().metric=42;assert_eq!(cas(&c,&Some(v)),Cas::Foreign);}
  #[test]fn restart_identity_does_not_swallow_query_failure(){assert!(old_process_dead(7,ProcessEvidence::NotFound).unwrap());assert!(old_process_dead(7,ProcessEvidence::Stamp(8)).unwrap());assert!(!old_process_dead(7,ProcessEvidence::Stamp(7)).unwrap());assert!(old_process_dead(7,ProcessEvidence::QueryFailed).is_err());}
  #[test]fn old_schema_epoch_and_missing_history_rejected(){let l=LaunchIdentity{schema:SCHEMA,engine:ENGINE.into(),epoch:"a".repeat(32),core_pid:2,core_created:7,owner_sid:"S-1-5-21-1".into(),session:1,package_sha256:"b".repeat(64),core_sha256:"c".repeat(64)};let mut r=WriteRequest{schema:SCHEMA,engine:ENGINE.into(),epoch:l.epoch.clone(),op:"write_ahead".into(),expected_seq:1,request_id:"d".repeat(32),adapter:Some(Adapter{alias:alias(&l.owner_sid),guid:"11111111-1111-1111-1111-111111111111".into(),luid:7,compartment:1}),desired:vec![],observed:vec![]};validate_request(&r,&l).unwrap();r.schema=1;assert!(validate_request(&r,&l).is_err());r.schema=SCHEMA;r.epoch="e".repeat(32);assert!(validate_request(&r,&l).is_err());r.epoch=l.epoch.clone();let j=Journal{schema:SCHEMA,engine:ENGINE.into(),launch:l,adapter:r.adapter.clone().unwrap(),seq:1,phase:"active".into(),changes:vec![route()],last_request:r.request_id.clone(),last_digest:digest(&r).unwrap()};assert!(write_ahead(&j,&r).is_err());}
+ #[test]fn write_ahead_prunes_confirmed_restored_routes_only_and_guards_rewrite(){
+  let l=LaunchIdentity{schema:SCHEMA,engine:ENGINE.into(),epoch:"a".repeat(32),core_pid:2,core_created:7,owner_sid:"S-1-5-21-1".into(),session:1,package_sha256:"b".repeat(64),core_sha256:"c".repeat(64)};
+  let adapter=Adapter{alias:alias(&l.owner_sid),guid:"11111111-1111-1111-1111-111111111111".into(),luid:7,compartment:1};
+  let mut restored_route=route_for("0.0.0.0",5,"0.0.0.0");
+  restored_route.desired=false;
+  restored_route.state="restored".into();
+  let mut active_route=route_for("128.0.0.0",1,"0.0.0.0");
+  active_route.desired=true;
+  active_route.state="applied".into();
+  let mut pending_removed_route=route_for("16.0.0.0",4,"0.0.0.0");
+  pending_removed_route.desired=false;
+  pending_removed_route.state="pending".into();
+  let restored_dns=Change{id:"dns".into(),before:Some(Value{route:None,address:None,interface:None,dns:Some(DnsValue{servers:"".into()})}),installed:Value{route:None,address:None,interface:None,dns:Some(DnsValue{servers:"198.18.0.2".into()})},desired:false,state:"restored".into()};
+
+  // Pruning a confirmed restored route succeeds while retaining active routes and adding new routes.
+  let new_route=route_for("0.0.0.0",1,"0.0.0.0");
+  let j=Journal{schema:SCHEMA,engine:ENGINE.into(),launch:l.clone(),adapter:adapter.clone(),seq:2,phase:"active".into(),changes:vec![restored_route.clone(),active_route.clone()],last_request:"d".repeat(32),last_digest:"e".repeat(64)};
+  let r=WriteRequest{schema:SCHEMA,engine:ENGINE.into(),epoch:l.epoch.clone(),op:"write_ahead".into(),expected_seq:2,request_id:"f".repeat(32),adapter:Some(adapter.clone()),desired:vec![active_route.clone(),new_route.clone()],observed:vec![]};
+  let out=write_ahead(&j,&r).expect("confirmed restored historical route must be prunable");
+  assert_eq!(out.changes.len(),2);
+  assert!(out.changes.iter().all(|c|c.id!=restored_route.id));
+
+  // If a kept entry (e.g. restored dns) has its before tampered in desired, write_ahead still rejects with JOURNAL_REWRITE.
+  let j_with_dns=Journal{changes:vec![restored_route.clone(),restored_dns.clone(),active_route.clone()],..j.clone()};
+  let mut tampered_dns=restored_dns.clone();
+  tampered_dns.before=Some(Value{route:None,address:None,interface:None,dns:Some(DnsValue{servers:"8.8.8.8".into()})});
+  let r_tamper=WriteRequest{desired:vec![tampered_dns,active_route.clone()],..r.clone()};
+  assert_eq!(write_ahead(&j_with_dns,&r_tamper),Err("JOURNAL_REWRITE"));
+
+  // Unconfirmed (!restored) removed route cannot be pruned.
+  let j_pending=Journal{changes:vec![pending_removed_route,active_route.clone()],..j.clone()};
+  let r_drop_pending=WriteRequest{desired:vec![active_route.clone()],..r.clone()};
+  assert_eq!(write_ahead(&j_pending,&r_drop_pending),Err("JOURNAL_LOST_OWNERSHIP"));
+
+  // Non-route restored item (e.g., dns) cannot be pruned.
+  let j_dns=Journal{changes:vec![restored_dns,active_route.clone()],..j};
+  assert_eq!(write_ahead(&j_dns,&r_drop_pending),Err("JOURNAL_LOST_OWNERSHIP"));
+ }
 }
 
 /// Returns true iff `c` is an adapter-local setting (interface/address/dns) on the

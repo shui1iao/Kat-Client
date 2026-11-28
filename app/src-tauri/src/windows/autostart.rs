@@ -14,7 +14,7 @@ fn write(value:Option<&str>)->Result<()>{let k=open(RUN,true)?.ok_or_else(||Erro
 #[derive(Clone,serde::Serialize,serde::Deserialize)]#[serde(deny_unknown_fields)]struct Owner{command:String}
 fn owner(s:&Store)->Result<Option<Owner>>{s.load("desktop-autostart-owner.json",65536)}
 pub fn status(s:&Store)->AutostartStatus{let result=(||{let canonical=canonical()?;let owned=owner(s)?;let c=current()?;if c.is_none(){return Ok(AutostartStatus{enabled:false,state:"off".into(),error:None});}if c.as_deref()!=Some(&canonical)&&c.as_deref()!=owned.as_ref().map(|o|o.command.as_str()){return Ok(AutostartStatus{enabled:false,state:"foreign".into(),error:Some("AUTOSTART_FOREIGN".into())});}if disabled()?{Ok(AutostartStatus{enabled:false,state:"disabled".into(),error:None})}else{Ok(AutostartStatus{enabled:true,state:"on".into(),error:None})}})();result.unwrap_or_else(|e:Error|AutostartStatus{enabled:false,state:if e.code=="AUTOSTART_FOREIGN"{"foreign"}else{"error"}.into(),error:Some(e.code)})}
-pub fn get(s:&Store)->Result<SettingsReply>{Ok(SettingsReply{preferences:preferences::load(s)?,autostart:status(s)})}
+pub fn get(s:&Store)->Result<SettingsReply>{Ok(SettingsReply{preferences:preferences::load(s)?,autostart:status(s),hotkey_errors:Default::default()})}
 pub fn set(s:&Store,patch:preferences::Patch)->Result<SettingsReply>{
  super::identity::require_normal_user()?;let before=preferences::load(s)?;let launch=patch.launch_at_login;let after=patch.apply(before);
  if launch.is_none(){preferences::save(s,&after)?;return get(s);}

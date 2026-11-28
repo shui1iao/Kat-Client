@@ -186,7 +186,12 @@ func (m *Manager) reconcileObserved(ctx context.Context, next Physical, readErr 
 			m.suspend(ctx, e.Error())
 			return false
 		}
-		if e := m.install(ctx, routeChanges()); e != nil {
+		rc, e := m.routeChanges()
+		if e != nil {
+			m.suspend(ctx, e.Error())
+			return false
+		}
+		if e := m.install(ctx, rc); e != nil {
 			m.suspend(ctx, e.Error())
 			return false
 		}

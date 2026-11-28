@@ -329,7 +329,7 @@ impl Broker {
             if serde_json::to_vec(&r)
                 .map_err(|_| bad("JOURNAL_INVALID"))?
                 .len()
-                > 32768
+                > MAX_BYTES
             {
                 return Err(bad("JOURNAL_LIMIT"));
             }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,10 @@ func New(c Config) (*Manager, error) {
 	if c.Broker == nil || c.Egress == nil || c.Start == nil {
 		return nil, At("make_config", "TUN_CONFIG", errors.New("TUN_CONFIG"))
 	}
+	if err := ValidateExcludeCIDRs(c.ExcludeCIDRs); err != nil {
+		return nil, At("make_config", "TUN_CONFIG", err)
+	}
+	c.ExcludeCIDRs = append([]netip.Prefix(nil), c.ExcludeCIDRs...)
 	backend, e := platformOS(c.Launch)
 	if e != nil {
 		return nil, At("make_identity", "", e)
@@ -364,7 +369,11 @@ func (m *Manager) Commit(ctx context.Context, token uint64) (Status, error) {
 	}
 	if e == nil {
 		stage = "route_install"
-		e = m.install(ctx, routeChanges())
+		var rc []Change
+		rc, e = m.routeChanges()
+		if e == nil {
+			e = m.install(ctx, rc)
+		}
 	}
 	if e == nil {
 		stage = "commit_final_health"
@@ -425,6 +434,125 @@ func settingChanges() []Change {
 	}
 	return append(c, Change{ID: "dns", Installed: Value{DNS: &DNSValue{Servers: "198.18.0.2"}}, Desired: true, State: "pending"})
 }
+func (m *Manager) routeChanges() ([]Change, error) {
+	return routeChangesFor(m.config.ExcludeCIDRs)
+}
+
+func isSettledRestoredRoute(c Change) bool {
+	return c.Installed.Route != nil && !c.Desired && c.State == "restored"
+}
+
+func countRouteChanges(changes []Change) int {
+	n := 0
+	for _, c := range changes {
+		if c.Installed.Route != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// SetExcludeCIDRs updates the Wintun route exclude list. When TUN is active,
+// it reconciles the Wintun split routes through the WAL journal atomically.
+func (m *Manager) SetExcludeCIDRs(ctx context.Context, excludes []netip.Prefix) error {
+	nextRoutes, err := routeChangesFor(excludes)
+	if err != nil {
+		return At("route_exclude", "TUN_CONFIG", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	copied := append([]netip.Prefix(nil), excludes...)
+	if !m.committed || !m.state.Enabled || m.journal == nil || m.closed {
+		m.config.ExcludeCIDRs = copied
+		return nil
+	}
+	wanted := make(map[string]Change, len(nextRoutes))
+	for _, c := range nextRoutes {
+		wanted[c.ID] = c
+	}
+	// Prune previously confirmed-removed (restored, !desired) historical route
+	// entries so repeated hot updates never accumulate unbounded WAL entries.
+	// Every route still installed or not yet confirmed restored stays in WAL
+	// until OS removal is verified and committed.
+	base := make([]Change, 0, len(m.journal.Changes))
+	present := make(map[string]int, len(m.journal.Changes))
+	changed := false
+	for _, c := range m.journal.Changes {
+		if isSettledRestoredRoute(c) {
+			continue
+		}
+		if c.Installed.Route != nil {
+			if _, keep := wanted[c.ID]; keep {
+				if !c.Desired {
+					c.Desired = true
+					changed = true
+				} else if c.State != "applied" {
+					changed = true
+				}
+			} else {
+				if c.Desired || c.State != "restored" {
+					c.Desired = false
+					changed = true
+				}
+			}
+		}
+		present[c.ID] = len(base)
+		base = append(base, c)
+	}
+	toAdd := make([]Change, 0, len(nextRoutes))
+	for _, c := range nextRoutes {
+		if _, ok := present[c.ID]; ok {
+			continue
+		}
+		before, e := m.os.Read(ctx, m.journal.Adapter, c)
+		if e != nil {
+			return At("os_read", "", e)
+		}
+		if before != nil {
+			return At("os_read", "OS_RESOURCE_FOREIGN", errors.New("OS_RESOURCE_FOREIGN"))
+		}
+		c.Before = nil
+		toAdd = append(toAdd, c)
+		changed = true
+	}
+	if !changed {
+		m.config.ExcludeCIDRs = copied
+		return nil
+	}
+	if countRouteChanges(base)+len(toAdd) <= MaxWintunRoutes {
+		all := append(base, toAdd...)
+		if e := m.transact(ctx, all); e != nil {
+			return e
+		}
+		m.config.ExcludeCIDRs = copied
+		return nil
+	}
+	// When active+new routes exceed MaxWintunRoutes, withdraw obsolete routes
+	// first (committing them as restored) before pruning and installing new ones.
+	if countRouteChanges(base) > MaxWintunRoutes {
+		return At("route_exclude", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
+	}
+	if e := m.transact(ctx, base); e != nil {
+		return e
+	}
+	phase2 := make([]Change, 0, len(m.journal.Changes)+len(toAdd))
+	for _, c := range m.journal.Changes {
+		if isSettledRestoredRoute(c) {
+			continue
+		}
+		phase2 = append(phase2, c)
+	}
+	phase2 = append(phase2, toAdd...)
+	if countRouteChanges(phase2) > MaxWintunRoutes {
+		return At("route_exclude", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
+	}
+	if e := m.transact(ctx, phase2); e != nil {
+		return e
+	}
+	m.config.ExcludeCIDRs = copied
+	return nil
+}
+
 func routeChanges() []Change {
 	var c []Change
 	for _, d := range []string{"0.0.0.0", "128.0.0.0", "::", "8000::"} {
@@ -440,7 +568,13 @@ func routeChanges() []Change {
 func (m *Manager) install(ctx context.Context, additional []Change) (err error) {
 	stage := "os_read"
 	defer func() { err = At(stage, "", err) }()
-	all := append([]Change(nil), m.journal.Changes...)
+	all := make([]Change, 0, len(m.journal.Changes)+len(additional))
+	for _, c := range m.journal.Changes {
+		if isSettledRestoredRoute(c) {
+			continue
+		}
+		all = append(all, c)
+	}
 	for _, c := range additional {
 		exists := false
 		for i, old := range all {
@@ -675,8 +809,9 @@ func (m *Manager) validateWithdrawal() error {
 	if j == nil || j.Schema != JournalSchema || j.Engine != Engine || j.Launch != m.config.Launch || j.Seq == 0 || j.Phase != "active" && j.Phase != "complete" || j.Adapter.GUID == "" || j.Adapter.Compartment != 1 || len(j.Changes) > 0 && j.Adapter.LUID == 0 {
 		return errors.New("JOURNAL_IDENTITY")
 	}
-	known := append(settingChanges(), routeChanges()...)
+	known := settingChanges()
 	seen := map[string]bool{}
+	routeCount := 0
 	for _, c := range j.Changes {
 		if c.Desired || c.State != "restored" {
 			return errors.New("RECOVERY_PENDING")
@@ -685,6 +820,13 @@ func (m *Manager) validateWithdrawal() error {
 			return errors.New("JOURNAL_FIELDS")
 		}
 		seen[c.ID] = true
+		if c.Installed.Route != nil {
+			routeCount++
+			if routeCount > MaxWintunRoutes || !isValidWintunRouteChange(c) {
+				return errors.New("JOURNAL_FIELDS")
+			}
+			continue
+		}
 		valid := false
 		for _, k := range known {
 			if c.ID == k.ID && reflect.DeepEqual(c.Installed, k.Installed) {

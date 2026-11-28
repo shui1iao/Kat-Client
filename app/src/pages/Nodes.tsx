@@ -7,7 +7,7 @@ import { copyNodeName, nodeRows } from '../client/nodeRows';
 import { useState } from 'react';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
-import { DisplaySortSelect, Empty, SearchInput, Segmented, StableText } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Segmented, StableText } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle, Secret } from '../components/Editors';
@@ -18,6 +18,8 @@ import { setField } from '../client/document';
 import type { Client } from '../client/useClient';
 import type { Outbound } from '../client/types';
 import { useDisplaySort } from '../lib/displaySort';
+import { shouldHideNodeRow, useHideUnavailable } from '../client/nodeFilter';
+import { formatNodeUri } from '../client/nodeUri';
 import { displaySorted, probeTime } from '../client/settings';
 import { latencyTone, probeLabel } from '../lib/format';
 
@@ -54,6 +56,7 @@ export function Nodes({ c }: { c: Client }) {
   };
 
   const [sort, setSort] = useDisplaySort('nodes');
+  const [hideUnavailable, setHideUnavailable] = useHideUnavailable();
   const [node, setNode] = useState<{ value: Outbound; previous: string | null } | null>(null);
   const [deleting, setDeleting] = useState<{ kind: 'outbounds' | 'providers'; name: string } | null>(null);
   const [full, setFull] = useState<{
@@ -95,8 +98,30 @@ export function Nodes({ c }: { c: Client }) {
   ];
   const activeFilter = sourceOptions.some((o) => o.value === sourceFilter) ? sourceFilter : 'all';
 
+  const protectedNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of Array.isArray(source?.kernel.groups) ? source.kernel.groups : []) {
+      if (g.selected) set.add(g.selected);
+      if (g.fixed) set.add(g.fixed);
+    }
+    for (const g of Array.isArray(c.status?.groups) ? c.status.groups : []) {
+      if (g.current) set.add(g.current);
+      if (g.fixed) set.add(g.fixed);
+    }
+    return set;
+  }, [source?.kernel.groups, c.status?.groups]);
+
   const needle = search.trim().toLowerCase();
   const filteredRows = rows.filter((n) => {
+    if (
+      hideUnavailable &&
+      shouldHideNodeRow({
+        name: n.name,
+        type: n.type,
+        probeError: runtimeByName.get(n.name)?.probe_error,
+        protectedNames,
+      })
+    ) return false;
     if (activeFilter === 'manual' && !n.manual) return false;
     if (activeFilter.startsWith('sub:') && n.source !== activeFilter.slice(4)) return false;
     if (!needle) return true;
@@ -254,6 +279,15 @@ export function Nodes({ c }: { c: Client }) {
             <Segmented value={activeFilter} onChange={setSourceFilter} options={sourceOptions} />
           )}
           <span className="sp" />
+          <button
+            type="button"
+            className={'btn sm' + (hideUnavailable ? ' is-on' : '')}
+            aria-pressed={hideUnavailable}
+            onClick={() => setHideUnavailable(!hideUnavailable)}
+          >
+            <Icon name={hideUnavailable ? 'eyeOff' : 'eye'} size={13} />
+            隐藏不可用
+          </button>
           <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
           <button
             type="button"
@@ -300,6 +334,7 @@ export function Nodes({ c }: { c: Client }) {
             const idx = vNodes.start + relIdx;
             const manual = n.manual;
             const copy = n.copy;
+            const shareUri = copy ? formatNodeUri(copy, c.label(n.name)) : null;
             const runtime = runtimeByName.get(n.name);
             const busy = c.busy.has('probe.node:' + n.name) || !!c.probeAllProgress?.names.includes(n.name);
             return (
@@ -342,6 +377,15 @@ export function Nodes({ c }: { c: Client }) {
                   >
                     <Icon name="bolt" size={14} />
                   </button>
+                  {shareUri && (
+                    <CopyButton
+                      variant="icon"
+                      icon="link"
+                      text={shareUri}
+                      label="复制节点链接"
+                      copiedLabel="已复制链接"
+                    />
+                  )}
                   {manual && (
                     <button
                       type="button"

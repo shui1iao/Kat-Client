@@ -98,24 +98,7 @@ fn transport_error() -> Error {
 
 #[cfg(feature = "desktop")]
 fn update_port(s: &Value) -> Result<Option<u16>> {
-    match s.pointer("/runtime/state").and_then(Value::as_str) {
-        Some("stopped") => Ok(None),
-        Some("running") => {
-            if s.pointer("/local/http/host").and_then(Value::as_str) != Some("127.0.0.1")
-                || s.pointer("/local/http/ready") != Some(&Value::Bool(true))
-            {
-                return Err(transport_error());
-            }
-            let port = s
-                .pointer("/local/http/port")
-                .and_then(Value::as_u64)
-                .and_then(|n| u16::try_from(n).ok())
-                .filter(|p| *p != 0)
-                .ok_or_else(transport_error)?;
-            Ok(Some(port))
-        }
-        _ => Err(transport_error()),
-    }
+    crate::apply_policy::update_http_port_from_status(s).map_err(|()| transport_error())
 }
 
 #[cfg(feature = "desktop")]
@@ -252,7 +235,7 @@ impl NetworkController {
             s.pointer(&format!("/local/{kind}")).cloned().unwrap_or(Value::Null),
         )
         .map_err(|_| Error::new("CORE_NOT_READY", "内核本地入口状态暂不可用"))?;
-        if e.host != "127.0.0.1" || e.port == 0 || !e.ready {
+        if !crate::apply_policy::local_entry_ready(&e.host, e.port, e.ready) {
             return Err(Error::new("CORE_NOT_READY", "内核本地回环入口尚未就绪"));
         }
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -594,17 +577,7 @@ impl NetworkController {
 }
 
 fn runtime_ports(s: &Value) -> Option<crate::apply_policy::Ports> {
-    for kind in ["http", "socks"] {
-        if s.pointer(&format!("/local/{kind}/host")).and_then(Value::as_str) != Some("127.0.0.1")
-            || s.pointer(&format!("/local/{kind}/ready")) != Some(&Value::Bool(true))
-        {
-            return None;
-        }
-    }
-    Some(crate::apply_policy::Ports {
-        http: u16::try_from(s.pointer("/local/http/port")?.as_u64()?).ok()?,
-        socks: u16::try_from(s.pointer("/local/socks/port")?.as_u64()?).ok()?,
-    })
+    crate::apply_policy::runtime_ports_from_status(s)
 }
 
 impl crate::lifecycle::StartupOps for NetworkController {

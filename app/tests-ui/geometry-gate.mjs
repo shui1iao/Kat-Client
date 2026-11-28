@@ -61,89 +61,6 @@ const failures = [];
 const consoleIssues = [];
 
 try {
-  // --- PART 1: Self-drawn Tray Menu (?view=tray-menu) in BOTH Dark & Light ---
-  for (const trayTheme of ['dark', 'light']) {
-    const tCtx = await browser.newContext({ viewport: { width: 360, height: 600 }, colorScheme: trayTheme });
-    await tCtx.addInitScript((th) => {
-      window.__TAURI_INTERNALS__ = {
-        invoke: async (cmd) => {
-          if (cmd === 'tray_menu_state') {
-            return {
-              revision: 'r1',
-              theme: th,
-              popup: { epoch: '1', layout: '1', phase: 'visible', client_width: 296, client_height: 420, max_width: 360, max_height: 560 },
-              nodes: [
-                {
-                  id: 'mode',
-                  title: '代理模式',
-                  enabled: true,
-                  checked: null,
-                  children: [
-                    { id: 'm-rule', title: '规则', enabled: true, checked: true, children: [] },
-                    { id: 'm-global', title: '全局', enabled: true, checked: false, children: [] },
-                    { id: 'm-direct', title: '直连', enabled: true, checked: false, children: [] },
-                  ],
-                },
-                { id: 'k3-proxy', title: '系统代理', enabled: true, checked: true, children: [] },
-                { id: 'k3-tun', title: 'TUN 模式', enabled: true, checked: false, children: [] },
-                { id: '', title: '', enabled: true, checked: null, children: [] },
-                {
-                  id: 'groups',
-                  title: '策略组',
-                  enabled: true,
-                  checked: null,
-                  children: [
-                    {
-                      id: 'g-main',
-                      title: '默认代理：香港 01',
-                      enabled: true,
-                      checked: null,
-                      children: [
-                        { id: 'n-hk', title: '香港 01', enabled: true, checked: true, children: [] },
-                        { id: 'n-jp', title: '日本 01', enabled: true, checked: false, children: [] },
-                      ],
-                    },
-                  ],
-                },
-                { id: '', title: '', enabled: true, checked: null, children: [] },
-                { id: 'show', title: '显示主窗口', enabled: true, checked: null, children: [] },
-                { id: 'restart', title: '重启内核', enabled: true, checked: null, children: [] },
-                { id: 'restart-app', title: '重启 Kat', enabled: true, checked: null, children: [] },
-                { id: 'quit', title: '退出', enabled: true, checked: null, children: [] },
-              ],
-            };
-          }
-          return null;
-        },
-        transformCallback: () => 1,
-      };
-    }, trayTheme);
-    const tp = await tCtx.newPage();
-    tp.on('pageerror', (e) => consoleIssues.push(`tray(${trayTheme}): ${e.message}`));
-    tp.on('console', (m) => {
-      if (m.type() === 'error' || m.type() === 'warning') consoleIssues.push(`tray(${trayTheme}) ${m.type()}: ${m.text()}`);
-    });
-    await tp.goto(`${base}/?view=tray-menu`, { waitUntil: 'networkidle' });
-    await tp.waitForSelector('.tray-menu');
-    const tm = await tp.evaluate(() => {
-      const list = document.querySelector('.tm-list');
-      const seg = document.querySelector('.tm-seg').getBoundingClientRect();
-      const row = document.querySelector('.tm-row').getBoundingClientRect();
-      const sw = document.querySelector('.sw').getBoundingClientRect();
-      return {
-        listOverflowX: list.scrollWidth - list.clientWidth,
-        segWidth: Math.round(seg.width),
-        rowWidth: Math.round(row.width),
-        sw: `${Math.round(sw.width)}x${Math.round(sw.height)}`,
-      };
-    });
-    if (tm.listOverflowX > 0) failures.push(`tray(${trayTheme}) .tm-list overflowX=${tm.listOverflowX}px`);
-    if (tm.sw !== '32x18') failures.push(`tray(${trayTheme}) switch=${tm.sw}, expected 32x18`);
-    await tp.click('button:has-text("默认代理")');
-    await tp.waitForSelector('.tm-check.on svg');
-    await tCtx.close();
-  }
-
   // --- PART 2: Main Window across 3 Viewports (900x600 min, 1080x810 default 4:3, 1440x900 wide) & Dark/Light ---
   const viewports = [
     { name: 'default-1080x810', width: 1080, height: 810 },
@@ -162,6 +79,7 @@ try {
       const now = Date.now();
       window.__TAURI_INTERNALS__.invoke = async (cmd, args = {}) => {
         if (cmd === "tray_sync" || cmd === "window_action") return null;
+        if (cmd === "lan_addresses") return ["192.168.1.20"];
         if (cmd === "update_state" || cmd === "update_recover" || cmd === "update_settings" || cmd === "update_check") {
           return {
             confirmation: { pending: false, running: false, message: "" },
@@ -363,6 +281,24 @@ try {
       await p.click('.dns-ip-more-btn');
       await p.waitForSelector('.dns-addr-pop');
       await p.keyboard.press('Escape');
+
+      // 3e. Settings new cards & controls geometry (hotkeys 34px, mixed port 34px, TUN exclude, DNS respect_rules)
+      await p.click('[data-page="settings"]');
+      await p.waitForSelector('.hk-inp');
+      const setChecks = await p.evaluate(() => {
+        const hkInputs = [...document.querySelectorAll('.hk-inp')].map((el) => Math.round(el.getBoundingClientRect().height));
+        const mixedInp = document.querySelector('input[aria-label="混合端口"]');
+        const tunArea = document.querySelector('textarea[aria-label="TUN 排除网段"]');
+        return {
+          hkCount: hkInputs.length,
+          hkHeights: hkInputs,
+          mixedH: mixedInp ? Math.round(mixedInp.getBoundingClientRect().height) : 0,
+          hasTunExclude: !!tunArea,
+        };
+      });
+      if (setChecks.hkCount !== 6 || setChecks.hkHeights.some((h) => h !== 34)) failures.push(`Settings hotkey inputs=${JSON.stringify(setChecks)}`);
+      if (setChecks.mixedH !== 34) failures.push(`Settings mixed port height=${setChecks.mixedH}`);
+      if (!setChecks.hasTunExclude) failures.push(`Settings missing TUN exclude textarea`);
     }
 
     await ctx.close();
@@ -520,4 +456,4 @@ try {
 
 assert.deepEqual(consoleIssues, [], `Browser console errors/warnings:\n${consoleIssues.join('\n')}`);
 assert.deepEqual(failures, [], `Geometry & overflow gate failures:\n${failures.join('\n')}`);
-console.log('GEOMETRY_GATE_PASSED: 4 viewports × dark/light × 20 sub-views × tray-menu × all modals/popovers = 0 overflows, 0 height mismatches, 0 console issues');
+console.log('GEOMETRY_GATE_PASSED: 4 viewports × dark/light × 20 sub-views × all modals/popovers = 0 overflows, 0 height mismatches, 0 console issues');

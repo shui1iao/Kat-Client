@@ -91,7 +91,11 @@ func (d *Outbound) resolve(ctx context.Context, host string) ([]netip.Addr, erro
 	if d.o.Resolve != nil {
 		ips, e = d.o.Resolve(ctx, host)
 	} else {
+		dnsStart := time.Now()
 		ips, e = net.DefaultResolver.LookupNetIP(ctx, map[bool]string{true: "ip4", false: "ip"}[d.o.DisableIPv6], host)
+		if e == nil {
+			outbound.ObserveTiming(ctx, outbound.StageDNS, time.Since(dnsStart))
+		}
 	}
 	if e != nil {
 		return nil, e
@@ -150,8 +154,10 @@ func (d *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, er
 		if d.o.DialContext != nil {
 			dial = d.o.DialContext
 		}
+		dialStart := time.Now()
 		c, e := dial(ctx, "tcp", netip.AddrPortFrom(ip, dst.Port).String())
 		if e == nil {
+			outbound.ObserveTiming(ctx, outbound.StageDial, time.Since(dialStart))
 			outbound.ObserveDial(ctx, ips, ip)
 			return c, nil
 		}

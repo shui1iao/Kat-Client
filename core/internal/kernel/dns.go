@@ -3,6 +3,8 @@ package kernel
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"github.com/shui1iao/Kat/internal/outbound"
@@ -100,7 +102,10 @@ type internalDNS struct {
 	diagnostic   func(context.Context, outbound.Diagnostic)
 	eventSink    func(DNSEvent)
 	protected    bool
+	respectRules bool
 	endpointDial dnsDial
+	ruleDial     dnsDial
+	tlsRootCAs   *x509.CertPool
 	local        *internalDNS
 	disableIPv6  bool
 	policyOnly   bool
@@ -149,6 +154,7 @@ func newInternalDNS(o *DNSOptions) (*internalDNS, error) {
 		return nil, err
 	}
 	if o != nil {
+		r.respectRules = o.RespectRules
 		for name, addresses := range o.Hosts {
 			for _, s := range addresses {
 				ip, _ := netip.ParseAddr(s)
@@ -158,7 +164,7 @@ func newInternalDNS(o *DNSOptions) (*internalDNS, error) {
 		}
 		rules, _ := effectiveDNSRules(o)
 		for _, rule := range rules {
-			child, err := newInternalDNS(&DNSOptions{Servers: rule.Servers, CacheEntries: o.CacheEntries})
+			child, err := newInternalDNS(&DNSOptions{Servers: rule.Servers, CacheEntries: o.CacheEntries, RespectRules: o.RespectRules})
 			if err != nil {
 				return nil, err
 			}
@@ -286,6 +292,13 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 		category, native := outbound.Category(result)
 		hit := cached
 		elapsed := time.Since(start).Milliseconds()
+		if !delegated && result == nil && !isBootstrapDNS(ctx) && !isDNSNoProxy(ctx) {
+			if hit {
+				outbound.ObserveTiming(ctx, outbound.StageDNS, 0)
+			} else {
+				outbound.ObserveTiming(ctx, outbound.StageDNS, time.Since(start))
+			}
+		}
 		r.observe(ctx, outbound.Diagnostic{Stage: "dns_lookup", Category: category, Protocol: mode, Native: native, ElapsedMS: outbound.Known(uint64(elapsed)), CacheHit: &hit})
 		if !delegated && r.eventSink != nil && result != context.Canceled {
 			outcome := "ok"
@@ -655,6 +668,17 @@ func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Add
 	// families are valid empty answers; empty + transient may still have IPs.
 	return nil, 0, false, nxdomain || complete
 }
+func (r *internalDNS) lookupBootstrap(ctx context.Context, name string) ([]netip.Addr, error) {
+	name, e := dnsName(name)
+	if e != nil {
+		return nil, errDNS
+	}
+	if ips, ok := r.host(name); ok {
+		return ips, nil
+	}
+	return r.bootstrap(withDNSNoProxy(ctx), "ip", name)
+}
+
 func (r *dnsUpstream) connect(ctx context.Context, network string) (net.Conn, error) {
 	if r.resolver.protected {
 		if r.resolver.endpointDial == nil {
@@ -662,12 +686,20 @@ func (r *dnsUpstream) connect(ctx context.Context, network string) (net.Conn, er
 		}
 		return r.resolver.endpointDial(ctx, network, net.JoinHostPort(r.ep.host, r.ep.port))
 	}
+	if r.resolver.respectRules && r.resolver.ruleDial != nil && !isDNSNoProxy(ctx) && !isBootstrapDNS(ctx) {
+		c, e := r.resolver.ruleDial(withDNSNoProxy(ctx), network, net.JoinHostPort(r.ep.host, r.ep.port))
+		r.resolver.observeError(ctx, "dns_connect", r.ep.scheme, e, time.Time{})
+		if e != nil {
+			return nil, errDNS
+		}
+		return c, nil
+	}
 	var ips []netip.Addr
 	if ip, e := netip.ParseAddr(r.ep.host); e == nil {
 		ips = []netip.Addr{ip}
 	} else {
 		var e error
-		ips, e = r.resolver.bootstrap(ctx, "ip", r.ep.host)
+		ips, e = r.resolver.bootstrap(withDNSNoProxy(ctx), "ip", r.ep.host)
 		if e != nil {
 			r.resolver.observeError(ctx, "dns_connect", r.ep.scheme, e, time.Time{})
 			return nil, errDNS
@@ -706,6 +738,8 @@ func (r *dnsUpstream) query(ctx context.Context, name string, typ dnsmessage.Typ
 	switch r.ep.scheme {
 	case "udp", "tcp":
 		answer, e = r.exchange(ctx, r.ep.scheme, wire)
+	case "tls":
+		answer, e = r.exchangeTLS(ctx, wire)
 	case "https":
 		req, er := http.NewRequestWithContext(ctx, http.MethodPost, r.ep.url, bytes.NewReader(wire))
 		if er != nil {
@@ -758,6 +792,55 @@ func (r *dnsUpstream) query(ctx context.Context, name string, typ dnsmessage.Typ
 	r.resolver.observe(ctx, outbound.Diagnostic{Stage: "dns_parse", Category: category, Protocol: r.ep.scheme, ElapsedMS: outbound.Known(uint64(time.Since(start).Milliseconds()))})
 	return a, nil
 }
+func (r *dnsUpstream) exchangeFramed(ctx context.Context, c net.Conn, proto string, wire []byte) ([]byte, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(deadline)
+	}
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	b := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
+	b = append(b, wire...)
+	if e := writeAll(c, b); e != nil {
+		r.resolver.observeError(ctx, "dns_write", proto, e, time.Time{})
+		return nil, errDNS
+	}
+	var size [2]byte
+	if _, e := io.ReadFull(c, size[:]); e != nil {
+		r.resolver.observeError(ctx, "dns_read", proto, e, time.Time{})
+		return nil, errDNS
+	}
+	n := int(binary.BigEndian.Uint16(size[:]))
+	if n < 12 || n > maxDNSMessage {
+		return nil, errDNS
+	}
+	b = make([]byte, n)
+	_, e := io.ReadFull(c, b)
+	if e != nil {
+		r.resolver.observeError(ctx, "dns_read", proto, e, time.Time{})
+		return nil, errDNS
+	}
+	return b, nil
+}
+
+func (r *dnsUpstream) exchangeTLS(ctx context.Context, wire []byte) ([]byte, error) {
+	raw, e := r.connect(ctx, "tcp")
+	if e != nil {
+		r.resolver.observeError(ctx, "dns_connect", "tls", e, time.Time{})
+		return nil, errDNS
+	}
+	defer raw.Close()
+	tlsConn := tls.Client(raw, &tls.Config{
+		ServerName: r.ep.host,
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    r.resolver.tlsRootCAs,
+	})
+	if e = tlsConn.HandshakeContext(ctx); e != nil {
+		r.resolver.observeError(ctx, "dns_tls", "tls", e, time.Time{})
+		return nil, errDNS
+	}
+	return r.exchangeFramed(ctx, tlsConn, "tls", wire)
+}
+
 func (r *dnsUpstream) exchange(ctx context.Context, network string, wire []byte) ([]byte, error) {
 	c, e := r.connect(ctx, network)
 	if e != nil {
@@ -765,31 +848,14 @@ func (r *dnsUpstream) exchange(ctx context.Context, network string, wire []byte)
 		return nil, errDNS
 	}
 	defer c.Close()
+	if network == "tcp" {
+		return r.exchangeFramed(ctx, c, "tcp", wire)
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = c.SetDeadline(deadline)
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	if network == "tcp" {
-		b := binary.BigEndian.AppendUint16(nil, uint16(len(wire)))
-		b = append(b, wire...)
-		if e = writeAll(c, b); e != nil {
-			r.resolver.observeError(ctx, "dns_write", network, e, time.Time{})
-			return nil, errDNS
-		}
-		var size [2]byte
-		if _, e = io.ReadFull(c, size[:]); e != nil {
-			r.resolver.observeError(ctx, "dns_read", network, e, time.Time{})
-			return nil, errDNS
-		}
-		n := int(binary.BigEndian.Uint16(size[:]))
-		if n < 12 {
-			return nil, errDNS
-		}
-		b = make([]byte, n)
-		_, e = io.ReadFull(c, b)
-		return b, e
-	}
 	if _, e = c.Write(wire); e != nil {
 		r.resolver.observeError(ctx, "dns_write", network, e, time.Time{})
 		return nil, errDNS

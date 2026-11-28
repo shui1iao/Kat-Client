@@ -1,25 +1,40 @@
-# Kat-Client v0.2.40 (Windows Core v0.8.25)
+# Kat-Client v0.2.41 (Windows Core v0.8.26)
 
-内存泄漏根治、内存口径对齐、首页实时速率真实时间轴与 12 小时持久化、界面细节精简正式发布版（client sequence `1795879000`，内置 Windows Core v0.8.25 `core_sequence 1795878000`；配套 Linux Server v0.8.4 与 Kat-Manager v0.1.4）。
+原生 Win32 自绘托盘、连接建连阶段耗时时间线、Allow LAN 与混合端口、全局快捷键、TUN 路由排除网段、加密 DNS DoT 与分流规则解析正式发布版（client sequence `1795889000`，内置 Windows Core v0.8.26 `core_sequence 1795888000`；配套 Linux Server v0.8.4 与 Kat-Manager v0.1.4）。
 
 ## 本版更新
 
-### 1. 根治内存随运行时间持续上涨问题（Windows Core v0.8.25）
-- **修复 `DialHTTPDirect` 永久连接泄漏**：保存并在 `directDialConn.Close()` 时无竞态注销 `fctx` 与 `g.clientLife` 的 `context.AfterFunc` 监听，彻底解决走系统代理的普通 HTTP 请求结束后 `ss.tcpConn`、`68 KiB` `bufio.Reader`、AES-GCM AEAD 与 `flow` 被永久钉死在 Go 堆里无法回收的问题（附弱指针 GC 回归单测）。
-- **连接缓冲与高频 UDP 查询减负**：
-  - `outbound/ss/tcp.go` 读出错时同步清空 `c.br`（`68 KiB`），并新增非阻塞 `Close()` 立即释放空闲读写缓冲（不影响 TCP 半关闭 `CloseWrite`）；
-  - `clientcore/http.go` 为 `httpBridge` 上游连接池配置 `MaxIdleConns: 16`、`MaxIdleConnsPerHost: 4` 与 `IdleConnTimeout: 30s`；
-  - `procattr` 为高频 UDP 源端口的 `unknown`/`denied` 归属查询增加 `150ms` 短暂负缓存，避免每秒数万次重复阻塞调用 `GetExtendedUdpTable` 与 OS 线程膨胀。
-- **内存显示口径对齐任务管理器 & 诊断增强**：Windows 侧 `runtime.memory_bytes` 对齐 Windows 任务管理器与 Linux `VmRSS` 工作集口径（`working_set_bytes`），`memory_breakdown` 继续保留 `private_bytes`、`working_set_bytes` 及 Go 元数据细分；新增按需只读脱敏 `diagnostics.heap_top` 堆调用栈摘要。
+### 1. Windows 原生自绘右键托盘（瞬弹、零阴影、Kat 风格统一）
+- 彻底移除 WebView2 托盘窗，改用 Win32 原生分层窗常驻隐藏，主窗关闭销毁全部 WebView2 后依然毫秒级弹出、零额外内存常驻。
+- 完整保留 12px 圆角、1px 边框、深浅色自动跟随与 ClearType 字体渲染，严格消除多余系统阴影；新增策略组节点延迟徽标、一键复制终端代理命令（PowerShell / CMD / Bash）、前台锁外部点击兜底关闭、二次右键切换收起，以及后台测速静默刷新不触发过期提示。
 
-### 2. 首页「实时速率」5 分钟 / 1 小时 / 12 小时真实时间轴与 12 小时持久化
-- **Windows Core 12 小时速率持久化**：新增只读并发 IPC `traffic.speed_history` 及独立私有文件 `speed-history.json`，每秒维护近 5 分钟细粒度序列并每 30 秒封口近 12 小时聚合桶（停机/休眠按真实最后采样时间封口落盘，不影响 `traffic-history.json` 与 64 KiB handover 校验）。
-- **前端真实时间窗映射**：`SpeedChart` 改为按 `[now - 5m/1h/12h, now]` 固定时间窗口分槽绘制，左侧历史无数据区间真实留空、已有数据靠右定位；限制最小槽宽防止宽屏断齿，悬停提示在 30 秒槽下自动带秒显示，启动、重连、托盘唤醒与切档自动同步内核历史。
+### 2. 连接页建连阶段耗时时间线 & 鼠标悬停冻结防跳行
+- Windows Core v0.8.26 在出站拨号链路中记录 `dns_ms` / `dial_ms` / `handshake_ms` 三段建连耗时，前端连接详情以直观比例条展示各阶段耗时分布。
+- 鼠标移入活跃连接列表时自动冻结当前行序、防止实时刷新导致误点跳行，鼠标移出后平滑恢复自动更新。
 
-### 3. 策略组与顶栏界面精简优化
-- **策略组短名与 `›` 间距对称**：去掉短策略组名（如 `US`、`HK`、`JP`）的 `min-width: 2.5em` 强制撑宽并将 `›` 独立为分隔符，使短名左右间距完全对称且窄屏不被压扁，同时对较长中间策略组名（≥ 5 字符）保留省略保底宽度。
-- **全页顶栏精简**：所有页面顶部标题栏只保留页面标题与窗口控制按钮，移除标题旁的副信息（`meta`）与关联死代码。
+### 3. 允许局域网共享（Allow LAN）与可选混合端口（Mixed Port）
+- 支持开启局域网共享将代理端口监听切换为 `0.0.0.0`（系统代理、回环拨号与更新出口仍严格限定 `127.0.0.1`），并在设置页展示本机局域网 IP 列表支持一键复制。
+- 支持可选混合端口（`mixed_port`）单端口首字节嗅探，自动识别 SOCKS5 与 HTTP/CONNECT 请求，热重载改端口失败时无死锁自动回滚。
+
+### 4. 全局快捷键
+- 支持显隐主窗、规则/全局/直连模式切换、开关系统代理、开关 TUN 共 6 项高频动作自定义组合键录制（默认全空不占键）。
+- 完全兼容关窗后的托盘 headless 运行态，录制与保存时提供快捷键冲突行内提示。
+
+### 5. TUN 路由排除网段（Route Exclude CIDR）
+- 基于 Wintun IPv4/IPv6 前缀减法绕过指定内网、企业 VPN 或 WSL 网段，严格保护 Kat 自用 TUN 与 FakeIP 保留网段不被误排。
+- 支持 TUN 运行期间多次热更新排除网段，并配套 WAL 崩溃恢复历史路由剪枝，异常退出重启后精准自愈。
+
+### 6. 加密 DNS（DoT `tls://`）与上游遵循分流规则（`respect_rules`）
+- 原生支持标准 DNS-over-TLS（`tls://`，默认端口 853）上游配置。
+- 支持自定义 DNS 上游遵循分流规则（`respect_rules`）经由代理查询，内置严格防自环保护杜绝上游解析递归死循环。
+
+### 7. 策略组与节点页「隐藏不可用」筛选 + 节点分享 URI 导出
+- 策略组与节点页工具栏新增可持久化的「隐藏不可用」筛选开关，仅隐藏测速超时/失败节点，不误藏未测速项与当前选中节点。
+- 节点行新增标准分享 URI 一键导出复制，支持 Shadowsocks（SIP002/SIP022）、Trojan、SOCKS5 与 AnyTLS 格式。
+
+### 8. 系统代理默认绕过补齐 `*.local`
+- 系统代理继承模式自动确保绕过列表包含 `*.local`（并保持 `<local>` 位于末尾），确保局域网 mDNS 域名不误走代理，退出或关闭时仍无损还原系统原配置。
 
 ## 升级与边界说明
-- `windows-core-v0.8.25` 保持 `gui_compatibility` 为 `>=0.2.34, <0.3.0`，已安装 v0.2.34–v0.2.39 的客户端可直接在应用内在线升级，也可通过 `Kat-Setup-x64.exe` 整包覆盖升级。
+- `windows-core-v0.8.26` 保持 `gui_compatibility` 为 `>=0.2.34, <0.3.0`，已安装 v0.2.34–v0.2.40 的客户端可直接在应用内在线升级，也可通过 `Kat-Setup-x64.exe` 整包覆盖升级。
 - Ed25519 签名为产品包与在线更新身份验证（`key_id 0afa646ee76f17d8`），非 Windows Authenticode 代码签名。Kat 自研代码 source-available、保留所有权利（非 MIT）；第三方原许可保留，见 `RIGHTS.md`。

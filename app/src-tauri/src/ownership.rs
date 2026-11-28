@@ -6,11 +6,38 @@ use std::{path::Path, io::Read};
 pub struct ProxyValue {
  pub flags:u32, pub flags_ui:u32, pub server:String, pub bypass:String, pub pac:String, pub autodiscovery_flags:u32,
 }
+pub fn ensure_local_mdns_bypass(orig:&str)->String {
+ let parts:Vec<&str>=orig.split(';').map(str::trim).filter(|s|!s.is_empty()).collect();
+ if parts.iter().any(|p|p.eq_ignore_ascii_case("*.local")) {
+  return orig.to_owned();
+ }
+ if parts.is_empty() {
+  return "*.local;<local>".into();
+ }
+ let mut out:Vec<&str>=Vec::with_capacity(parts.len()+1);
+ let mut inserted=false;
+ for part in parts {
+  if !inserted && part.eq_ignore_ascii_case("<local>") {
+   out.push("*.local");
+   inserted=true;
+  }
+  out.push(part);
+ }
+ if !inserted {
+  out.push("*.local");
+ }
+ out.join(";")
+}
 impl ProxyValue {
  pub fn installed(&self, port:u16)->Self {self.installed_with_bypass(port,None)}
  pub fn installed_with_bypass(&self, port:u16,custom:Option<&str>)->Self {
   let mut v=self.clone(); v.flags=3;v.flags_ui=3;
-  v.server=format!("http=127.0.0.1:{port};https=127.0.0.1:{port}");if let Some(bypass)=custom{v.bypass=bypass.into();}v
+  v.server=format!("http=127.0.0.1:{port};https=127.0.0.1:{port}");
+  match custom {
+   Some(bypass)=>{v.bypass=bypass.into();}
+   None=>{v.bypass=ensure_local_mdns_bypass(&v.bypass);}
+  }
+  v
  }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +108,7 @@ mod tests {
  #[test]fn no_cross_connection_restore(){let o=value();let j=ProxyJournal{schema:1,owner_sid:"sid".into(),session:1,changes:vec![ProxyChange{connection:Some("vpn".into()),original:o.clone(),installed:o.clone(),restored:false}]};assert!(j.owned(&None,&o).is_none());}
 }
 
-#[cfg(test)]mod bypass_tests{use super::*;#[test]fn inherit_custom_empty_full_tuple_journal_and_onlyown(){let original=ProxyValue{flags:13,flags_ui:13,server:"prior".into(),bypass:"*.company;<local>".into(),pac:"https://intranet/pac".into(),autodiscovery_flags:9};let inherited=original.installed_with_bypass(8123,None);assert_eq!(inherited,original.installed(8123));assert_eq!(inherited.bypass,original.bypass);
+#[cfg(test)]mod bypass_tests{use super::*;#[test]fn inherit_custom_empty_full_tuple_journal_and_onlyown(){let original=ProxyValue{flags:13,flags_ui:13,server:"prior".into(),bypass:"*.company;<local>".into(),pac:"https://intranet/pac".into(),autodiscovery_flags:9};let inherited=original.installed_with_bypass(8123,None);assert_eq!(inherited,original.installed(8123));assert_eq!(inherited.bypass,"*.company;*.local;<local>");
  for text in ["*.custom;10.*","","界"]{let installed=original.installed_with_bypass(8123,Some(text));let mut expected=inherited.clone();expected.bypass=text.into();assert_eq!(installed,expected);assert_eq!(installed.pac,original.pac);assert_eq!(installed.autodiscovery_flags,9);let journal=ProxyJournal{schema:1,owner_sid:"sid".into(),session:7,changes:vec![ProxyChange{connection:None,original:original.clone(),installed:installed.clone(),restored:false}]};let encoded=serde_json::to_vec(&journal).unwrap();let journal:ProxyJournal=serde_json::from_slice(&encoded).unwrap();journal.validate("sid").unwrap();assert_eq!(journal.changes[0].original,original);assert_eq!(restore_decision(&installed,&original,&journal.changes[0].installed),RestoreDecision::Restore);assert_eq!(restore_decision(&original,&original,&installed),RestoreDecision::AlreadyOriginal);let mut foreign=installed.clone();foreign.bypass="third-party".into();assert_eq!(restore_decision(&foreign,&original,&installed),RestoreDecision::ForeignChange);assert!(journal.owned(&None,&foreign).is_none());}}
  #[test]fn startup_and_explicit_enable_use_same_current_prefs(){
   let mut prefs=crate::preferences::DesktopPreferences::default();
@@ -117,4 +144,53 @@ mod tests {
 #[cfg(test)]mod interface_recovery_tests{use super::*;
  #[test]fn only_confirmed_absent_or_replaced_identity_releases_ownership(){assert!(interface_matches("owned",Ok(Some("owned".into()))).unwrap());assert!(!interface_matches("owned",Ok(None)).unwrap());assert!(!interface_matches("owned",Ok(Some("foreign".into()))).unwrap());let e=interface_matches("owned",Err(Error::new("RAW","private-path"))).unwrap_err();assert_eq!(e.code,"INTERFACE_IDENTITY");assert!(e.path.is_none());assert!(!e.message.contains("private"));}
  #[test]fn cleanup_does_not_swallow_unknown_interface_or_interface_settings(){let legacy=include_str!("windows/legacy_tun_recovery.rs");assert_eq!(legacy.matches("ownership::interface_matches(&j.guid,netapi::interface_identity(j.luid))").count(),2);assert!(!legacy.contains("unwrap_or(true)"));assert!(!legacy.contains("if let Ok(now)=netapi::interface"));let core=include_str!("windows/core_tun_os.rs");assert!(core.contains("pub fn adapter_present(a:&Adapter)->Result<bool>"));assert!(!core.contains("unwrap_or(true)"));assert!(!core.contains("if let Ok(now)=netapi::interface"));}
+}
+
+#[cfg(test)]
+mod mdns_bypass_tests {
+ use super::*;
+
+ #[test]
+ fn ensure_local_mdns_bypass_matrix_and_wal_restore() {
+  assert_eq!(ensure_local_mdns_bypass(""), "*.local;<local>");
+  assert_eq!(ensure_local_mdns_bypass("  ; ; "), "*.local;<local>");
+  assert_eq!(ensure_local_mdns_bypass("<local>"), "*.local;<local>");
+  assert_eq!(ensure_local_mdns_bypass("*.company;<local>"), "*.company;*.local;<local>");
+  assert_eq!(ensure_local_mdns_bypass("*.company;10.*"), "*.company;10.*;*.local");
+  assert_eq!(ensure_local_mdns_bypass("corp;*.local"), "corp;*.local");
+  assert_eq!(ensure_local_mdns_bypass("corp;*.LOCAL;<local>"), "corp;*.LOCAL;<local>");
+  assert_eq!(ensure_local_mdns_bypass(" *.company ; <LOCAL> "), "*.company;*.local;<LOCAL>");
+
+  // Custom mode stays verbatim even when empty or missing *.local; inherit mode appends *.local
+  // while WAL journal restores the exact original bypass value.
+  let original = ProxyValue {
+   flags: 1,
+   flags_ui: 1,
+   server: String::new(),
+   bypass: "<local>".into(),
+   pac: String::new(),
+   autodiscovery_flags: 0,
+  };
+  let inherited = original.installed_with_bypass(7890, None);
+  assert_eq!(inherited.bypass, "*.local;<local>");
+  let journal = ProxyJournal {
+   schema: 1,
+   owner_sid: "S-1-5-21-1".into(),
+   session: 1,
+   changes: vec![ProxyChange {
+    connection: None,
+    original: original.clone(),
+    installed: inherited.clone(),
+    restored: false,
+   }],
+  };
+  assert!(journal.owned(&None, &inherited).is_some());
+  assert_eq!(journal.changes[0].original.bypass, "<local>");
+  assert_eq!(restore_decision(&inherited, &original, &journal.changes[0].installed), RestoreDecision::Restore);
+
+  let custom = original.installed_with_bypass(7890, Some("10.*;192.168.*"));
+  assert_eq!(custom.bypass, "10.*;192.168.*");
+  let custom_empty = original.installed_with_bypass(7890, Some(""));
+  assert_eq!(custom_empty.bypass, "");
+ }
 }

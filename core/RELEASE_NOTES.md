@@ -1,12 +1,15 @@
-# Kat Windows Client Core v0.8.25
+# Kat Windows Client Core v0.8.26
 
-Windows Client Core 独立发布版（`core_sequence 1795878000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.40，Linux Server 保持最新 v0.8.4）。
+Windows Client Core 独立发布版（`core_sequence 1795888000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.41，Linux Server 保持最新 v0.8.4）。
 
 ## 主要更新
-- **修复 `DialHTTPDirect` 永久连接泄漏**：保存并在 `directDialConn.Close()` 时无竞态注销 `fctx` 与 `g.clientLife` 的 `context.AfterFunc`，彻底解决走系统代理的普通 HTTP 请求结束后 `ss.tcpConn`、`68 KiB` `bufio.Reader`、AES-GCM AEAD 与 `flow` 长期滞留 Go 堆导致内存随运行时间持续上涨的问题。
-- **连接与缓冲内存深度回收**：
-  - `outbound/ss/tcp.go` 读出错时同步清空 `c.br`（`68 KiB`），并补充非阻塞 `Close()` 释放空闲读写缓冲（不影响半关闭 `CloseWrite`）；
-  - `clientcore/http.go` 为 `httpBridge` 上游传输配置 `MaxIdleConns: 16`、`MaxIdleConnsPerHost: 4` 与 `IdleConnTimeout: 30s`；
-  - `procattr` 为高频 UDP 源端口的 `unknown`/`denied` 进程归属结果增加 `150ms` 短暂负缓存（调用方未取消上下文时），大幅降低阻塞式 `GetExtendedUdpTable` 频率与 OS 线程膨胀。
-- **12 小时实时速率历史持久化**：新增只读并发 IPC `traffic.speed_history` 与独立私有持久化文件 `speed-history.json`（近 5 分钟 1 秒细粒度 + 近 12 小时 30 秒聚合桶），停机/休眠按真实最后采样时间封口落盘，不污染 `traffic-history.json` 与 64 KiB handover 校验。
-- **内存口径对齐与只读堆摘要诊断**：Windows 侧 `runtime.memory_bytes` 对齐 Windows 任务管理器与 Linux `VmRSS` 工作集口径（`working_set_bytes`），`memory_breakdown` 保留 `private_bytes`、`working_set_bytes` 及 Go 元数据细分；新增按需只读脱敏 `diagnostics.heap_top` 堆调用栈摘要。
+- **连接建连阶段耗时统计（`dns_ms` / `dial_ms` / `handshake_ms`）**：在直连、Shadowsocks、Trojan、SOCKS5 与 AnyTLS 出站建连链路中注入无锁阶段观测器，精确采集并向连接详情接口暴露 DNS 解析、TCP 拨号与 TLS/协议握手三段耗时（毫秒），供前端连接时间线与慢连接排查展示。
+- **允许局域网共享（`allow_lan`）与可选混合端口（`mixed_port`）**：
+  - 支持在配置中开启 `allow_lan` 将本地代理监听地址切换为 `0.0.0.0`（保留回环内部通信安全边界），同时支持独立可选的 `mixed_port` 单端口首字节嗅探（自动区分 SOCKS5 与 HTTP/CONNECT 代理请求）；
+  - 热重载监听地址/端口变更采用先绑后切的无死锁重载机制，新端口绑定失败时自动回滚至原监听器并保持既有连接与服务不中断。
+- **TUN 路由排除网段（`route_exclude_address`）与 WAL 崩溃恢复剪枝**：
+  - 新增基于 IPv4/IPv6 前缀减法的 TUN 排除网段路由计算，自动绕过用户指定的内网、VPN 或 WSL 网段，同时严格保护 Kat 自用 TUN 与 FakeIP 保留网段不被误删或劫持；
+  - 支持 TUN 运行期多次动态热更新排除网段，并对 WAL 恢复日志中已清理的历史路由条目执行安全剪枝，确保异常退出后重启可精确还原系统路由表。
+- **加密 DNS（DoT `tls://`）与上游遵循分流规则（`respect_rules`）**：
+  - 原生支持标准 DNS-over-TLS（`tls://host[:853]`）上游解析，兼容 TLS SNI 与证书校验；
+  - 支持配置上游 DNS 遵循分流规则（`respect_rules`）经由代理出站查询，并在内核路由与 DNS 解析链路内建立严格防自环保护，避免上游域名解析形成递归死循环。

@@ -37,6 +37,7 @@ function normalizeLocal(raw: unknown): CoreStatus['local'] | undefined {
   return {
     http: normalizeLocalEntry(raw.http),
     socks: normalizeLocalEntry(raw.socks),
+    ...(isObj(raw.mixed) ? { mixed: normalizeLocalEntry(raw.mixed) } : {}),
   };
 }
 
@@ -119,6 +120,14 @@ export function normalizeDesktopSettings(raw: unknown): DesktopSettingsReply {
       ...(p.tray_click === 'show' || p.tray_click === 'toggle' ? { tray_click: p.tray_click } : {}),
       ...(p.proxy_bypass_mode === 'inherit' || p.proxy_bypass_mode === 'custom' ? { proxy_bypass_mode: p.proxy_bypass_mode } : {}),
       ...(typeof p.proxy_bypass === 'string' ? { proxy_bypass: p.proxy_bypass } : {}),
+      ...(isObj(p.hotkeys) ? { hotkeys: {
+        toggle_window: str(p.hotkeys.toggle_window),
+        mode_rule: str(p.hotkeys.mode_rule),
+        mode_global: str(p.hotkeys.mode_global),
+        mode_direct: str(p.hotkeys.mode_direct),
+        toggle_system_proxy: str(p.hotkeys.toggle_system_proxy),
+        toggle_tun: str(p.hotkeys.toggle_tun),
+      } } : {}),
     },
     autostart: {
       ...(typeof a.intent === 'boolean' ? { intent: a.intent } : {}),
@@ -126,6 +135,7 @@ export function normalizeDesktopSettings(raw: unknown): DesktopSettingsReply {
       state: aState,
       ...(typeof a.error === 'string' && a.error ? { error: a.error } : {}),
     },
+    ...(isObj(r.hotkey_errors) ? { hotkey_errors: Object.fromEntries(Object.entries(r.hotkey_errors).filter(([, v]) => typeof v === 'string' && v).map(([k, v]) => [k, String(v)])) } : {}),
   };
 }
 

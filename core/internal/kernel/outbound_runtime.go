@@ -111,6 +111,9 @@ func (r relayOutbound) Close() error { return nil }
 // lookup is the resolver for Decide and for the direct first hop: Kat's dns
 // settings (system or the configured upstream).
 func (s *Server) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
+	if isDNSNoProxy(ctx) || isBootstrapDNS(ctx) {
+		return s.bootstrapLookupNoProxy(ctx, host)
+	}
 	if s.dns == nil {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}

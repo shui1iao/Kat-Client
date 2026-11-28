@@ -575,27 +575,27 @@ select.inp.sm.conn-proc-select {
   transition: transform 200ms var(--ease), width 120ms var(--ease);
 }
 
-:is(.pref-toggle, .net-switch, .tm-toggle):active:not(:disabled):not([aria-disabled="true"]) .sw i {
+:is(.pref-toggle, .net-switch):active:not(:disabled):not([aria-disabled="true"]) .sw i {
   width: 17px;
 }
 
-:is(.pref-toggle, .net-switch, .tm-toggle):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
+:is(.pref-toggle, .net-switch):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
   transform: translate3d(11px, 0, 0);
 }
 
-:is(.pref-toggle, .net-switch, .tm-toggle):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
+:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
   background: rgba(120, 125, 136, 0.34);
 }
 
-:root[data-theme="dark"] :is(.pref-toggle, .net-switch, .tm-toggle):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
+:root[data-theme="dark"] :is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
   background: rgba(255, 255, 255, 0.22);
 }
 
-:is(.pref-toggle, .net-switch, .tm-toggle):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
+:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
   background: var(--accent-hover);
 }
 
-:is(.pref-toggle, .net-switch, .tm-toggle):hover:not(:disabled):not([aria-disabled="true"]) .sw i {
+:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw i {
   box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.24);
 }
 

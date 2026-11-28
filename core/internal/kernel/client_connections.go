@@ -42,6 +42,9 @@ func (f *flow) info(now time.Time) ConnInfo {
 	// PSL eTLD+1, never a hand-maintained suffix list in the UI.
 	details.DomainSuffix, _ = publicsuffix.EffectiveTLDPlusOne(details.DestHost)
 	details.DestIPs = append([]string(nil), details.DestIPs...)
+	details.DNSMs = cloneInt64Ptr(details.DNSMs)
+	details.DialMs = cloneInt64Ptr(details.DialMs)
+	details.HandshakeMs = cloneInt64Ptr(details.HandshakeMs)
 	ci := ConnInfo{FlowDetails: details, ID: f.id, Network: f.network, Inbound: f.inKey, Source: truncateSource(f.src), Target: f.target, Host: f.host, Rule: f.ruleKey, Chain: append([]string{}, f.chain...), Start: f.start, DurationMS: now.Sub(f.start).Milliseconds()}
 	f.mu.Unlock()
 	ci.Up, ci.Down = f.up.Load(), f.down.Load()
@@ -63,6 +66,9 @@ func (s *Server) ClientConnections(limit int) ([]ConnInfo, []ClosedConn) {
 		v := s.closed[(s.closedNext-1-i+len(s.closed))%len(s.closed)]
 		v.DestIPs = append([]string(nil), v.DestIPs...)
 		v.Chain = append([]string{}, v.Chain...)
+		v.DNSMs = cloneInt64Ptr(v.DNSMs)
+		v.DialMs = cloneInt64Ptr(v.DialMs)
+		v.HandshakeMs = cloneInt64Ptr(v.HandshakeMs)
 		closed = append(closed, v)
 	}
 	return active, closed

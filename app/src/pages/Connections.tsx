@@ -33,6 +33,12 @@ interface ProcessBucket {
   latestAt: number;
 }
 
+interface FrozenSnapshot {
+  items: ConnectionInfo[];
+  rates: Record<number, number | null>;
+  data: ConnectionsReply | null;
+}
+
 export function Connections({
   c,
   tab,
@@ -60,8 +66,16 @@ export function Connections({
   const [ruleFlow, setRuleFlow] = useState<FlowRuleSource | null>(null);
   const [paused, setPaused] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
   const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; rowCount: number; label?: string; matched: boolean } | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
+
+  const canHoverFreeze = running && tab === 'active' && !paused;
+  const hoverFrozen = canHoverFreeze && frozenSnap !== null;
+
+  useEffect(() => {
+    if (!canHoverFreeze) setFrozenSnap(null);
+  }, [canHoverFreeze]);
 
   const activeSelectedId = selectedId !== undefined ? selectedId : localSelectedId;
   const toggleConn = (id: number) => {
@@ -93,6 +107,21 @@ export function Connections({
         prevSnap.current = { at: Date.now(), map: new Map(r.active.map((x) => [x.id, x])) };
         setData(r);
         setError('');
+        const closedIds = new Set(target.ids);
+        setFrozenSnap((prev) => {
+          if (!prev) return null;
+          const liveById = new Map(r.active.map((x) => [x.id, x]));
+          const nextItems = prev.items
+            .filter((item) => {
+              if (closedIds.has(item.id)) return false;
+              const mids = Array.isArray(item.member_ids) ? item.member_ids : [];
+              if (mids.some((mid) => closedIds.has(mid))) return false;
+              return true;
+            })
+            .map((item) => liveById.get(item.id) ?? item);
+          if (nextItems.length === 0) return null;
+          return { ...prev, items: nextItems, data: r };
+        });
       }
       setConfirmation(null);
     } catch (e) {
@@ -107,6 +136,7 @@ export function Connections({
       pollEpoch.current.bump();
       setData(null);
       setLocalRates({});
+      setFrozenSnap(null);
       prevSnap.current = null;
       setError('');
     }
@@ -138,15 +168,28 @@ export function Connections({
     }
   });
 
+  const liveActive = running ? (Array.isArray(data?.active) ? data.active : Array.isArray(c.status?.connections?.items) ? c.status.connections.items : []) : [];
+  const active = hoverFrozen ? frozenSnap.items : liveActive;
+  const closed = running && Array.isArray(data?.closed) ? data.closed : [];
+  const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
+  const closeReply = hoverFrozen ? (frozenSnap.data ?? data) : data;
+
   const rateOf = (id: number): number | null => {
+    if (hoverFrozen) return frozenSnap.rates[id] ?? null;
     if (localRates[id] != null) return localRates[id]!;
     if (c.connectionSpeeds[id] != null) return c.connectionSpeeds[id]!;
     return null;
   };
 
-  const active = running ? data?.active ?? c.status?.connections?.items ?? [] : [];
-  const closed = running ? data?.closed ?? [] : [];
-  const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
+  const handleTableMouseEnter = () => {
+    if (!canHoverFreeze || frozenSnap !== null || !liveActive.length) return;
+    const mergedRates: Record<number, number | null> = { ...c.connectionSpeeds, ...localRates };
+    setFrozenSnap({ items: liveActive, rates: mergedRates, data });
+  };
+
+  const handleTableMouseLeave = () => {
+    if (frozenSnap !== null) setFrozenSnap(null);
+  };
 
   const needle = q.trim().toLowerCase();
   const byProcess = list.filter((x) => process === '*' || (x.process_name || '') === process);
@@ -161,7 +204,7 @@ export function Connections({
           x.process_path,
           x.rule,
           x.network,
-          ...(x.chain ?? []).map(c.label),
+          ...(Array.isArray(x.chain) ? x.chain : []).map(c.label),
         ].some((v) => v && String(v).toLowerCase().includes(needle)),
       )
     : byProcess;
@@ -350,7 +393,7 @@ export function Connections({
             extraActions={
               tab === 'active'
                 ? (() => {
-                    const captured = captureCloseTargets(data, [x]);
+                    const captured = captureCloseTargets(closeReply, [x]);
                     return (
                       <button
                         type="button"
@@ -380,15 +423,11 @@ export function Connections({
             options={[
               {
                 value: 'active',
-                label: (
-                  <StableText current={`活跃 ${active.length}`} items={['活跃 999']} />
-                ),
+                label: <StableText current={`活跃 ${active.length}`} items={['活跃 999']} />,
               },
               {
                 value: 'closed',
-                label: (
-                  <StableText current={`已关闭 ${closed.length}`} items={['已关闭 999']} />
-                ),
+                label: <StableText current={`已关闭 ${closed.length}`} items={['已关闭 999']} />,
               },
             ]}
           />
@@ -433,12 +472,15 @@ export function Connections({
             按进程
           </button>
           <span className="sp" />
+          <span className={'conn-freeze-hint' + (hoverFrozen ? ' is-on' : '')} aria-live="polite">
+            悬停已冻结
+          </span>
           <button
             type="button"
             className="btn sm danger conn-close-btn"
-            disabled={tab !== 'active' || !running || closing || !captureCloseTargets(data, sorted)}
+            disabled={tab !== 'active' || !running || closing || !captureCloseTargets(closeReply, sorted)}
             onClick={() => {
-              const captured = captureCloseTargets(data, sorted);
+              const captured = captureCloseTargets(closeReply, sorted);
               if (!captured) return;
               setConfirmation({
                 ...captured,
@@ -462,6 +504,8 @@ export function Connections({
           className="conn-table-wrap"
           role="table"
           aria-label={tab === 'active' ? '活跃连接' : '已关闭连接'}
+          onMouseEnter={handleTableMouseEnter}
+          onMouseLeave={handleTableMouseLeave}
         >
           {!groupByProc ? (
             <FlatConnRows tableRef={tableRef} sorted={sorted} tab={tab} renderConnRow={renderConnRow} />
@@ -487,7 +531,7 @@ export function Connections({
                 return (
                   <div className={'conn-proc-bucket' + (isOpen ? ' is-open' : '')} key={b.key}>
                     <div
-                      className={"conn-proc-group-grid conn-proc-group-row" + (tab === "active" ? " has-action" : "")}
+                      className={'conn-proc-group-grid conn-proc-group-row' + (tab === 'active' ? ' has-action' : '')}
                       role="row"
                       tabIndex={0}
                       aria-expanded={isOpen}
@@ -524,11 +568,11 @@ export function Connections({
                             type="button"
                             className="ib ib-xs danger conn-proc-kill"
                             aria-label={`断开 ${b.name} 的全部连接`}
-                            disabled={closing || !captureCloseTargets(data, b.items)}
+                            disabled={closing || !captureCloseTargets(closeReply, b.items)}
                             {...tip(`断开 ${b.name} (${b.items.length})`)}
                             onClick={(ev) => {
                               ev.stopPropagation();
-                              const captured = captureCloseTargets(data, b.items);
+                              const captured = captureCloseTargets(closeReply, b.items);
                               if (!captured) return;
                               setConfirmation({
                                 ...captured,

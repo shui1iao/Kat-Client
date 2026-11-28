@@ -1,6 +1,6 @@
 //! Host registrations must be callable under the generated Tauri ACL as well.
-//! Runs on Linux too: verifies exact 24-command bijective equivalence between
-//! `desktop.rs` handler registration, `build.rs` AppManifest, and `permissions/*.toml`.
+//! Runs on Linux too: verifies exact 26-command bijective equivalence between
+//! `desktop.rs` handler registration, `build.rs` AppManifest, and `permissions/host.toml`.
 use std::collections::BTreeSet;
 
 fn array<'a>(source: &'a str, marker: &'a str) -> &'a str {
@@ -32,7 +32,6 @@ fn declared() -> [BTreeSet<String>; 3] {
     let desktop = include_str!("../src/desktop.rs");
     let build = include_str!("../build.rs");
     let host = include_str!("../permissions/host.toml");
-    let tray = include_str!("../permissions/tray-menu.toml");
     let permission: Vec<_> = host
         .split("[[permission]]")
         .filter(|section| {
@@ -44,28 +43,7 @@ fn declared() -> [BTreeSet<String>; 3] {
         })
         .collect();
     assert_eq!(permission.len(), 1, "expected one host-controls permission");
-    let tray_permission: Vec<_> = tray
-        .split("[[permission]]")
-        .filter(|section| {
-            section.lines().any(|line| {
-                line.split_once('=').is_some_and(|(key, value)| {
-                    key.trim() == "identifier" && value.trim() == "\"tray-menu-controls\""
-                })
-            })
-        })
-        .collect();
-    assert_eq!(
-        tray_permission.len(),
-        1,
-        "expected one tray-menu-controls permission"
-    );
-    let mut allowed = commands(array(permission[0], "commands.allow = ["), true);
-    let tray_allowed = commands(array(tray_permission[0], "commands.allow = ["), true);
-    assert!(
-        allowed.is_disjoint(&tray_allowed),
-        "host and tray-menu permissions must be disjoint"
-    );
-    allowed.extend(tray_allowed);
+    let allowed = commands(array(permission[0], "commands.allow = ["), true);
     [
         commands(array(desktop, "tauri::generate_handler!["), false),
         commands(array(build, "AppManifest::new().commands(&["), true),
@@ -87,7 +65,8 @@ fn assert_equal(lists: &[BTreeSet<String>; 3]) {
 #[test]
 fn registered_manifest_and_host_allow_commands_are_identical() {
     let lists = declared();
-    assert_eq!(lists[0].len(), 27, "must preserve all 24 host + 3 tray-menu Tauri IPC commands");
+    assert_eq!(lists[0].len(), 26, "must preserve all 26 host Tauri IPC commands");
+    assert!(lists[0].contains("lan_addresses"), "lan_addresses must be registered and permitted");
     assert!(
         lists[0].contains("core_restart"),
         "restart must remain registered and permitted"

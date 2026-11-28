@@ -136,11 +136,12 @@ type physicalEgress interface {
 }
 
 type Config struct {
-	Launch  Launch
-	Broker  Broker
-	Egress  *clientegress.Switch
-	Start   StartDataPlane
-	Observe func(Diagnostic) // fixed native metadata only; never changes cleanup permission
+	Launch       Launch
+	Broker       Broker
+	Egress       *clientegress.Switch
+	Start        StartDataPlane
+	Observe      func(Diagnostic) // fixed native metadata only; never changes cleanup permission
+	ExcludeCIDRs []netip.Prefix
 }
 type Prepared struct {
 	Token    uint64

@@ -15,6 +15,7 @@ import { tip } from '../components/Tooltip';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
 import { useDisplaySort } from '../lib/displaySort';
+import { shouldHideMember, useHideUnavailable } from '../client/nodeFilter';
 import { displaySorted, probeTime } from '../client/settings';
 import { latencyTone, probeFailureTitle } from '../lib/format';
 import { errorText } from '../lib/errors';
@@ -46,6 +47,7 @@ export function Policies({
   onSelectGroup?: (name: string | null) => void;
 }) {
   const [sort, setSort] = useDisplaySort('members');
+  const [hideUnavailable, setHideUnavailable] = useHideUnavailable();
   const groups = c.source?.kernel.groups ?? [];
   // Default collapsed (click-to-expand accordion), matching user preference
   const [openSet, setOpenSet] = useState<Set<string>>(() => new Set());
@@ -104,6 +106,15 @@ export function Policies({
       <header className="pol-topbar">
         <SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" />
         <span className="sp" />
+        <button
+          type="button"
+          className={'btn sm' + (hideUnavailable ? ' is-on' : '')}
+          aria-pressed={hideUnavailable}
+          onClick={() => setHideUnavailable(!hideUnavailable)}
+        >
+          <Icon name={hideUnavailable ? 'eyeOff' : 'eye'} size={13} />
+          隐藏不可用
+        </button>
         <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="成员显示排序" />
         {visibleGroups.length > 0 && (
           <button
@@ -141,13 +152,26 @@ export function Policies({
             needle && !g.name.toLowerCase().includes(needle) && !c.label(g.name).toLowerCase().includes(needle)
               ? allMemberNames.filter((m) => m.toLowerCase().includes(needle) || c.label(m).toLowerCase().includes(needle))
               : allMemberNames;
+          const activeMember = site ? headerMember : runtime?.current;
           const memberProbes = new Map(allMemberNames.map((m) => [m, policyMemberProbe(c.status, g.name, m)]));
           const currentProbe = headerMember
             ? memberProbes.get(headerMember) ?? policyMemberProbe(c.status, g.name, headerMember)
             : undefined;
           const headerWeight = wt && headerMember ? g.priority?.[headerMember] ?? 1 : 1;
+          const visibleMemberNames = hideUnavailable
+            ? filteredMemberNames.filter(
+                (m) =>
+                  !shouldHideMember({
+                    name: m,
+                    probeError: memberProbes.get(m)?.probe_error,
+                    isSelected: m === activeMember || (g.type === 'select' && g.selected === m),
+                    isPinned: g.fixed === m,
+                    isGroup: groupNameSet.has(m),
+                  }),
+              )
+            : filteredMemberNames;
           const members = displaySorted(
-            filteredMemberNames,
+            visibleMemberNames,
             sort,
             (m) => c.label(m),
             (m) => {
@@ -167,7 +191,6 @@ export function Policies({
           const routeSummary = site ? currentLabel : [...path.via.map(c.label), currentLabel].join(' → ');
           const routeHops = site ? [currentLabel] : [...path.via.map(c.label), currentLabel];
           const isOpen = !!needle || openSet.has(g.name);
-          const activeMember = site ? headerMember : runtime?.current;
           // Collapsed-state health strip: one dot per member, coloured by its last probe.
           const health = allMemberNames.map((m) => {
             const pr = memberProbes.get(m);
@@ -429,7 +452,7 @@ export function Policies({
                       })}
                     </div>
                   ) : (
-                    <Empty>暂无成员</Empty>
+                    <Empty>{hideUnavailable && allMemberNames.length > 0 ? '暂无可用成员' : '暂无成员'}</Empty>
                   )}
                 </div>
               </PolicyReveal>

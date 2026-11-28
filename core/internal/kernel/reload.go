@@ -153,12 +153,18 @@ func (e *prepareError) Unwrap() error { return e.err }
 
 // plan holds what prepare created and commit installs (or abort undoes).
 type plan struct {
-	keys   []string
-	newTCP map[string]net.Listener
-	logger *logger // non-nil: replace the log sink
-	sel    map[string]selRecord
-	selLog []string
-	state  *statePlan
+	keys        []string
+	newTCP      map[string]net.Listener
+	rebindTCP   map[string]rebindSpec
+	logger      *logger // non-nil: replace the log sink
+	sel         map[string]selRecord
+	selLog      []string
+	state       *statePlan
+}
+
+type rebindSpec struct {
+	oldKey    string
+	newListen string
 }
 
 func (p *plan) abort() {
@@ -191,7 +197,7 @@ func (k *core) prepareContext(ctx context.Context, c Config, prev *Server) (*Ser
 	} else {
 		g.pool = newBufferPool(l.BufferSize, l.PoolBuffers)
 	}
-	p := &plan{newTCP: map[string]net.Listener{}}
+	p := &plan{newTCP: map[string]net.Listener{}, rebindTCP: map[string]rebindSpec{}}
 	fail := func(stage string, e error) (*Server, *plan, error) {
 		p.abort()
 		if g.clientCancel != nil {
@@ -277,12 +283,9 @@ func (k *core) prepareContext(ctx context.Context, c Config, prev *Server) (*Ser
 		return fail("canceled", e)
 	}
 	p.sel, p.selLog = k.applySelections(g)
-	seen := map[string]bool{}
+	keepKeys := make(map[string]bool, len(g.cfg.Inbounds))
 	ephemeral := map[string]int{}
 	for i := range g.cfg.Inbounds {
-		if e := ctx.Err(); e != nil {
-			return fail("canceled", e)
-		}
 		in := &g.cfg.Inbounds[i]
 		in.logIndex = i
 		key := listenKey(in.Listen)
@@ -293,17 +296,34 @@ func (k *core) prepareContext(ctx context.Context, c Config, prev *Server) (*Ser
 			ephemeral[key] = n + 1
 			key += "#" + strconv.Itoa(n)
 		}
-		if seen[key] {
+		if keepKeys[key] {
 			return fail("bind_tcp", fmt.Errorf("inbound %d: listen %s is used twice", i, in.Listen))
 		}
-		seen[key] = true
+		keepKeys[key] = true
 		p.keys = append(p.keys, key)
+	}
+	reboundOld := map[string]bool{}
+	for i := range g.cfg.Inbounds {
+		if e := ctx.Err(); e != nil {
+			return fail("canceled", e)
+		}
+		in := &g.cfg.Inbounds[i]
+		key := p.keys[i]
 		if k.tcpEntries[key] == nil {
 			ln, err := net.Listen("tcp", in.Listen)
 			if err != nil {
-				return fail("bind_tcp", fmt.Errorf("inbound %d: cannot listen on %s: %w", i, in.Listen, err))
+				// Allow hot-switching host on the same port (e.g. 127.0.0.1:P <-> 0.0.0.0:P)
+				// when an existing owned listener occupies that exact port and is being retired.
+				conflictKey := findRebindConflictKey(k.tcpEntries, keepKeys, reboundOld, in.Listen)
+				if conflictKey != "" {
+					reboundOld[conflictKey] = true
+					p.rebindTCP[key] = rebindSpec{oldKey: conflictKey, newListen: in.Listen}
+				} else {
+					return fail("bind_tcp", fmt.Errorf("inbound %d: cannot listen on %s: %w", i, in.Listen, err))
+				}
+			} else {
+				p.newTCP[key] = ln
 			}
-			p.newTCP[key] = ln
 		}
 	}
 	if prev != nil && logSinkChanged(prev.cfg.Log, c.Log) {
@@ -323,6 +343,22 @@ func (k *core) prepareContext(ctx context.Context, c Config, prev *Server) (*Ser
 		return fail("canceled", e)
 	}
 	return g, p, nil
+}
+
+func findRebindConflictKey(entries map[string]*tcpEntry, keepKeys, reboundOld map[string]bool, newListen string) string {
+	_, newPort, err := net.SplitHostPort(newListen)
+	if err != nil || newPort == "0" {
+		return ""
+	}
+	for oldKey := range entries {
+		if keepKeys[oldKey] || reboundOld[oldKey] {
+			continue
+		}
+		if _, oldPort, opErr := net.SplitHostPort(oldKey); opErr == nil && oldPort == newPort {
+			return oldKey
+		}
+	}
+	return ""
 }
 
 // logSinkChanged reports whether the log destination or format differ
@@ -353,6 +389,42 @@ func (k *core) commitContext(caller context.Context, g *Server, p *plan) error {
 		if e := p.state.install(); e != nil {
 			return &prepareError{"stats", e}
 		}
+	}
+
+	// Execute deferred same-port host swaps (e.g. 127.0.0.1:P <-> 0.0.0.0:P)
+	// before mutating the active generation so any bind failure can cleanly roll back.
+	for newKey, spec := range p.rebindTCP {
+		old := k.tcpEntries[spec.oldKey]
+		if old == nil {
+			ln, err := net.Listen("tcp", spec.newListen)
+			if err != nil {
+				return &prepareError{"bind_tcp", err}
+			}
+			p.newTCP[newKey] = ln
+			continue
+		}
+		oldBind := old.bind.Load()
+		old.closed.Store(true)
+		_ = old.ln.Close()
+		<-old.done
+		ln, err := net.Listen("tcp", spec.newListen)
+		if err != nil {
+			// Best-effort restore previous listener before returning error.
+			if restoredLn, rerr := net.Listen("tcp", spec.oldKey); rerr == nil {
+				restored := &tcpEntry{key: spec.oldKey, ln: restoredLn, done: make(chan struct{})}
+				restored.bind.Store(oldBind)
+				k.bindMu.Lock()
+				k.tcpEntries[spec.oldKey] = restored
+				k.bindMu.Unlock()
+				k.accepts.Add(1)
+				go k.acceptLoop(restored)
+			}
+			return &prepareError{"bind_tcp", err}
+		}
+		k.bindMu.Lock()
+		delete(k.tcpEntries, spec.oldKey)
+		k.bindMu.Unlock()
+		p.newTCP[newKey] = ln
 	}
 
 	prev := k.gen.Load()

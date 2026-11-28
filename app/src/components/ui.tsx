@@ -278,6 +278,7 @@ export function CopyButton({
   label = '复制',
   copiedLabel = '已复制',
   variant = 'btn',
+  icon = 'copy',
   iconSize = 14,
   disabled = false,
   className = '',
@@ -287,6 +288,7 @@ export function CopyButton({
   label?: string;
   copiedLabel?: string;
   variant?: 'btn' | 'link' | 'icon';
+  icon?: IconName;
   iconSize?: number;
   disabled?: boolean;
   className?: string;
@@ -310,7 +312,7 @@ export function CopyButton({
         disabled={disabled || !text}
         onClick={() => void handleCopy()}
       >
-        <Icon name={state === 'ok' ? 'check' : 'copy'} size={iconSize} />
+        <Icon name={state === 'ok' ? 'check' : icon} size={iconSize} />
       </button>
     );
   }

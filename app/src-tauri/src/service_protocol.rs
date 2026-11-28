@@ -1,7 +1,7 @@
 use crate::error::{Error,Result};
 use serde::{Serialize,Deserialize};
 use std::net::IpAddr;
-pub const PIPE_LIMIT:usize=32*1024;
+pub const PIPE_LIMIT:usize=256*1024;
 pub const EGRESS_SCHEMA:u32=3;
 pub const MAX_SYSTEM_DNS:usize=16;
 pub const DNS_PEER:&str="198.18.0.2";

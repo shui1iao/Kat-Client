@@ -305,6 +305,9 @@ func (o *Outbound) open(ctx context.Context, target []byte, tcp bool) (*stream, 
 			e = nil
 		}
 		if e == nil {
+			if !fresh {
+				outbound.ObserveTiming(ctx, outbound.StageDial, 0)
+			}
 			// A nested AnyTLS hop may itself have reused a carrier. Propagate
 			// its actual route to the outer carrier rather than losing it.
 			s.recordRoute(ctx)
@@ -615,12 +618,14 @@ func (o *Outbound) dialSession(ctx context.Context) (*session, error) {
 		return nil, fmt.Errorf("anytls: dial server: %w", e)
 	}
 	rawConn := wrapBufferedWriteConn(raw)
+	hsStart := time.Now()
 	tc, e := tlsclient.Handshake(ctx, rawConn.asNetConn(), o.tls, o.fp)
 	if e != nil {
 		outbound.ReportError(ctx, "anytls", "tls", e, diagnosticStarted)
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("anytls: tls handshake: %w", e)
 	}
+	outbound.ObserveTiming(ctx, outbound.StageHandshake, time.Since(hsStart))
 	scheme := o.scheme.Load()
 	pad := scheme.authPadding()
 	auth := make([]byte, 0, 34+pad)

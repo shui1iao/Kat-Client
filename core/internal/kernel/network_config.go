@@ -29,6 +29,7 @@ type DNSOptions struct {
 	Server           string          `json:"server,omitempty"`
 	Servers          []string        `json:"servers,omitempty"`
 	CacheEntries     *int            `json:"cache_entries,omitempty"`
+	RespectRules     bool            `json:"respect_rules,omitempty"`
 }
 type RoutingOptions struct {
 	Rules []RouteRule `json:"rules,omitempty"`
@@ -266,7 +267,7 @@ func parseDNS(s string) (dnsEndpoint, error) {
 		scheme = u.Scheme
 		authority = u.Host
 		path = u.EscapedPath()
-		if scheme != "udp" && scheme != "tcp" && scheme != "https" {
+		if scheme != "udp" && scheme != "tcp" && scheme != "tls" && scheme != "https" {
 			return dnsEndpoint{}, errNetworkConfig
 		}
 		if scheme == "https" {
@@ -279,8 +280,11 @@ func parseDNS(s string) (dnsEndpoint, error) {
 	}
 	host := authority
 	port := "53"
-	if scheme == "https" {
+	switch scheme {
+	case "https":
 		port = "443"
+	case "tls":
+		port = "853"
 	}
 	if ip, e := netip.ParseAddr(authority); e == nil {
 		host = ip.String()

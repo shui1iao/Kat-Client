@@ -18,6 +18,17 @@ import (
 
 func portAddress(n int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(n)) }
 
+func listenHost(allowLAN bool) string {
+	if allowLAN {
+		return "0.0.0.0"
+	}
+	return "127.0.0.1"
+}
+
+func listenAddress(allowLAN bool, port int) string {
+	return net.JoinHostPort(listenHost(allowLAN), strconv.Itoa(port))
+}
+
 var (
 	httpBridgeBufPool      = sync.Pool{New: func() any { b := make([]byte, 65536); return &b }}
 	httpBridgeSmallBufPool = sync.Pool{New: func() any { b := make([]byte, 8192); return &b }}
@@ -96,6 +107,7 @@ func (c *httpBufferedConn) CloseWrite() error {
 
 type httpBridge struct {
 	listener     net.Listener
+	pushLn       *pushListener
 	server       *http.Server
 	transport    *http.Transport
 	transports   map[net.Conn]*http.Transport
@@ -106,7 +118,7 @@ type httpBridge struct {
 	mu           sync.Mutex
 	conns        int
 	inFlight     int
-	serveDone    bool
+	servePending int
 	retired      bool
 	closed       bool
 	wg           sync.WaitGroup
@@ -114,12 +126,16 @@ type httpBridge struct {
 }
 
 func newHTTPBridge(hp, sp int, sinks ...func(kernel.ClientLogEvent)) (*httpBridge, error) {
-	ln, e := net.Listen("tcp4", portAddress(hp))
+	return newHTTPBridgeWithBind(hp, sp, false, sinks...)
+}
+
+func newHTTPBridgeWithBind(hp, sp int, allowLAN bool, sinks ...func(kernel.ClientLogEvent)) (*httpBridge, error) {
+	ln, e := net.Listen("tcp4", listenAddress(allowLAN, hp))
 	if e != nil {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	b := &httpBridge{listener: ln, ctx: ctx, cancel: cancel, transports: map[net.Conn]*http.Transport{}}
+	b := &httpBridge{listener: ln, pushLn: newPushListener(ln.Addr()), ctx: ctx, cancel: cancel, transports: map[net.Conn]*http.Transport{}}
 	if len(sinks) > 0 {
 		b.log = sinks[0]
 	}
@@ -170,14 +186,32 @@ func (b *httpBridge) setSOCKSPort(p int) {
 	}
 }
 func (b *httpBridge) start() {
-	go func() {
-		_ = b.server.Serve(b.listener)
+	b.mu.Lock()
+	b.servePending = 2
+	b.mu.Unlock()
+	serve := func(ln net.Listener) {
+		_ = b.server.Serve(ln)
 		b.mu.Lock()
-		b.serveDone = true
+		if b.servePending > 0 {
+			b.servePending--
+		}
 		b.tryFinishRetireLocked()
 		b.mu.Unlock()
-	}()
+	}
+	go serve(b.listener)
+	go serve(b.pushLn)
 }
+
+func (b *httpBridge) serveInjected(c net.Conn) bool {
+	b.mu.Lock()
+	if b.closed || b.retired {
+		b.mu.Unlock()
+		return false
+	}
+	b.mu.Unlock()
+	return b.pushLn.push(c)
+}
+
 func (b *httpBridge) close() {
 	b.mu.Lock()
 	if b.closed {
@@ -189,6 +223,7 @@ func (b *httpBridge) close() {
 	b.cancel()
 	b.mu.Unlock()
 	b.listener.Close()
+	b.pushLn.Close()
 	b.server.Close()
 	b.transport.CloseIdleConnections()
 	b.wg.Wait()
@@ -448,6 +483,7 @@ func (b *httpBridge) connect(ctx context.Context, w http.ResponseWriter, r *http
 // survive a normal document reload; EOF/Stop owns their final cancellation.
 func (b *httpBridge) retire() {
 	b.listener.Close()
+	b.pushLn.Close()
 	b.server.SetKeepAlivesEnabled(false)
 	b.mu.Lock()
 	if b.retired || b.closed {
@@ -466,7 +502,7 @@ func (b *httpBridge) retire() {
 }
 
 func (b *httpBridge) tryFinishRetireLocked() {
-	if !b.retired || b.closed || !b.serveDone || b.conns != 0 || b.inFlight != 0 {
+	if !b.retired || b.closed || b.servePending != 0 || b.conns != 0 || b.inFlight != 0 {
 		return
 	}
 	b.closed = true

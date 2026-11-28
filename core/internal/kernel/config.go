@@ -237,8 +237,8 @@ func (c *Config) Validate() error {
 		host, _, err := net.SplitHostPort(in.Listen)
 		ip := net.ParseIP(host)
 		addr, addrErr := net.ResolveTCPAddr("tcp", in.Listen)
-		if err != nil || ip == nil || !ip.IsLoopback() || addrErr != nil || addr.Port < 0 || in.Protocol != "socks5" {
-			return fmt.Errorf("inbound %d: client requires loopback SOCKS5", i)
+		if err != nil || ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified()) || addrErr != nil || addr.Port < 0 || in.Protocol != "socks5" {
+			return fmt.Errorf("inbound %d: client requires loopback or wildcard SOCKS5", i)
 		}
 		if len(in.Users) > 1024 {
 			return errors.New("too many SOCKS5 users")

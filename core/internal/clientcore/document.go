@@ -11,6 +11,7 @@ import (
 	"github.com/shui1iao/Kat/internal/tunplatform"
 	"github.com/shui1iao/Kat/internal/userio"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -145,14 +146,18 @@ type Client struct {
 	ProbeURL          string                   `json:"probe_url"`
 	HTTPPort          int                      `json:"http_port"`
 	SOCKSPort         int                      `json:"socks_port"`
+	AllowLAN          bool                     `json:"allow_lan,omitempty"`
+	MixedPort         int                      `json:"mixed_port,omitempty"`
+	TUNExcludeCIDRs   []string                 `json:"tun_exclude_cidrs,omitempty"`
 	ProbeTimeout      kernel.Duration          `json:"probe_timeout,omitempty"`
 	ProbeRoundTimeout kernel.Duration          `json:"probe_round_timeout,omitempty"`
 	UnifiedDelay      *bool                    `json:"unified_delay,omitempty"`
 	ProbeConcurrency  int                      `json:"probe_concurrency,omitempty"`
 }
 type document struct {
-	advancedDNS   bool
-	ruleRouting   *kernel.RoutingOptions // accepted rule-mode projection; never the editor draft
+	advancedDNS     bool
+	tunExcludeCIDRs []netip.Prefix
+	ruleRouting     *kernel.RoutingOptions // accepted rule-mode projection; never the editor draft
 	text          string
 	format        DocumentFormat
 	projection    []byte
@@ -591,6 +596,42 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	if v, ok := clientFields["close_on_switch"]; ok && string(v) != "true" && string(v) != "false" {
 		return out, fail("invalid_document", "client.close_on_switch", "Expected boolean")
 	}
+	if v, ok := clientFields["allow_lan"]; ok {
+		t := bytes.TrimSpace(v)
+		if !bytes.Equal(t, []byte("true")) && !bytes.Equal(t, []byte("false")) {
+			return out, fail("invalid_document", "client.allow_lan", "Expected boolean")
+		}
+	}
+	if v, ok := clientFields["mixed_port"]; ok {
+		t := bytes.TrimSpace(v)
+		var mp int
+		if bytes.Equal(t, []byte("null")) || json.Unmarshal(t, &mp) != nil || bytes.ContainsAny(t, ".eE") {
+			return out, fail("invalid_document", "client.mixed_port", "Expected integer in 0..65535")
+		}
+	}
+	if rawExcl, ok := clientFields["tun_exclude_cidrs"]; ok {
+		t := bytes.TrimSpace(rawExcl)
+		if len(t) == 0 || t[0] != '[' {
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+		}
+		var items []json.RawMessage
+		if json.Unmarshal(t, &items) != nil {
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+		}
+		values := make([]string, len(items))
+		for i, item := range items {
+			it := bytes.TrimSpace(item)
+			if len(it) == 0 || it[0] != '"' || json.Unmarshal(it, &values[i]) != nil {
+				return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+			}
+		}
+		prefixes, norm, err := tunplatform.NormalizeExcludeCIDRs(values)
+		if err != nil {
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", err.Error())
+		}
+		out.client.TUNExcludeCIDRs = norm
+		out.tunExcludeCIDRs = prefixes
+	}
 	if e := validateTunDNS(cb); e != nil {
 		return out, e
 	}
@@ -606,6 +647,12 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	}
 	if cl.HTTPPort < 1 || cl.HTTPPort > 65535 || cl.SOCKSPort < 1 || cl.SOCKSPort > 65535 || cl.HTTPPort == cl.SOCKSPort {
 		return out, fail("invalid_document", "client", "Distinct HTTP/SOCKS ports in 1..65535 required")
+	}
+	if cl.MixedPort < 0 || cl.MixedPort > 65535 {
+		return out, fail("invalid_document", "client.mixed_port", "Mixed port must be 0 or in 1..65535")
+	}
+	if cl.MixedPort > 0 && (cl.MixedPort == cl.HTTPPort || cl.MixedPort == cl.SOCKSPort) {
+		return out, fail("invalid_document", "client.mixed_port", "Mixed port must differ from HTTP and SOCKS ports")
 	}
 	u, e := url.Parse(cl.ProbeURL)
 	if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -635,7 +682,7 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 			return out, fail("unsupported_inbound", "kernel.inbounds", "Omit inbounds or use []; client generates loopback SOCKS")
 		}
 	}
-	inbound := kernel.Inbound{Protocol: "socks5", Listen: portAddress(cl.SOCKSPort), Name: "kat-client"}
+	inbound := kernel.Inbound{Protocol: "socks5", Listen: listenAddress(cl.AllowLAN, cl.SOCKSPort), Name: "kat-client"}
 	if cl.Sniff == nil {
 		inbound.Sniff = &kernel.SniffOptions{Enabled: true, OverrideDestination: true}
 	} else if cl.Sniff.Enabled {

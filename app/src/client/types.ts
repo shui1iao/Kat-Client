@@ -13,14 +13,14 @@ export interface SubscriptionPreview { kind?:'full'|'nodes'|'native';token?:stri
 export interface DocumentSource extends SourceObject {
   schema_version: 1;
   subscriptions?:FullSubscription[];
-  client: SourceObject & { ipv6?:boolean; close_on_switch?:boolean; mode: Mode; global_group?: string; probe_url?: string; probe_timeout?: string; probe_round_timeout?: string; probe_concurrency?: number; unified_delay?:boolean; http_port?: number; socks_port?: number; sniff?: SniffSettings };
+  client: SourceObject & { ipv6?:boolean; allow_lan?:boolean; mixed_port?:number; tun_exclude_cidrs?:string[]; close_on_switch?:boolean; mode: Mode; global_group?: string; probe_url?: string; probe_timeout?: string; probe_round_timeout?: string; probe_concurrency?: number; unified_delay?:boolean; http_port?: number; socks_port?: number; sniff?: SniffSettings };
   kernel: SourceObject & { outbounds?: Outbound[]; groups?: Group[]; providers?: LegacyProvider[]; routing?: SourceObject & { rules?: SourceObject[]; final?: string } };
 }
 interface ScoreParts {response_ms:number;failure_ms:number;jitter_ms:number;probe_ms:number|null;real_ms:number|null;real_share:number;weight:number}
 export interface MemberStatus {decision_score_ms?:number|null; score_parts?:ScoreParts; effective_samples?:number;sample_count?:number;success_rate?:number|null;health_state?:string;cooldown_until?:string;confirm_progress?:number;confirm_required?:number;dial_ms?:number; probe_error?:string; name: string; protocol?: string; probe_ms: number | null; probe_at?: string | null; weight: number; available: boolean; selected: boolean }
 export interface GroupStatus {selection_mode?:"site"|"group";algorithm_version?:number;most_used_member?:string;learned_sites?:number;selection_reason?:string;candidate?:string;confirm_progress?:number;confirm_required?:number;remaining_dwell_ms?:number;default_member?:string; name: string; type: string; current: string | null; fixed?: string; members: MemberStatus[] }
 export interface ProbeResult {cold_ms?:number|null; name: string; probe_ms: number | null; at: string; error?: string; error_code?: string; error_stage?: 'queue' | 'dependency' | 'target' }
-export interface FlowDetails {process_name?:string;process_path?:string;domain_suffix?:string;flow_id?:string;inbound_kind?:'tun'|'system_proxy'|'socks'|'http';source_addr?:string;dest_host?:string;sniffed?:boolean;dest_ip?:string;dest_ips?:string[];remote_dns?:boolean;error_text?:string;error_stage?:'dns'|'connect'|'tls'|'proxy_handshake'|'rule_reject'|'canceled'|'process'}
+export interface FlowDetails {process_name?:string;process_path?:string;domain_suffix?:string;flow_id?:string;inbound_kind?:'tun'|'system_proxy'|'socks'|'http';source_addr?:string;dest_host?:string;sniffed?:boolean;dest_ip?:string;dest_ips?:string[];remote_dns?:boolean;dns_ms?:number;dial_ms?:number;handshake_ms?:number;error_text?:string;error_stage?:'dns'|'connect'|'tls'|'proxy_handshake'|'rule_reject'|'canceled'|'process'}
 export interface KernelLogEntry {seq:number;time:string;level:'debug'|'info'|'warn'|'error';message:string}
 export interface KernelLogsReply { instance:number;entries:KernelLogEntry[];next_seq:number;dropped:number}
 export interface ConnectionInfo extends FlowDetails { process_name?:string; id:number; member_ids?:number[]; network:string; inbound:string; source:string; target:string; host?:string; rule:string; chain:string[]; start:string; duration_ms:number; up:number; down:number }
@@ -44,7 +44,7 @@ export interface CoreStatus {
  probe_group_results?:Record<string,ProbeOutcome>|null;
   runtime: { state: 'stopped' | 'starting' | 'running' | 'error'; core_version: string | null; uptime_ms: number | null; pid: number | null; memory_bytes?: number | null };
   mode: Mode;
-  local?: { http: { host: string; port: number; ready: boolean }; socks: { host: string; port: number; ready: boolean } };
+  local?: { http: { host: string; port: number; ready: boolean }; socks: { host: string; port: number; ready: boolean }; mixed?: { host: string; port: number; ready: boolean } };
   groups: GroupStatus[];
   nodes: { name: string; type: string; source?: string; probe_ms: number | null; probe_at?: string | null; probe_error?:string }[];
   traffic: {
@@ -119,12 +119,13 @@ export interface DNSCacheListReply {
 export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.refresh' | 'traffic.speed_history';
 export interface SpeedSample { at: number; down: number; up: number }
 export interface SpeedHistoryReply { fine: SpeedSample[]; coarse: SpeedSample[] }
-export type HostCommand = 'update_recover' | 'update_state' | 'update_check' | 'update_download' | 'update_install' | 'update_cancel' | 'update_settings' | 'update_handoff_reply' | 'update_dismiss' | 'tray_sync' | 'core_restart' | 'network_status' | 'system_proxy_set' | 'tun_set' | 'network_service_install' | 'network_service_uninstall' | 'window_action' | 'desktop_settings_get' | 'desktop_settings_set' | 'document_import' | 'document_export' | 'workspace_open' | 'diagnostics_get' | 'diagnostics_export';
+export type HostCommand = 'lan_addresses' | 'update_recover' | 'update_state' | 'update_check' | 'update_download' | 'update_install' | 'update_cancel' | 'update_settings' | 'update_handoff_reply' | 'update_dismiss' | 'tray_sync' | 'core_restart' | 'network_status' | 'system_proxy_set' | 'tun_set' | 'network_service_install' | 'network_service_uninstall' | 'window_action' | 'desktop_settings_get' | 'desktop_settings_set' | 'document_import' | 'document_export' | 'workspace_open' | 'diagnostics_get' | 'diagnostics_export';
 const STATE_LABEL: Record<string, string> = { cleanup_pending:'关闭，清理待完成',waiting_network:'等待网络',recovering:'正在恢复',off: '关闭', on: '开启', stopping: '关闭中', absent: '未安装', installing: '安装中', uninstalling: '卸载中', stopped: '已停止', starting: '启动中', running: '运行中', error: '错误', uninstalled: '未安装', installed: '已安装', unsupported: '不支持', foreign: '启动项冲突', disabled: '已禁用', enabled: '开启' };
 export const stateLabel = (s?: string | null) => s ? STATE_LABEL[s] ?? s : '未连接';
 
-export interface DesktopPreferences { log_retention_days?:1|7|30; diagnostic_urls?:string[]; launch_at_login:boolean; start_hidden:boolean; close_action:'tray'|'quit'; remember_window?:boolean; tray_click?:'show'|'toggle'; proxy_bypass_mode?:'inherit'|'custom'; proxy_bypass?:string }
-export interface DesktopSettingsReply { preferences:DesktopPreferences; autostart:{intent?:boolean;enabled:boolean;state:'off'|'on'|'foreign'|'disabled'|'error';error?:string} }
+export interface Hotkeys { toggle_window:string; mode_rule:string; mode_global:string; mode_direct:string; toggle_system_proxy:string; toggle_tun:string }
+export interface DesktopPreferences { log_retention_days?:1|7|30; diagnostic_urls?:string[]; launch_at_login:boolean; start_hidden:boolean; close_action:'tray'|'quit'; remember_window?:boolean; tray_click?:'show'|'toggle'; proxy_bypass_mode?:'inherit'|'custom'; proxy_bypass?:string; hotkeys?:Hotkeys }
+export interface DesktopSettingsReply { preferences:DesktopPreferences; autostart:{intent?:boolean;enabled:boolean;state:'off'|'on'|'foreign'|'disabled'|'error';error?:string}; hotkey_errors?:Record<string,string> }
 export interface ImportedDocument { text:string; filename:string; format?:DocumentFormat }
 export interface SaveReply { saved:boolean }
 type ProcessCause="local_denied"|"not_bridged"|"pin"|"scm"|"pipe_open"|"pipe_identity"|"session_hello"|"session_timeout"|"session_closed"|"session_backoff"|"service:FLOW_NOT_ACTIVE"|"service:FLOW_QUERY"|"service:FLOW_UNAVAILABLE"|"service:LEASE_CHANGED"|"service:CALLER_DENIED"|"service:INSTALL_RELAUNCH_REQUIRED"|"process:denied"|"process:closed"|"process:changed"|"process:ambiguous"|"process:unknown"|"process:unsupported";

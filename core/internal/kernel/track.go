@@ -99,23 +99,49 @@ func (h *hops) chain(head string) []string {
 	return out
 }
 
-// Each speculative dial has its own hop list; only the winner commits.
+// Each speculative dial has its own hop list and timing buffer; only the winner commits.
 func withHops(ctx context.Context, h *hops) context.Context {
 	ctx = context.WithValue(ctx, hopsKey{}, h)
 	return group.WithBranchFork(ctx, func(parent context.Context) (context.Context, func()) {
 		target, _ := parent.Value(hopsKey{}).(*hops)
+		parentTiming := outbound.TimingObserverOf(parent)
 		branch := &hops{}
+		var tmu sync.Mutex
+		var timings []struct {
+			stage outbound.TimingStage
+			d     time.Duration
+		}
 		child := withHops(parent, branch)
+		if parentTiming != nil {
+			child = outbound.WithTimingObserver(child, func(stage outbound.TimingStage, d time.Duration) {
+				tmu.Lock()
+				timings = append(timings, struct {
+					stage outbound.TimingStage
+					d     time.Duration
+				}{stage: stage, d: d})
+				tmu.Unlock()
+			})
+		}
 		return child, func() {
-			if target == nil {
-				return
+			if target != nil {
+				branch.mu.Lock()
+				names := append([]string(nil), branch.names...)
+				branch.mu.Unlock()
+				target.mu.Lock()
+				target.names = append(target.names, names...)
+				target.mu.Unlock()
 			}
-			branch.mu.Lock()
-			names := append([]string(nil), branch.names...)
-			branch.mu.Unlock()
-			target.mu.Lock()
-			target.names = append(target.names, names...)
-			target.mu.Unlock()
+			if parentTiming != nil {
+				tmu.Lock()
+				copied := append([]struct {
+					stage outbound.TimingStage
+					d     time.Duration
+				}(nil), timings...)
+				tmu.Unlock()
+				for _, item := range copied {
+					parentTiming(item.stage, item.d)
+				}
+			}
 		}
 	})
 }
@@ -140,6 +166,16 @@ func strip(ctx context.Context) context.Context {
 	// Carrier dials must never inherit a client target's sniff override fallback.
 	ctx = context.WithValue(ctx, sniffOrigTargetKey{}, sniffOrigTarget{})
 	ctx = context.WithValue(ctx, bootstrapDNSKey{}, true)
+	ctx = withDNSNoProxy(ctx)
+	// Preserve dial/handshake timing for proxy carrier dials, but suppress carrier
+	// DNS resolution from populating the client flow dns_ms field.
+	if fn := outbound.TimingObserverOf(ctx); fn != nil {
+		ctx = outbound.WithTimingObserver(ctx, func(stage outbound.TimingStage, d time.Duration) {
+			if stage != outbound.StageDNS {
+				fn(stage, d)
+			}
+		})
+	}
 	ctx = context.WithValue(context.WithValue(ctx, clientKey{}, false), hopsKey{}, (*hops)(nil))
 	return outbound.WithDialObserver(ctx, nil)
 }
@@ -393,6 +429,7 @@ func (s *Server) newFlow(ctx context.Context, network string, target Address) (*
 		}
 	}
 	if s.detailsOn.Load() || s.connectionSink != nil {
+		ctx = outbound.WithTimingObserver(ctx, f.observeTiming)
 		ctx, f.cancel = context.WithCancel(ctx)
 		s.flowMu.Lock()
 		s.flows[f.id] = f

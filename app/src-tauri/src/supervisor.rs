@@ -238,12 +238,7 @@ impl Supervisor {
             let saved=self.request_raw("document.get",params,Some(Duration::from_secs(5))).await.map_err(|_|mutation_uncertain())?;
             crate::document::AcceptedDocument::from_reply(&saved).map_err(|_|mutation_uncertain())?;
             let status=self.request_raw("status",Value::Null,Some(Duration::from_secs(5))).await.map_err(|_|mutation_uncertain())?;
-            let valid=match status.pointer("/runtime/state").and_then(Value::as_str){
-                Some("stopped"|"error")=>true,
-                Some("running")=>["http","socks"].iter().all(|k|{
-                    let v=&status["local"][*k];v["host"]=="127.0.0.1"&&v["ready"]==true&&v["port"].as_u64().is_some_and(|p|p>0&&p<=65535)
-                }),_=>false,
-            };
+            let valid=status_local_ready(&status);
             if !valid{return Err(mutation_uncertain());}Ok(saved)
         };
         let saved=tokio::time::timeout(timeout,reconcile).await.map_err(|_|mutation_uncertain())??;
@@ -469,6 +464,31 @@ pub fn sibling_core() -> Result<PathBuf> {
   let _ = sup.terminate(Duration::from_secs(3)).await.unwrap();
   assert!(sup.0.primary.load(Ordering::Acquire) > 0, "unexpected EOF prior to terminate must record CORE_EOF transport failure");
   assert!(matches!(&*sup.0.life.borrow(), Life::Exited(e) if e.code == "CORE_EOF"));
+ }
+}
+
+fn status_local_ready(status:&Value)->bool{
+ match status.pointer("/runtime/state").and_then(Value::as_str){
+  Some("stopped"|"error")=>true,
+  Some("running")=>["http","socks"].iter().all(|k|{
+   let v=&status["local"][*k];
+   v["host"].as_str().is_some_and(crate::is_allowed_local_host)&&v["ready"]==true&&v["port"].as_u64().is_some_and(|p|p>0&&p<=65535)
+  }),
+  _=>false,
+ }
+}
+
+#[cfg(test)]mod status_local_ready_tests{
+ use super::*;
+ #[test]fn accepts_loopback_and_unspecified_and_rejects_external_host(){
+  for host in ["127.0.0.1","0.0.0.0"]{
+   let s=serde_json::json!({"runtime":{"state":"running"},"local":{"http":{"host":host,"port":7890,"ready":true},"socks":{"host":host,"port":7891,"ready":true}}});
+   assert!(status_local_ready(&s),"host {host} should pass");
+  }
+  for bad in ["192.168.1.5","10.0.0.1","::",""]{
+   let s=serde_json::json!({"runtime":{"state":"running"},"local":{"http":{"host":bad,"port":7890,"ready":true},"socks":{"host":"127.0.0.1","port":7891,"ready":true}}});
+   assert!(!status_local_ready(&s),"host {bad} should be rejected");
+  }
  }
 }
 

@@ -17,11 +17,13 @@ pub mod elevation_launch;
 pub mod error;
 pub mod firewall_rule;
 pub mod fs_atomic;
+pub mod hotkeys;
 pub mod install_location;
 pub mod installed_handoff;
 pub mod installer_files;
 pub mod installer_result;
 pub mod installer_update;
+pub mod lan;
 pub mod lifecycle;
 pub mod log_context;
 pub mod ownership;
@@ -38,7 +40,7 @@ pub mod transaction;
 pub mod transport_diagnostics;
 pub mod tray_controls;
 pub mod tray_lifecycle;
-#[cfg(any(all(windows, feature = "desktop"), test))]
+pub mod tray_native;
 pub mod tray_popup;
 pub mod tun_diagnostics;
 pub mod update_check;
@@ -51,3 +53,10 @@ pub mod window_geometry;
 #[cfg(windows)]
 pub mod windows;
 pub mod wintun_query;
+
+/// Host addresses permitted in Core `/local/{http,socks}/host` status reports.
+/// Actual loopback dialing, WinINet system proxy writes, and update proxy targets
+/// MUST still strictly use `127.0.0.1`.
+pub fn is_allowed_local_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "0.0.0.0")
+}

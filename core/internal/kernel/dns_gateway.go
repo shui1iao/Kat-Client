@@ -842,6 +842,8 @@ func (u *dnsUpstream) rawQuery(ctx context.Context, wire []byte, q dnsmessage.Qu
 	switch u.ep.scheme {
 	case "udp", "tcp":
 		b, e = u.exchange(ctx, u.ep.scheme, wire)
+	case "tls":
+		b, e = u.exchangeTLS(ctx, wire)
 	case "https":
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.ep.url, bytes.NewReader(wire))
 		if err != nil {

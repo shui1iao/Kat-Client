@@ -52,7 +52,7 @@ export const MAIN_WINDOW_SHOWN_EVENT = 'kat-main-window-shown';
 export function applyMainWindowHidden(hidden: unknown, root: { dataset?: DOMStringMap | Record<string, string | undefined> } | null = typeof document !== 'undefined' ? document.documentElement : null) {
   if (typeof hidden !== 'boolean' || !root?.dataset) return;
   const wasHidden = root.dataset.katWindowHidden === 'true';
-  if (hidden && root.dataset.view !== 'tray-menu') root.dataset.katWindowHidden = 'true';
+  if (hidden) root.dataset.katWindowHidden = 'true';
   else delete root.dataset.katWindowHidden;
   // Lets the polling loop refresh at once when the window comes back.
   if (wasHidden && root.dataset.katWindowHidden !== 'true' && typeof window !== 'undefined') window.dispatchEvent(new Event(MAIN_WINDOW_SHOWN_EVENT));

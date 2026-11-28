@@ -32,8 +32,12 @@ type documentCounts struct {
 }
 
 func (d document) validation() any {
+	ports := map[string]int{"http": d.client.HTTPPort, "socks": d.client.SOCKSPort}
+	if d.client.MixedPort > 0 {
+		ports["mixed"] = d.client.MixedPort
+	}
 	return map[string]any{"advanced_dns": d.advancedDNS, "valid": true, "format": d.format,
-		"ports": map[string]int{"http": d.client.HTTPPort, "socks": d.client.SOCKSPort}, "counts": d.counts}
+		"ports": ports, "counts": d.counts}
 }
 
 const maxYAMLNodes = 65536

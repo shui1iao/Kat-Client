@@ -286,6 +286,7 @@ func (s *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (result net.C
 		return nil, e
 	}
 	stage = "handshake"
+	hsStart := time.Now()
 	e = bounded(ctx, c, func() error {
 		_, e := s.handshake(c, 1, dst)
 		return e
@@ -294,6 +295,7 @@ func (s *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (result net.C
 		c.Close()
 		return nil, e
 	}
+	outbound.ObserveTiming(ctx, outbound.StageHandshake, time.Since(hsStart))
 	return c, nil
 }
 

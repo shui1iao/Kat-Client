@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 )
 
 type UDPAssociationInfo struct {
@@ -46,6 +47,76 @@ type FlowDetails struct {
 	RemoteDNS       bool                `json:"remote_dns,omitempty"`
 	ErrorText       string              `json:"error_text,omitempty"`
 	ErrorStage      string              `json:"error_stage,omitempty"`
+	DNSMs           *int64              `json:"dns_ms,omitempty"`
+	DialMs          *int64              `json:"dial_ms,omitempty"`
+	HandshakeMs     *int64              `json:"handshake_ms,omitempty"`
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func nonNegMS(d time.Duration) int64 {
+	ms := d.Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
+func (f *flow) setDNSMs(ms int64) {
+	if f == nil {
+		return
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	f.mu.Lock()
+	v := ms
+	f.details.DNSMs = &v
+	f.mu.Unlock()
+}
+
+func (f *flow) setDialMs(ms int64) {
+	if f == nil {
+		return
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	f.mu.Lock()
+	v := ms
+	f.details.DialMs = &v
+	f.mu.Unlock()
+}
+
+func (f *flow) setHandshakeMs(ms int64) {
+	if f == nil {
+		return
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	f.mu.Lock()
+	v := ms
+	f.details.HandshakeMs = &v
+	f.mu.Unlock()
+}
+
+func (f *flow) observeTiming(stage outbound.TimingStage, d time.Duration) {
+	ms := nonNegMS(d)
+	switch stage {
+	case outbound.StageDNS:
+		f.setDNSMs(ms)
+	case outbound.StageDial:
+		f.setDialMs(ms)
+	case outbound.StageHandshake:
+		f.setHandshakeMs(ms)
+	}
 }
 
 func (f *flow) initDetails(ctx context.Context, target Address) {

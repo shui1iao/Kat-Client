@@ -37,7 +37,7 @@ func (h *Host) makeTUNLocked() error {
 	if e != nil {
 		return tunplatform.At("make_ingress", "CORE_INGRESS", e)
 	}
-	manager, e := tunplatform.New(tunplatform.Config{Launch: h.tunSession.Binding.TunLaunch, Broker: &tunplatform.JournalClient{Launch: h.tunSession.Binding.TunLaunch, Exchange: h.tunSession.Exchange}, Egress: &h.egressSwitch, Observe: func(d tunplatform.Diagnostic) {
+	manager, e := tunplatform.New(tunplatform.Config{Launch: h.tunSession.Binding.TunLaunch, Broker: &tunplatform.JournalClient{Launch: h.tunSession.Binding.TunLaunch, Exchange: h.tunSession.Exchange}, Egress: &h.egressSwitch, ExcludeCIDRs: h.doc.tunExcludeCIDRs, Observe: func(d tunplatform.Diagnostic) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		h.tunSession.ReportTUN(ctx, d)

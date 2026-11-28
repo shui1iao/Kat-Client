@@ -5,7 +5,14 @@ import { CopyButton } from './ui';
 import { ProtocolTag } from './ProtocolTag';
 import { inboundLabel } from '../client/logDetails';
 import { clockStr, durationStr, showBytes } from '../client/display';
+import { flowTimingSegments, type FlowTimingKind } from '../client/flowTiming';
 import type { ConnLogEntry } from '../client/types';
+
+const SEG_CLASS: Record<FlowTimingKind, string> = {
+  dns: 'cid-seg-dns',
+  dial: 'cid-seg-dial',
+  handshake: 'cid-seg-handshake',
+};
 
 interface FlowDetailEntry {
   target: string;
@@ -25,6 +32,9 @@ interface FlowDetailEntry {
   time?: string;
   end?: string;
   duration_ms?: number;
+  dns_ms?: number;
+  dial_ms?: number;
+  handshake_ms?: number;
   process_path?: string;
   process_name?: string;
   rule: string;
@@ -52,12 +62,13 @@ export function FlowDetail({
   extraActions?: ReactNode;
 }) {
   const name = e.dest_host || e.host || e.target || '';
+  const destIps = Array.isArray(e.dest_ips) ? e.dest_ips : [];
   const targetSub =
     [
       e.dest_ip || (e.remote_dns ? '远端解析' : ''),
       e.target && e.target !== name ? e.target : '',
       e.sniffed ? '嗅探 SNI' : '',
-      e.dest_ips && e.dest_ips.length > 1 ? `候选 ${e.dest_ips.join(', ')}` : '',
+      destIps.length > 1 ? `候选 ${destIps.join(', ')}` : '',
     ]
       .filter(Boolean)
       .join(' · ') || '直接目标';
@@ -69,9 +80,8 @@ export function FlowDetail({
       .filter(Boolean)
       .join(' · ') || '—';
 
-
-
-  const hasError = (e.outcome !== undefined && e.outcome!=='ok'&&e.outcome!=='idle') || !!e.error_text || !!e.code;
+  const timing = flowTimingSegments(e);
+  const hasError = (e.outcome !== undefined && e.outcome !== 'ok' && e.outcome !== 'idle') || !!e.error_text || !!e.code;
 
   return (
     <div className="conn-inline-detail">
@@ -112,6 +122,29 @@ export function FlowDetail({
             <ConnectionRule raw={e.rule} />
           </b>
         </div>
+        {timing.length > 0 && (
+          <div className="cid-item cid-span cid-timing">
+            <span>建连时间线</span>
+            <div className="cid-timing-bar" aria-label="建连阶段耗时">
+              {timing.map((seg) => (
+                <i
+                  key={seg.kind}
+                  className={'cid-seg ' + SEG_CLASS[seg.kind]}
+                  style={{ flexGrow: seg.weight }}
+                  {...tip(`${seg.label} ${seg.ms} ms`)}
+                />
+              ))}
+            </div>
+            <div className="cid-timing-legend num">
+              {timing.map((seg) => (
+                <span key={seg.kind} className="cid-timing-tag">
+                  <i className={'cid-dot ' + SEG_CLASS[seg.kind]} aria-hidden="true" />
+                  {seg.label} <b>{seg.ms} ms</b>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {hasError && (

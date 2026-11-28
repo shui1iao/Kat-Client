@@ -207,7 +207,7 @@ func (c *JournalClient) Status(ctx context.Context) (JournalState, error) {
 // CONTROL transport should use this strict bounded decoder, not untyped JSON.
 func DecodeJournalState(wire []byte) (JournalState, error) {
 	var s JournalState
-	if len(wire) > 65536 {
+	if len(wire) > 262144 {
 		return s, errors.New("JOURNAL_LIMIT")
 	}
 	d := json.NewDecoder(bytes.NewReader(wire))

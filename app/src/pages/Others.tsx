@@ -6,7 +6,8 @@ import { Icon } from '../components/Icon';
 import { ProbeSettings } from '../components/ProbeSettings';
 import { ProxyBypass } from '../components/ProxyBypass';
 import { desktopExtras } from '../client/settings';
-import { NetworkSettings } from '../components/NetworkSettings';
+import { NetworkSettings, TunExcludeSettings } from '../components/NetworkSettings';
+import { HotkeySettings } from '../components/HotkeySettings';
 import { SniffSettingsCard } from '../components/DnsTools';
 import { Diagnostics } from '../components/Diagnostics';
 import { Card, Empty, Segmented, SettingSwitch, StableText } from '../components/ui';
@@ -77,9 +78,9 @@ function KernelCard({ c }: { c: Client }) {
       </dl>
 
       <div className="kernel-entries">
-        {(['http', 'socks'] as const).map((k) => (
+        {(['http', 'socks', ...((c.source?.client.mixed_port ?? 0) > 0 || (s?.local?.mixed?.port ?? 0) > 0 ? ['mixed' as const] : [])] as const).map((k) => (
           <div key={k}>
-            <span>{k.toUpperCase()} 本地监听入口</span>
+            <span>{k === 'mixed' ? 'Mixed' : k.toUpperCase()} 本地监听入口</span>
             <span className="kernel-entry-value">
               <b className="num">{s?.local?.[k] ? formatHostPort(s.local[k].host, s.local[k].port) || '—' : '—'}</b>
               <KState tone={s?.local?.[k]?.ready ? 'ok' : 'muted'} label={s?.local?.[k]?.ready ? '就绪' : '未就绪'} />
@@ -318,11 +319,13 @@ export function Settings({
                 </div>
               </div>
             </Card>
+            <HotkeySettings c={c} />
           </div>
 
           {/* 2. 网络与测速 */}
           <div className="settings-group" data-sec-id="network">
             <NetworkSettings c={c} section="ports" />
+            <TunExcludeSettings c={c} />
             <ProxyBypass c={c} />
             <ProbeSettings c={c} />
           </div>

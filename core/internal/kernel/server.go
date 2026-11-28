@@ -508,8 +508,10 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 		// override_destination: an IP target becomes the sniffed domain.
 		a = sniffTarget(parent, a)
 		f.route(0, []string{"direct"})
+		dialStart := time.Now()
 		c, e := s.directDialer().DialContext(ctx, "tcp", a.String())
 		if e == nil {
+			f.setDialMs(nonNegMS(time.Since(dialStart)))
 			f.dialIPs(nil, procattr.Addr(c.RemoteAddr()).Addr())
 		}
 		if blockedError(e) {
@@ -546,8 +548,10 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 			blocked++
 			continue
 		}
+		dialStart := time.Now()
 		c, e := s.plainDialer().DialContext(ctx, "tcp", netip.AddrPortFrom(ip, a.Port).String())
 		if e == nil {
+			f.setDialMs(nonNegMS(time.Since(dialStart)))
 			f.dialIPs(d.Candidates, ip)
 			return c, nil
 		}

@@ -324,7 +324,7 @@ func (s *Session) service(ctx context.Context, request map[string]any, out any) 
 	f.deadline = time.Now().Add(10 * time.Second)
 	stage = "service_encode"
 	b, e := json.Marshal(map[string]any{"action": "elevated", "request": request})
-	if e != nil || len(b) > 32768 {
+	if e != nil || len(b) > 262144 {
 		return ErrIdentity
 	}
 	var lenbuf [4]byte
@@ -339,7 +339,7 @@ func (s *Session) service(ctx context.Context, request map[string]any, out any) 
 	}
 	n := binary.LittleEndian.Uint32(lenbuf[:])
 	stage = "service_frame"
-	if n == 0 || n > 32768 {
+	if n == 0 || n > 262144 {
 		return ErrIdentity
 	}
 	b = make([]byte, n)

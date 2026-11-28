@@ -163,12 +163,14 @@ func (t *Outbound) handshake(ctx context.Context) (net.Conn, error) {
 		outbound.ReportError(ctx, "trojan", "connect", e, diagnosticStarted)
 		return nil, e
 	}
+	hsStart := time.Now()
 	c, e := tlsclient.Handshake(ctx, raw, t.tls, t.fp)
 	if e != nil {
 		outbound.ReportError(ctx, "trojan", "tls", e, diagnosticStarted)
 		raw.Close()
 		return nil, e
 	}
+	outbound.ObserveTiming(ctx, outbound.StageHandshake, time.Since(hsStart))
 	return c, nil
 }
 
