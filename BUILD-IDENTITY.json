@@ -29,8 +29,8 @@
     "sha256": "352db773b1410e7a960ce420f87729efe957730e583210a2b0040300cdcbc517"
   },
   "signature_key_id": "0afa646ee76f17d8",
-  "source_manifest_sha256": "bd3d344b4c3e1759d91c3e4d2ac61963ef8a1504e17d780c6137be9dfc80ab7d",
-  "source_manifest_members": 1747,
+  "source_manifest_sha256": "94ecec0e9c08de2430667c3ff6de4d35a710d895e0a20b2de16c72249c403749",
+  "source_manifest_members": 1745,
   "package_auth_sha256": "925f4f6d11916a01e8874895c066901577604c5be83a0a033b194d75ac3adf5f",
   "package_auth_signature_sha256": "938fc637d8785fd92c25e59b64baca554dfce7974df4fbade3177b2dea945f4d",
   "setup_auth_sha256": "0aa62bbab8e902b77f86102f1baed30fc8f3064417b522c840d3c607411f6248",

@@ -3891,16 +3891,6 @@
       "sha256": "a42a9d58f9ee5f811f5cc21564f3c1361d5adbcad4a02e096cb0d4129a995474"
     },
     {
-      "path": "app/src-tauri/scripts/__pycache__/inspect-pe.cpython-313.pyc",
-      "bytes": 3168,
-      "sha256": "5b3380fd02839f2cbed9bc441e6a9198c3f1ba28ec2eecc3a852d799e6008e31"
-    },
-    {
-      "path": "app/src-tauri/scripts/__pycache__/package_inputs.cpython-313.pyc",
-      "bytes": 6848,
-      "sha256": "373aa2a216c9d610925090cdcca939c8ca2013c6512fed40c23a5e896d24f919"
-    },
-    {
       "path": "app/src-tauri/scripts/build-setup.py",
       "bytes": 4070,
       "sha256": "33e154da2312de0d6a555c5b9af9467a787fe5599155abdf1c93497b741deeae"
