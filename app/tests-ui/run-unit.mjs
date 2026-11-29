@@ -13,6 +13,7 @@ const suite = [
   "tests-ui/import.test.ts",
   "tests-ui/installed-handoff.test.ts",
   "tests-ui/k3.test.ts",
+  "tests-ui/mihomo.test.ts",
   "tests-ui/operations.test.ts",
   "tests-ui/overview.test.ts",
   "tests-ui/polish.test.ts",

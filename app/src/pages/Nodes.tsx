@@ -7,6 +7,7 @@ import { copyNodeName, nodeRows } from '../client/nodeRows';
 import { useState } from 'react';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
+import { SubscriptionViewer } from '../components/SubscriptionViewer';
 import { CopyButton, DisplaySortSelect, Empty, SearchInput, Segmented, StableText } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
@@ -16,7 +17,7 @@ import { errorText } from '../lib/errors';
 import { names, putEntity, removeEntity, validateGraph, validName } from '../client/operations';
 import { setField } from '../client/document';
 import type { Client } from '../client/useClient';
-import type { Outbound } from '../client/types';
+import type { FullSubscription, Outbound } from '../client/types';
 import { useDisplaySort } from '../lib/displaySort';
 import { shouldHideNodeRow, useHideUnavailable } from '../client/nodeFilter';
 import { formatNodeUri } from '../client/nodeUri';
@@ -59,6 +60,7 @@ export function Nodes({ c }: { c: Client }) {
   const [hideUnavailable, setHideUnavailable] = useHideUnavailable();
   const [node, setNode] = useState<{ value: Outbound; previous: string | null } | null>(null);
   const [deleting, setDeleting] = useState<{ kind: 'outbounds' | 'providers'; name: string } | null>(null);
+  const [viewing, setViewing] = useState<FullSubscription | null>(null);
   const [full, setFull] = useState<{
     initialText?: string;
     id?: string;
@@ -165,6 +167,7 @@ export function Nodes({ c }: { c: Client }) {
             key={s.id}
             c={c}
             s={s}
+            view={() => setViewing(s)}
             edit={() => setFull({ id: s.id, initialMode: s.url ? 'remote' : 'local' })}
             update={() => {
               if (!s.url) setFull({ id: s.id, initialMode: 'local' });
@@ -436,6 +439,7 @@ export function Nodes({ c }: { c: Client }) {
         </div>
       </section>
 
+      {viewing && <SubscriptionViewer s={viewing} close={() => setViewing(null)} />}
       {full && <SubscriptionImport c={c} {...full} close={() => setFull(null)} />}
       {node && <NodeEditor key={node.previous ?? 'new'} c={c} item={node.value} previous={node.previous} close={() => setNode(null)} />}
       {deleting && (

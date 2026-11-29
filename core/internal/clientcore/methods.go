@@ -213,6 +213,8 @@ func (h *Host) Request(ctx context.Context, method string, params json.RawMessag
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return h.subscriptionStatusesLocked(), nil
+	case "subscription.read":
+		return h.readSubscription(params)
 	case "subscription.select":
 		return h.selectSubscription(params)
 	case "subscription.preview":

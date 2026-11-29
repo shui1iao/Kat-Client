@@ -42,6 +42,9 @@ type fullSubscription struct {
 	DownloadMode   string                                `json:"download_mode,omitempty"`
 	LastRoute      string                                `json:"last_route,omitempty"`
 	Resources      map[string]subscriptionLocal          `json:"resources,omitempty"`
+	SourceFile     *subscriptionLocal                    `json:"source_file,omitempty"`
+	SnapshotFile   *subscriptionLocal                    `json:"snapshot_file,omitempty"`
+	Counts         *subscriptionReadCounts               `json:"counts,omitempty"`
 	ID             string                                `json:"id"`
 	Name           string                                `json:"name"`
 	URL            string                                `json:"url,omitempty"`
@@ -305,6 +308,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	var old *fullSubscription
 	for i := range subs {
 		if subs[i].ID == p.ID || (p.ID == "" && p.URL != "" && subs[i].URL == p.URL) {
+			h.hydrateSubscription(&subs[i])
 			v := subs[i]
 			old = &v
 			p.ID = v.ID
@@ -875,6 +879,9 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	if ctx.Err() != nil {
 		return nil, requestCanceled()
 	}
+	if len(b) > 0 && len(b) <= provider.MaxSize {
+		data["source.raw"] = append([]byte{}, b...)
+	}
 	// Unique private version directory; a rejected/canceled preview removes only
 	// this version. Previously accepted versions remain valid for backups/flows.
 	dir, ownedDir, err := h.stageResourceVersion(base, data)
@@ -915,6 +922,10 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		sum := sha256.Sum256(data[file])
 		sub.Resources[meta.URL] = subscriptionLocal{Path: filepath.Join(dir, file), SHA256: hex.EncodeToString(sum[:]), Updated: meta.Updated, Interval: meta.Interval}
 	}
+	if rawBytes := data["source.raw"]; len(rawBytes) > 0 && dir != "" {
+		sum := sha256.Sum256(rawBytes)
+		sub.SourceFile = &subscriptionLocal{Path: filepath.Join(dir, "source.raw"), SHA256: hex.EncodeToString(sum[:]), Updated: sub.Updated}
+	}
 	for i := range f.RuleSets {
 		f.RuleSets[i].Path = filepath.Join(dir, fmt.Sprintf("set-%d", i))
 		f.RuleSets[i].URL = ""
@@ -948,6 +959,37 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		prevFinal = "direct"
 	}
 	sub.Snapshot.Final = f.Final
+	sub.Counts = &subscriptionReadCounts{
+		Outbounds: len(sub.Snapshot.Outbounds),
+		Groups:    len(sub.Snapshot.Groups),
+		Rules:     len(sub.Snapshot.Rules),
+		RuleSets:  len(sub.Snapshot.RuleSets),
+	}
+	if dir != "" {
+		snapBytes, _ := json.Marshal(sub.Snapshot)
+		snapSum := sha256.Sum256(snapBytes)
+		snapHex := hex.EncodeToString(snapSum[:])
+		snapPath := filepath.Join(dir, "snapshot.json")
+		needWrite := true
+		if existing, rerr := readPrivate(snapPath, 16<<20); rerr == nil {
+			esum := sha256.Sum256(existing)
+			if hex.EncodeToString(esum[:]) == snapHex {
+				needWrite = false
+			}
+		}
+		if needWrite && ownedDir != "" {
+			write := exclusiveDocumentWrite
+			if h.stageWrite != nil {
+				write = h.stageWrite
+			}
+			if err := write(snapPath, snapBytes); err != nil {
+				return nil, resourceError(ctx, "subscription", 0, "cache", "stage_write", "file_io", err)
+			}
+		}
+		if !needWrite || ownedDir != "" {
+			sub.SnapshotFile = &subscriptionLocal{Path: snapPath, SHA256: snapHex, Updated: sub.Updated}
+		}
+	}
 	// The snapshot is the remote declaration; selection and field patches are
 	// separate. A new inactive profile cannot change MATCH or any live object.
 	if old == nil {
@@ -968,6 +1010,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			}
 		}
 	}
+	dehydrateInactiveSubscriptions(subs)
 	root["subscriptions"] = rawJSON(subs)
 	if migrating {
 		if err := rewriteLegacy(root, kernelRaw, sub, conversion); err != nil {
@@ -993,6 +1036,30 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			de.Detail.Route = "windows_static_http"
 		}
 		return nil, de
+	}
+	if !subActive(sub) {
+		inactiveCfg := kernel.Config{}
+		for _, rs := range f.RuleSets {
+			inactiveCfg.RuleSets = append(inactiveCfg.RuleSets, kernel.RuleSetConfig(rs))
+		}
+		if len(sub.Snapshot.GeoIP) > 0 {
+			var g kernel.GeoIPConfig
+			if json.Unmarshal(sub.Snapshot.GeoIP, &g) == nil && g.Path != "" {
+				inactiveCfg.GeoIP = &g
+			}
+		}
+		if len(sub.Snapshot.ASN) > 0 {
+			var a kernel.ASNConfig
+			if json.Unmarshal(sub.Snapshot.ASN, &a) == nil && a.Path != "" {
+				inactiveCfg.ASN = &a
+			}
+		}
+		if de = validateSubscriptionResources(inactiveCfg, subs...); de != nil {
+			if de.Detail != nil && p.Proxy != nil {
+				de.Detail.Route = "windows_static_http"
+			}
+			return nil, de
+		}
 	}
 	preview.Token = subscriptionID()
 	preview.ID = id
@@ -1153,7 +1220,7 @@ type subscriptionStatus struct {
 	Detail   *ResourceDetail `json:"detail,omitempty"`
 }
 
-var subscriptionReasons = map[string]bool{"network_dns": true, "network_connect": true, "tls": true, "http_status": true, "redirect_denied": true, "format_unsupported": true, "ownership_conflict": true, "candidate_expired": true, "apply_failed": true, "canceled": true, "storage": true}
+var subscriptionReasons = map[string]bool{"network_dns": true, "network_connect": true, "tls": true, "http_status": true, "redirect_denied": true, "format_unsupported": true, "ownership_conflict": true, "candidate_expired": true, "apply_failed": true, "invalid_document": true, "invalid_kernel": true, "document_too_large": true, "canceled": true, "storage": true}
 
 func subscriptionReason(code string, d *ResourceDetail) string {
 	switch code {
@@ -1195,6 +1262,12 @@ func subscriptionReason(code string, d *ResourceDetail) string {
 		return "network_connect"
 	case "apply_failed", "rollback_failed":
 		return "apply_failed"
+	case "invalid_document":
+		return "invalid_document"
+	case "invalid_kernel":
+		return "invalid_kernel"
+	case "document_too_large":
+		return "document_too_large"
 	case "save_failed":
 		return "storage"
 	}
@@ -1249,8 +1322,9 @@ func (h *Host) recordSubscriptionStatusLocked(id string, failure *Error) {
 			status.Reason = "apply_failed"
 		}
 		status.Detail = failure.Detail
-		for _, section := range []string{"subscriptions", "groups", "outbounds", "rules", "final", "graph", "kernel", "source", "rule_sets", "geoip", "asn"} {
-			if section == failure.Path {
+		pathNorm := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(failure.Path, "kernel.routing."), "kernel."), "client.")
+		for _, section := range []string{"subscriptions", "groups", "outbounds", "rules", "final", "graph", "kernel", "source", "rule_sets", "geoip", "asn", "global_group"} {
+			if section == failure.Path || section == pathNorm {
 				status.Section = section
 			}
 		}
@@ -1264,6 +1338,9 @@ func (h *Host) recordSubscriptionStatusLocked(id string, failure *Error) {
 }
 
 func stageResource(key string) (string, int) {
+	if key == "source.raw" {
+		return "subscription", 0
+	}
 	if key == "country.mmdb" {
 		return "geoip", 0
 	}
@@ -1386,4 +1463,217 @@ func resourceError(ctx context.Context, resource string, ordinal int, source, st
 		path = "rule_sets"
 	}
 	return &Error{Code: code, Message: "Subscription operation failed; accepted configuration retained", Path: path, Detail: detail, Reason: subscriptionReason(code, detail)}
+}
+
+type subscriptionReadCounts struct {
+	Outbounds int `json:"outbounds"`
+	Groups    int `json:"groups"`
+	Rules     int `json:"rules"`
+	RuleSets  int `json:"rule_sets"`
+}
+
+type subscriptionReadReply struct {
+	ID                string                 `json:"id"`
+	Name              string                 `json:"name"`
+	Active            bool                   `json:"active"`
+	HasURL            bool                   `json:"has_url"`
+	Updated           int64                  `json:"updated"`
+	HasRaw            bool                   `json:"has_raw"`
+	Raw               string                 `json:"raw"`
+	RawBytes          int                    `json:"raw_bytes"`
+	RawTruncated      bool                   `json:"raw_truncated"`
+	SnapshotYAML      string                 `json:"snapshot_yaml"`
+	SnapshotTruncated bool                   `json:"snapshot_truncated"`
+	Counts            subscriptionReadCounts `json:"counts"`
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut], true
+}
+
+func renderSnapshotYAML(sub fullSubscription) string {
+	decodeList := func(items []json.RawMessage) []any {
+		out := make([]any, 0, len(items))
+		for _, raw := range items {
+			var v any
+			if json.Unmarshal(raw, &v) == nil {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	doc := map[string]any{
+		"outbounds": decodeList(sub.Snapshot.Outbounds),
+		"groups":    decodeList(sub.Snapshot.Groups),
+		"rules":     decodeList(sub.Snapshot.Rules),
+	}
+	if len(sub.Snapshot.RuleSets) > 0 {
+		sets := make([]any, 0, len(sub.Snapshot.RuleSets))
+		for _, raw := range sub.Snapshot.RuleSets {
+			var m map[string]any
+			if json.Unmarshal(raw, &m) == nil {
+				// Do not leak host filesystem paths in the viewer.
+				delete(m, "path")
+				sets = append(sets, m)
+			}
+		}
+		doc["rule_sets"] = sets
+	}
+	if sub.Snapshot.Final != "" {
+		doc["final"] = sub.Snapshot.Final
+	}
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(doc); err != nil {
+		return ""
+	}
+	_ = enc.Close()
+	return buf.String()
+}
+
+func (h *Host) readSubscription(raw json.RawMessage) (any, *Error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if e := decodeParams(raw, &p); e != nil {
+		return nil, e
+	}
+	if p.ID == "" {
+		return nil, fail("invalid_params", "id", "Subscription id required")
+	}
+	h.mu.Lock()
+	base := h.doc
+	h.mu.Unlock()
+	root, e := sourceJSON(base)
+	if e != nil {
+		return nil, fail("subscription_conflict", "source", "Cannot read source")
+	}
+	subs, e := subscriptionsOf(root)
+	if e != nil {
+		return nil, fail("subscription_conflict", "subscriptions", "Invalid subscriptions")
+	}
+	var target *fullSubscription
+	for i := range subs {
+		if subs[i].ID == p.ID {
+			v := subs[i]
+			target = &v
+			break
+		}
+	}
+	if target == nil {
+		return nil, fail("invalid_params", "id", "Unknown subscription")
+	}
+	h.hydrateSubscription(target)
+	const maxRawViewerBytes = 1200 << 10
+	const maxSnapshotViewerBytes = 700 << 10
+	reply := subscriptionReadReply{
+		ID:      target.ID,
+		Name:    target.Name,
+		Active:  subActive(*target),
+		HasURL:  target.URL != "",
+		Updated: target.Updated,
+		Counts: subscriptionReadCounts{
+			Outbounds: len(target.Snapshot.Outbounds),
+			Groups:    len(target.Snapshot.Groups),
+			Rules:     len(target.Snapshot.Rules),
+			RuleSets:  len(target.Snapshot.RuleSets),
+		},
+	}
+	if sf := target.SourceFile; sf != nil && sf.Path != "" {
+		if h.resourceDir(sf.Path) != "" && safeCacheDir(filepath.Dir(sf.Path)) == nil {
+			if b, err := readSubscriptionResource(sf.Path, provider.MaxSize); err == nil {
+				sum := sha256.Sum256(b)
+				if sf.SHA256 == "" || hex.EncodeToString(sum[:]) == sf.SHA256 {
+					reply.HasRaw = true
+					reply.RawBytes = len(b)
+					reply.Raw, reply.RawTruncated = truncateUTF8Bytes(string(b), maxRawViewerBytes)
+				}
+			}
+		}
+	}
+	if !reply.HasRaw {
+		snapYAML := renderSnapshotYAML(*target)
+		reply.SnapshotYAML, reply.SnapshotTruncated = truncateUTF8Bytes(snapYAML, maxSnapshotViewerBytes)
+	}
+	return reply, nil
+}
+
+func snapshotIsEmpty(s fullSnapshot) bool {
+	return len(s.Outbounds) == 0 && len(s.Groups) == 0 && len(s.Rules) == 0 && len(s.RuleSets) == 0 && s.Final == "" && len(s.GeoIP) == 0 && len(s.ASN) == 0
+}
+
+func (h *Host) hydrateSubscription(s *fullSubscription) {
+	if s == nil {
+		return
+	}
+	if !snapshotIsEmpty(s.Snapshot) {
+		if s.Counts == nil {
+			s.Counts = &subscriptionReadCounts{
+				Outbounds: len(s.Snapshot.Outbounds),
+				Groups:    len(s.Snapshot.Groups),
+				Rules:     len(s.Snapshot.Rules),
+				RuleSets:  len(s.Snapshot.RuleSets),
+			}
+		}
+		return
+	}
+	sf := s.SnapshotFile
+	if sf == nil || sf.Path == "" || h.resourceDir(sf.Path) == "" || safeCacheDir(filepath.Dir(sf.Path)) != nil {
+		return
+	}
+	b, err := readSubscriptionResource(sf.Path, 16<<20)
+	if err != nil {
+		return
+	}
+	sum := sha256.Sum256(b)
+	if sf.SHA256 != "" && hex.EncodeToString(sum[:]) != sf.SHA256 {
+		return
+	}
+	var snap fullSnapshot
+	if json.Unmarshal(b, &snap) == nil {
+		if snap.Outbounds == nil {
+			snap.Outbounds = []json.RawMessage{}
+		}
+		if snap.Groups == nil {
+			snap.Groups = []json.RawMessage{}
+		}
+		if snap.Rules == nil {
+			snap.Rules = []json.RawMessage{}
+		}
+		if snap.RuleSets == nil {
+			snap.RuleSets = []json.RawMessage{}
+		}
+		s.Snapshot = snap
+		s.Counts = &subscriptionReadCounts{
+			Outbounds: len(snap.Outbounds),
+			Groups:    len(snap.Groups),
+			Rules:     len(snap.Rules),
+			RuleSets:  len(snap.RuleSets),
+		}
+	}
+}
+
+func dehydrateInactiveSubscriptions(subs []fullSubscription) {
+	for i := range subs {
+		s := &subs[i]
+		if !snapshotIsEmpty(s.Snapshot) {
+			s.Counts = &subscriptionReadCounts{
+				Outbounds: len(s.Snapshot.Outbounds),
+				Groups:    len(s.Snapshot.Groups),
+				Rules:     len(s.Snapshot.Rules),
+				RuleSets:  len(s.Snapshot.RuleSets),
+			}
+		}
+		if !subActive(*s) && s.SnapshotFile != nil && s.SnapshotFile.Path != "" {
+			s.Snapshot = newFullSnapshot()
+		}
+	}
 }

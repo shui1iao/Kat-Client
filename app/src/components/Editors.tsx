@@ -23,6 +23,7 @@ export function Modal({
   headerExtra,
   footnote,
   footerLeft,
+  footerExtra,
   className = '',
   maskClassName = '',
   closeWhileBusy = false,
@@ -52,6 +53,7 @@ export function Modal({
   headerExtra?: ReactNode;
   footnote?: ReactNode;
   footerLeft?: ReactNode;
+  footerExtra?: ReactNode;
   title: string;
   close?: () => void;
   children: ReactNode;
@@ -85,7 +87,7 @@ export function Modal({
     };
   }, []);
 
-  const hasFooter = !!(footerLeft || footnote || (closable && !hideCancel && close) || save);
+  const hasFooter = !!(footerLeft || footerExtra || footnote || (closable && !hideCancel && close) || save);
 
   return createPortal(
     <div
@@ -165,6 +167,7 @@ export function Modal({
                 />
               </button>
             )}
+            {footerExtra}
             {save && (
               <button
                 type="button"

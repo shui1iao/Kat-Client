@@ -7,8 +7,22 @@ export interface Outbound extends SourceObject { name: string; type: string; ser
 export interface Group extends SourceObject { tolerance?:string|number; damping?:{relative_improvement?:number;confirm_rounds?:number;min_dwell?:string}; smart?:{scope?:"site"|"group";exploration_rate?:number;adaptive_dial?:boolean}; name: string; type: string; members?: string[]; include_group?: string; selected?: string; priority?: Record<string, number>; fixed?: string; use?: string[] }
 interface LegacyProvider extends SourceObject { name: string; type: string }
 interface ImportReply { outbounds: Outbound[]; skipped: (string | SourceObject)[]; dependency_groups?: Group[] }
+export interface SubscriptionReadReply {
+  id: string;
+  name: string;
+  active: boolean;
+  has_url: boolean;
+  updated: number;
+  has_raw: boolean;
+  raw: string;
+  raw_bytes: number;
+  raw_truncated: boolean;
+  snapshot_yaml: string;
+  snapshot_truncated: boolean;
+  counts: { outbounds: number; groups: number; rules: number; rule_sets: number };
+}
 export interface SubscriptionStatus { finished:number;next_due:number;success:boolean;reason?:string;section?:string;detail?:SourceObject }
-export interface FullSubscription { model?:number;active?:boolean;userinfo?:{upload:number;download:number;total?:number;expire?:number};server_interval?:number;follow_interval?:boolean;download_mode?:'auto'|'direct'|'proxy';last_route?:string;overlay?:{groups?:Record<string,SourceObject>;rules?:SourceObject[];invalid?:string[]};state?:Record<string,SourceObject>;migration?:string[]; id:string; name:string; url?:string; interval:number; updated:number; names?:Record<string,string>;use_system_proxy?:boolean;auto_update?:boolean; snapshot:SourceObject }
+export interface FullSubscription { model?:number;active?:boolean;counts?:{outbounds:number;groups:number;rules:number;rule_sets:number};userinfo?:{upload:number;download:number;total?:number;expire?:number};server_interval?:number;follow_interval?:boolean;download_mode?:'auto'|'direct'|'proxy';last_route?:string;overlay?:{groups?:Record<string,SourceObject>;rules?:SourceObject[];invalid?:string[]};state?:Record<string,SourceObject>;migration?:string[]; id:string; name:string; url?:string; interval:number; updated:number; names?:Record<string,string>;use_system_proxy?:boolean;auto_update?:boolean; snapshot:SourceObject }
 export interface SubscriptionPreview { kind?:'full'|'nodes'|'native';token?:string;text?:string;format?:DocumentFormat;id?:string;counts:Record<string,number>;changes:string[];issues:string[];needs_confirmation:boolean;node_import?:ImportReply;items?:{nodes:{name:string;type:string}[];groups:{name:string;type:string;members?:string[]}[];rules:SourceObject[];rule_sets:string[];final?:string} }
 export interface DocumentSource extends SourceObject {
   schema_version: 1;
@@ -116,7 +130,7 @@ export interface DNSCacheListReply {
   capacity: number;
   entries: DNSCacheItem[];
 }
-export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.refresh' | 'traffic.speed_history';
+export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.read' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.refresh' | 'traffic.speed_history';
 export interface SpeedSample { at: number; down: number; up: number }
 export interface SpeedHistoryReply { fine: SpeedSample[]; coarse: SpeedSample[] }
 export type HostCommand = 'lan_addresses' | 'update_recover' | 'update_state' | 'update_check' | 'update_download' | 'update_install' | 'update_cancel' | 'update_settings' | 'update_handoff_reply' | 'update_dismiss' | 'tray_sync' | 'core_restart' | 'network_status' | 'system_proxy_set' | 'tun_set' | 'network_service_install' | 'network_service_uninstall' | 'window_action' | 'desktop_settings_get' | 'desktop_settings_set' | 'document_import' | 'document_export' | 'workspace_open' | 'diagnostics_get' | 'diagnostics_export';

@@ -309,10 +309,6 @@ select.inp.display-sort {
   min-width: 118px;
 }
 
-select.inp.sm.cfg-format-select {
-  width: 140px;
-  min-width: 140px;
-}
 
 select.inp.sm.rule-type-select {
   width: 164px;

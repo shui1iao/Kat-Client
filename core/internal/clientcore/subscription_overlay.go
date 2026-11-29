@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/shui1iao/Kat/internal/outbound/group"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -802,6 +803,12 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 		RulePosition      string          `json:"rule_position,omitempty"`
 		RuleValue         json.RawMessage `json:"rule_value,omitempty"`
 		DisableEdited     bool            `json:"disable_edited,omitempty"`
+		Name              *string         `json:"name,omitempty"`
+		URL               *string         `json:"url,omitempty"`
+		Interval          *int            `json:"interval,omitempty"`
+		AutoUpdate        *bool           `json:"auto_update,omitempty"`
+		FollowInterval    *bool           `json:"follow_interval,omitempty"`
+		DownloadMode      *string         `json:"download_mode,omitempty"`
 	}
 	if e := decodeParams(raw, &p); e != nil {
 		return nil, e
@@ -841,6 +848,9 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 		}
 	} else if p.RulePosition != "" {
 		return nil, fail("invalid_params", "rule_position", "Position requires add_rule")
+	}
+	for i := range subs {
+		h.hydrateSubscription(&subs[i])
 	}
 	found := target == ""
 	for i := range subs {
@@ -883,6 +893,42 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 			s.Active = boolRef(true)
 		}
 		if s.ID == p.ID {
+			if p.Name != nil {
+				n := strings.TrimSpace(*p.Name)
+				if n == "" || len([]byte(n)) > 128 || strings.ContainsAny(n, "\r\n\x00") {
+					return nil, fail("invalid_params", "name", "订阅名称须在 128 字节以内且不能换行")
+				}
+				s.Name = n
+			}
+			if p.URL != nil {
+				u := strings.TrimSpace(*p.URL)
+				if u != "" && !validImportURL(u) {
+					return nil, fail("invalid_params", "url", "请输入不含账号密码或片段的公开 HTTPS 订阅链接")
+				}
+				s.URL = u
+			}
+			if p.Interval != nil {
+				if *p.Interval < 60 || *p.Interval > 2592000 {
+					return nil, fail("invalid_params", "interval", "刷新间隔须为60至2592000秒")
+				}
+				s.Interval = *p.Interval
+			}
+			if p.AutoUpdate != nil {
+				v := *p.AutoUpdate
+				s.AutoUpdate = &v
+			}
+			if p.FollowInterval != nil {
+				s.FollowInterval = *p.FollowInterval
+				if s.FollowInterval && s.ServerInterval > 0 {
+					s.Interval = s.ServerInterval
+				}
+			}
+			if p.DownloadMode != nil {
+				if *p.DownloadMode != "auto" && *p.DownloadMode != "direct" && *p.DownloadMode != "proxy" {
+					return nil, fail("invalid_params", "download_mode", "Invalid download mode")
+				}
+				s.DownloadMode = *p.DownloadMode
+			}
 			if p.RestoreGroup != "" {
 				delete(s.Overlay.Groups, p.RestoreGroup)
 			}
@@ -986,6 +1032,33 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	if !found {
 		return nil, fail("invalid_params", "id", "Unknown subscription")
 	}
+	// Reconcile global mode target when switching or deleting subscriptions so an
+	// old subscription's removed group does not break activation.
+	if clientObj := rawObject(root["client"]); len(clientObj) > 0 {
+		var mode, globalGroup string
+		_ = json.Unmarshal(clientObj["mode"], &mode)
+		_ = json.Unmarshal(clientObj["global_group"], &globalGroup)
+		if mode == "global" {
+			groups := rawArray(kernel, "groups")
+			groupExists := false
+			for _, g := range groups {
+				if rawName(g) == globalGroup {
+					groupExists = true
+					break
+				}
+			}
+			if !groupExists {
+				if len(groups) > 0 {
+					clientObj["global_group"] = rawJSON(rawName(groups[0]))
+				} else {
+					clientObj["mode"] = rawJSON("rule")
+					delete(clientObj, "global_group")
+				}
+				root["client"] = rawJSON(clientObj)
+			}
+		}
+	}
+	dehydrateInactiveSubscriptions(subs)
 	root["kernel"] = rawJSON(kernel)
 	root["subscriptions"] = rawJSON(subs)
 	text, e := renderSubscriptionSource(base, root)
@@ -993,7 +1066,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 		return nil, fail("subscription_failed", "source", "Cannot preserve format")
 	}
 	if _, err := parseDocument(text, h.workspace, base.format); err != nil {
-		return nil, fail("apply_failed", "kernel", "切换校验失败，原订阅保持不变")
+		return nil, err
 	}
 	token := subscriptionID()
 	if h.fullCandidates == nil {

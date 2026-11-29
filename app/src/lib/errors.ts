@@ -235,7 +235,7 @@ function resourceDiagnostic(d:any):string{
  return `${resource} · ${stageLabels[d.stage]} · ${categoryLabels[d.category]}${d.http_status?`（HTTP ${d.http_status}）`:''} · ${routeLabel(d.route)}${d.first_attempt?`；首次失败：${routeLabel(d.first_attempt.route)} · ${stageLabels[d.first_attempt.stage]} · ${categoryLabels[d.first_attempt.category]}${d.first_attempt.http_status?`（HTTP ${d.first_attempt.http_status}）`:''}`:''}；原配置未更改`;
 }
 
-const subscriptionReasonLabels:Record<string,string>={network_dns:'DNS 解析失败',network_connect:'网络连接失败',tls:'TLS 验证失败',http_status:'HTTP 请求失败',redirect_denied:'重定向被安全策略拒绝',format_unsupported:'订阅格式不受支持',ownership_conflict:'本地对象归属冲突',candidate_expired:'候选已失效，请重新预览',apply_failed:'应用失败，原订阅保持不变',canceled:'更新已取消',storage:'本地保存失败'};
+const subscriptionReasonLabels:Record<string,string>={network_dns:'DNS 解析失败',network_connect:'网络连接失败',tls:'TLS 验证失败',http_status:'HTTP 请求失败',redirect_denied:'重定向被安全策略拒绝',format_unsupported:'订阅格式不受支持',ownership_conflict:'本地对象归属冲突',candidate_expired:'候选已失效，请重新预览',apply_failed:'应用失败，原订阅保持不变',invalid_document:'配置参数校验未通过',invalid_kernel:'内核配置校验未通过',document_too_large:'配置内容超过大小限制',canceled:'更新已取消',storage:'本地保存失败'};
 export function subscriptionFailureText(e:any):string {
  if(typeof e==='string'&&e.includes('\n\n订阅安全诊断\n')){const [message,diagnostic]=e.split('\n\n订阅安全诊断\n');try{return subscriptionFailureText({...JSON.parse(diagnostic),message});}catch{return errorText(message);}}
  const reason=Object.hasOwn(subscriptionReasonLabels,e?.reason)?e.reason:e?.code==='candidate_expired'?'candidate_expired':undefined;
@@ -243,13 +243,15 @@ export function subscriptionFailureText(e:any):string {
  if(resourceDiagnostic(e?.detail)){const d=e.detail;safe.resource=d.resource;safe.stage=d.stage;safe.category=d.category;safe.route=d.route;if(d.http_status)safe.http_status=d.http_status;if(d.ordinal)safe.ordinal=d.ordinal;
   safe.attempts=(Array.isArray(d.attempts)?d.attempts:[]).slice(0,4).filter((a:any)=>resourceDiagnostic({...a,resource:'subscription',source:'download'})).map((a:any)=>({route:a.route,stage:a.stage,category:a.category,...(a.http_status?{http_status:a.http_status}:{})}));
  }
- if(['groups','outbounds','rules','final','graph','kernel','source','rule_sets','geoip','asn','subscriptions','proxy-groups','proxies'].includes(e?.section??e?.path))safe.section=e.section??e.path;
+ const secRaw=String(e?.section??e?.path??'').replace(/^(?:kernel\.routing\.|kernel\.|client\.)/,'');if(['groups','outbounds','rules','final','graph','kernel','source','rule_sets','geoip','asn','subscriptions','proxy-groups','proxies','global_group'].includes(secRaw))safe.section=secRaw;
  if(e?.resource&&e.stage&&!e.detail){return subscriptionFailureText({...e,detail:{...e,source:'download'},resource:undefined});}
  // Already-safe local/code errors must retain full guidance and diagnostic code.
  // Truncating at a comma removes the anchored code and breaks safe re-formatting.
  if(!Object.keys(safe).length){const text=errorText(e);if(/原配置(?:已保留|未更改|保持不变)/.test(text))return text;const code=/（诊断码：[A-Za-z][A-Za-z0-9_]*）$/.exec(text);return code?text.slice(0,code.index)+"，原配置已保留"+code[0]:text+"，原配置已保留";}
- const message=subscriptionFailureShort({...e,reason});
- return (safe.http_status?`订阅${message}`:message)+'，原配置已保留'+(Object.keys(safe).length?'\n\n订阅安全诊断\n'+JSON.stringify(safe,null,2):'');
+ const richLocal=!safe.http_status&&!safe.category&&!reason?errorText(e):'';
+ const message=richLocal||subscriptionFailureShort({...e,reason});
+ const baseMsg=/原配置(?:已保留|未更改|保持不变)/.test(message)?message:(safe.http_status?`订阅${message}`:message)+'，原配置已保留';
+ return baseMsg+(Object.keys(safe).length?'\n\n订阅安全诊断\n'+JSON.stringify(safe,null,2):'');
 }
 
 const subscriptionRoutes:Record<string,string>={direct:'直连',kernel_rules:'经 Kat 内核',kernel:'经 Kat 内核',windows_static_http:'经系统代理',system_proxy:'经系统代理',last_success:'上次成功路线'};

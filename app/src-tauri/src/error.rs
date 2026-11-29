@@ -234,6 +234,9 @@ pub fn subscription_reason(s: &str) -> bool {
         "ownership_conflict",
         "candidate_expired",
         "apply_failed",
+        "invalid_document",
+        "invalid_kernel",
+        "document_too_large",
         "canceled",
         "storage",
     ]

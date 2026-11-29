@@ -3258,6 +3258,7 @@
 .editor {
   --sx: 0px;
   --sy: 0px;
+  --vy: 0px;
   position: relative;
   flex: 1;
   min-height: 0;
@@ -3278,7 +3279,7 @@
 }
 
 .gutter .g-in {
-  transform: translateY(var(--sy));
+  transform: translateY(calc(var(--sy) + var(--vy)));
 }
 
 .gutter .g-in > div {
@@ -3328,9 +3329,13 @@
   position: absolute;
   inset: 0;
   color: var(--code);
-  transform: translate(var(--sx), var(--sy));
+  transform: translate(var(--sx), calc(var(--sy) + var(--vy)));
   pointer-events: none;
   overflow: visible;
+}
+
+.editor.is-readonly .code textarea {
+  caret-color: transparent;
 }
 
 .code textarea {
@@ -4807,4 +4812,70 @@
 .lan-hint {
   font-size: var(--fs-meta);
   color: var(--text-3);
+}
+
+/* Subscription File Viewer Modal (reuses .editor & SearchInput) */
+.sub-viewer-modal .form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sub-viewer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sub-viewer-search-input {
+  flex: 1;
+}
+
+.sub-viewer-match {
+  font-size: var(--fs-data);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.sub-viewer-nav {
+  display: flex;
+  gap: 4px;
+}
+
+.sub-viewer-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: var(--fs-data);
+  line-height: 1.45;
+}
+
+.sub-viewer-banner > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--text-3);
+}
+
+.sub-viewer-banner.warn {
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
+}
+
+.sub-viewer-editor {
+  height: min(58vh, 500px);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
+.sub-viewer-empty {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--fs-body);
+  border: 1px dashed var(--line);
+  border-radius: var(--r-sm);
 }

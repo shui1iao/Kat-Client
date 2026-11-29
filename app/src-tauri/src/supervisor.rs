@@ -215,7 +215,7 @@ impl Supervisor {
     /// Public waits remain bounded. A transport timeout is not a core cancellation.
     pub async fn request(&self,method:&str,params:Value,timeout:Duration)->Result<Value>{
         if tracked_mutation(method){return self.request_mutation(method,params,timeout).await;}
-        if matches!(method,"connections.close"|"resources.refresh"|"subscription.preview"|"subscription.migrate"|"subscription.select"|"document.get"){self.ensure_mutation_settled().await?;}
+        if matches!(method,"connections.close"|"resources.refresh"|"subscription.preview"|"subscription.migrate"|"subscription.select"|"document.get"|"subscription.read"){self.ensure_mutation_settled().await?;}
         self.request_raw(method,params,Some(timeout)).await
     }
     /// Only the WebView's explicit stable document read can acknowledge the accepted

@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { importKind } from '../client/subscription';
-import { LocalError, Modal } from '../components/Editors';
+import { LocalError } from '../components/Editors';
+import { CodeWorkbench, type CodeWorkbenchHandle } from '../components/CodeWorkbench';
 import { KState } from '../components/labels';
-import { StableText } from '../components/ui';
+import { CopyButton, Segmented, StableText } from '../components/ui';
 import { errorText, errorLocation } from '../lib/errors';
-import { yamlHighlightRanges } from '../client/yaml';
 import { useConfirmation } from '../components/Confirm';
 import { host } from '../client/ipc';
+import { toMihomoYAML } from '../client/mihomo';
+import { extractCoreJSON, formatCoreJSON, mergeCoreJSON, parseCoreJSON } from '../client/configProjection';
 import {
   networkDraft,
   patchNetwork,
@@ -17,59 +19,51 @@ import {
   filenameOnly,
   savedDocumentFilename,
 } from '../client/daily';
-import type { DocumentFormat, ImportedDocument, SaveReply } from '../client/types';
+import type { DocumentFormat, DocumentSource, ImportedDocument, SaveReply } from '../client/types';
 import { Icon, type IconName } from '../components/Icon';
-import { convertDocument, editDocument, locatePath, formatDocument, parseDocument, readDocument } from '../client/document';
+import { editDocument, locatePath, parseDocument } from '../client/document';
 import type { Client } from '../client/useClient';
 
-const LINE = 22;
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+type ConfigViewMode = 'mihomo' | 'json';
 
-function highlight(src: string, format: DocumentFormat): string {
-  if (format !== 'json') {
-    let out = '';
-    let last = 0;
-    for (const r of yamlHighlightRanges(src)) {
-      if (r.start < last) continue;
-      out += esc(src.slice(last, r.start)) + `<span class="tk-${r.kind}">${esc(src.slice(r.start, r.end))}</span>`;
-      last = r.end;
-    }
-    return out + esc(src.slice(last)) + '\n';
-  }
-  const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/g;
-  let out = '';
-  let last = 0;
-  for (let m = re.exec(src); m; m = re.exec(src)) {
-    out += esc(src.slice(last, m.index));
-    if (m[1]) out += m[2] ? `<span class="tk-k">${esc(m[1])}</span>${m[2]}` : `<span class="tk-s">${esc(m[1])}</span>`;
-    else if (m[3]) out += `<span class="tk-b">${m[3]}</span>`;
-    else out += `<span class="tk-n">${m[4]}</span>`;
-    last = re.lastIndex;
-  }
-  return out + esc(src.slice(last)) + '\n';
-}
-
-type Parsed = { ok: true; value: any } | { ok: false; error: string; line: number };
-function parse(text: string, format: DocumentFormat): Parsed {
+function parseCore(
+  text: string,
+): { ok: true; doc: DocumentSource | null } | { ok: false; error: string; line: number; doc: DocumentSource | null } {
+  if (!text) return { ok: true, doc: null };
   try {
-    return { ok: true, value: readDocument(text, format) };
+    const core = parseCoreJSON(text);
+    return { ok: true, doc: { schema_version: 1, client: core.client, kernel: core.kernel } };
   } catch (e) {
     const line = Math.max(0, (errorLocation(e, text).line ?? 1) - 1);
-    return { ok: false, error: errorText(e, text), line };
+    return { ok: false, error: errorText(e, text), line, doc: null };
   }
 }
 
 export function Config({ c }: { c: Client }) {
   const { confirm, dialog } = useConfirmation();
-  const [preview, setPreview] = useState<{
-    text: string;
-    format: DocumentFormat;
-    revision: number;
-    dropsComments: boolean;
-  } | null>(null);
+  const [viewMode, setViewMode] = useState<ConfigViewMode>('mihomo');
   const [fullText, setFullText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState('');
   const filesBusy = c.busy.has('files');
+
+  const baseCoreJSON = useMemo(() => {
+    if (!c.doc.draft) return '';
+    try {
+      return extractCoreJSON(c.doc.draft, c.doc.draftFormat);
+    } catch {
+      return c.doc.draft;
+    }
+  }, [c.doc.draft, c.doc.draftFormat]);
+
+  const [coreDraft, setCoreDraft] = useState(baseCoreJSON);
+  const syncedRevRef = useRef(-1);
+  if (syncedRevRef.current !== c.doc.revision) {
+    syncedRevRef.current = c.doc.revision;
+    if (coreDraft !== baseCoreJSON) setCoreDraft(baseCoreJSON);
+  }
+
+  const legacyYAML = c.doc.saved !== null && c.doc.savedFormat !== 'json';
+  const coreDirty = c.doc.saved !== null && (coreDraft !== baseCoreJSON || c.doc.dirty || legacyYAML);
 
   const importFile = () =>
     c.run('files', async () => {
@@ -81,6 +75,7 @@ export function Config({ c }: { c: Client }) {
         return;
       }
       if (c.doc.revision !== revision && !(await confirm('文件对话框期间草稿已变化，仍载入文件？'))) return;
+      setViewMode('json');
       await stageDraft(
         c.doc,
         async () => imported,
@@ -96,59 +91,27 @@ export function Config({ c }: { c: Client }) {
       );
     });
 
-  const text = c.doc.draft;
-  const format = c.doc.draftFormat;
-  const formatName = format === 'json' ? 'JSON' : `YAML (.${format})`;
+  const deferredCore = useDeferredValue(coreDraft);
+  const parsed = useMemo(() => parseCore(deferredCore), [deferredCore]);
+  const v = parsed.doc;
+  const mihomoDoc = v ?? c.source;
+  const mihomoText = useMemo(() => (mihomoDoc ? toMihomoYAML(mihomoDoc) : ''), [mihomoDoc]);
 
-  const switchFormat = (to: DocumentFormat) => {
-    if (to === format) return;
-    try {
-      setPreview({
-        text: convertDocument(text, format, to),
-        format: to,
-        revision: c.doc.revision,
-        dropsComments: format !== 'json' && to === 'json',
-      });
-    } catch (e) {
-      setSaveError(errorText(e));
-    }
-  };
+  const activeText = viewMode === 'mihomo' ? mihomoText : coreDraft;
+  const activeFormat: DocumentFormat = viewMode === 'mihomo' ? 'yaml' : 'json';
+  const lineCount = useMemo(() => {
+    if (!activeText) return 0;
+    let count = 1;
+    for (let i = 0; i < activeText.length; i++) if (activeText.charCodeAt(i) === 10) count++;
+    return count;
+  }, [activeText]);
 
-  const acceptFormat = () => {
-    if (!preview) return;
-    if (c.doc.saving || c.doc.revision !== preview.revision) {
-      c.setError('草稿已变化，请重新预览格式切换');
-      setPreview(null);
-      return;
-    }
-    c.doc.setDraft(preview.text, preview.format);
-    setPreview(null);
-    setHl(null);
-    setSaveError('');
-  };
-
-  const onText = (t: string) => {
-    c.doc.setDraft(t);
-    if (saveError) setSaveError('');
-  };
-  const parsed = useMemo(() => parse(text, format), [text, format]);
-  const lines = useMemo(() => text.split('\n'), [text]);
-  const html = useMemo(() => highlight(text, format), [text, format]);
-  const wrap = useRef<HTMLDivElement>(null);
-  const ta = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<CodeWorkbenchHandle>(null);
   const [hl, setHl] = useState<number | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const dirty = c.doc.dirty;
   const [dnsChoice, setDNSChoice] = useState<'' | 'system' | 'custom'>('');
   const [dnsServers, setDNSServers] = useState('');
   const [dnsError, setDNSError] = useState('');
-
-  let v: any = null;
-  try {
-    v = parseDocument(text, format);
-  } catch {
-    /* A valid-JSON but invalid-schema draft remains editable. */
-  }
 
   const advancedDNS = !!v && networkDraft(v).advanced_dns;
   const resolveDNS = async () => {
@@ -177,9 +140,19 @@ export function Config({ c }: { c: Client }) {
 
   const saveDraft = () => {
     setSaveError('');
+    try {
+      if (coreDraft !== baseCoreJSON || legacyYAML) {
+        const merged = mergeCoreJSON(c.doc.draft, c.doc.draftFormat, coreDraft);
+        c.doc.setDraft(merged, 'json');
+      }
+    } catch (e) {
+      setSaveError(errorText(e, coreDraft));
+      return;
+    }
     void c.save((e) => setSaveError(errorText(e)));
   };
-  const canSave = parsed.ok && !c.doc.saving && !filesBusy && dirty;
+
+  const canSave = parsed.ok && !c.doc.saving && !filesBusy && coreDirty;
   const saveFnRef = useRef<() => void>(() => {});
   saveFnRef.current = () => {
     if (canSave) void (advancedDNS ? resolveDNS() : saveDraft());
@@ -196,48 +169,66 @@ export function Config({ c }: { c: Client }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const sync = () => {
-    const t = ta.current;
-    const w = wrap.current;
-    if (!t || !w) return;
-    w.style.setProperty('--sy', `${-t.scrollTop}px`);
-    w.style.setProperty('--sx', `${-t.scrollLeft}px`);
+  const onEditCore = (next: string) => {
+    setCoreDraft(next);
+    if (saveError) setSaveError('');
   };
 
-  const edit = (t: string) => onText(t);
-  const update = (fn: (o: any) => void) => {
+  const updateLogLevel = (level: string) => {
     try {
-      edit(editDocument(text, fn, format));
+      let baseText = c.doc.draft;
+      let baseFmt = c.doc.draftFormat;
+      if (coreDraft !== baseCoreJSON) {
+        baseText = mergeCoreJSON(baseText, baseFmt, coreDraft);
+        baseFmt = 'json';
+      }
+      const nextFull = editDocument(
+        baseText,
+        (o) => {
+          o.kernel.log = { ...(o.kernel.log ?? {}), level };
+        },
+        baseFmt,
+      );
+      c.doc.setDraft(nextFull, baseFmt);
     } catch (e) {
       setSaveError(errorText(e));
     }
   };
 
   const locate = (path: readonly string[]) => {
-    const offset = locatePath(text, format, path);
-    const idx = offset < 0 ? -1 : text.slice(0, offset).split('\n').length - 1;
-    if (idx < 0 || !ta.current) return;
-    const start = lines.slice(0, idx).reduce((s, l) => s + l.length + 1, 0);
-    ta.current.focus();
-    ta.current.setSelectionRange(start + 2, start + 2);
-    ta.current.scrollTop = Math.max(0, idx * LINE - 60);
-    sync();
+    const offset = locatePath(activeText, activeFormat, path);
+    const idx = offset < 0 ? -1 : activeText.slice(0, offset).split('\n').length - 1;
+    if (idx < 0) return;
+    editorRef.current?.scrollToLine(idx, viewMode === 'json');
     setHl(idx);
   };
 
-  const errLine = parsed.ok ? null : parsed.line;
-  const sections: { key: string; path: readonly string[]; label: string; count: number; icon: IconName }[] = v
-    ? [
-        { key: 'subscriptions', path: ['subscriptions'], label: '订阅来源', count: v.subscriptions?.length ?? 0, icon: 'link' },
-        { key: 'outbounds', path: ['kernel', 'outbounds'], label: '代理节点', count: v.kernel.outbounds?.length ?? 0, icon: 'nodes' },
-        { key: 'groups', path: ['kernel', 'groups'], label: '策略组', count: v.kernel.groups?.length ?? 0, icon: 'policies' },
-        { key: 'rules', path: ['kernel', 'routing', 'rules'], label: '分流规则', count: v.kernel.routing?.rules?.length ?? 0, icon: 'rules' },
-        { key: 'dns', path: ['kernel', 'dns'], label: 'DNS 服务', count: v.kernel.dns?.servers?.length ?? 0, icon: 'route' },
-      ]
+  const errLine = viewMode === 'json' && !parsed.ok ? parsed.line : null;
+  const outlineDoc = viewMode === 'mihomo' ? mihomoDoc : v;
+  const sections: { key: string; path: readonly string[]; label: string; count?: number; icon: IconName }[] = outlineDoc
+    ? viewMode === 'mihomo'
+      ? [
+          { key: 'outbounds', path: ['proxies'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
+          { key: 'groups', path: ['proxy-groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
+          { key: 'rules', path: ['rules'], label: '分流规则', count: (outlineDoc.kernel.routing?.rules?.length ?? 0) + 1, icon: 'rules' },
+          ...(outlineDoc.kernel.rule_sets?.length
+            ? [{ key: 'rule_sets', path: ['rule-providers'] as const, label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'link' as IconName }]
+            : []),
+          ...(outlineDoc.kernel.dns?.servers?.length
+            ? [{ key: 'dns', path: ['dns'] as const, label: 'DNS 服务', count: outlineDoc.kernel.dns.servers.length, icon: 'route' as IconName }]
+            : []),
+        ]
+      : [
+          { key: 'client', path: ['client'], label: '系统设置', icon: 'settings' },
+          { key: 'outbounds', path: ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
+          { key: 'groups', path: ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
+          { key: 'rules', path: ['kernel', 'routing', 'rules'], label: '分流规则', count: outlineDoc.kernel.routing?.rules?.length ?? 0, icon: 'rules' },
+          { key: 'dns', path: ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'route' },
+        ]
     : [];
 
-  const fileLabel = dirty
-    ? filenameOnly(c.doc.draftFilename || `kat-client.${format}`)
+  const fileLabel = c.doc.dirty
+    ? filenameOnly(c.doc.draftFilename || 'kat-client.json')
     : savedDocumentFilename(c.doc);
 
   return (
@@ -246,46 +237,25 @@ export function Config({ c }: { c: Client }) {
       {fullText !== null && (
         <SubscriptionImport c={c} initialText={fullText} initialMode="local" close={() => setFullText(null)} />
       )}
-      {preview && (
-        <Modal
-          title="切换格式预览 · 仅修改草稿"
-          close={() => setPreview(null)}
-          save={acceptFormat}
-          saveLabel={preview.dropsComments ? '确认丢弃注释并载入草稿' : '载入草稿'}
-        >
-          <p>
-            {preview.dropsComments
-              ? 'YAML → JSON 将丢弃所有注释。确认后仅载入草稿，保存后才切换文件。'
-              : '仅预览转换结果；取消不会修改草稿或已保存配置。保存后才切换文件。'}
-          </p>
-          <textarea
-            className="inp"
-            aria-label="格式切换预览"
-            readOnly
-            value={preview.text}
-            style={{ width: '100%', height: '40vh', fontFamily: 'var(--mono)', whiteSpace: 'pre' }}
-          />
-        </Modal>
-      )}
 
       {/* Compact File Tools & Wrapping Document Outline */}
       <section className="card cfg-tools" aria-label="配置导航与文件工具">
         <div className="cfg-doc-box">
-            <div className="cfg-doc-name" {...tip(fileLabel, true)}>
-              <Icon name="doc" size={14} />
-              <span className="ell">{fileLabel}</span>
-            </div>
-            <div className="cfg-doc-meta">
-              <KState
-                tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : dirty ? 'warn' : 'ok'}
-                label={c.doc.saved === null ? '未连接' : !parsed.ok ? '语法错误' : dirty ? '未保存' : '已保存'}
-              />
-              <span className="num">
-                {lines.length} 行 · {format === 'json' ? 'JSON' : 'YAML'}
-              </span>
-            </div>
+          <div className="cfg-doc-name" {...tip(fileLabel, true)}>
+            <Icon name="doc" size={14} />
+            <span className="ell">{fileLabel}</span>
           </div>
-        {v && (
+          <div className="cfg-doc-meta">
+            <KState
+              tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
+              label={c.doc.saved === null ? '未连接' : !parsed.ok ? '语法错误' : coreDirty ? '未保存' : '已保存'}
+            />
+            <span className="num">
+              {lineCount} 行 · {viewMode === 'mihomo' ? 'Mihomo YAML' : 'JSON'}
+            </span>
+          </div>
+        </div>
+        {outlineDoc && (
           <nav className="cfg-outline" aria-label="结构大纲">
             <div className="cfg-outline-label">结构大纲</div>
             <div className="cfg-outline-list">
@@ -304,7 +274,7 @@ export function Config({ c }: { c: Client }) {
                     <Icon name={s.icon} size={15} />
                     <span>{s.label}</span>
                   </span>
-                  <b className="num">{s.count}</b>
+                  {s.count !== undefined && <b className="num">{s.count}</b>}
                   <span className="vsec-go" aria-hidden="true">
                     <Icon name="chevRight" size={13} />
                   </span>
@@ -321,11 +291,7 @@ export function Config({ c }: { c: Client }) {
                 className="inp sm"
                 aria-label="内核日志级别"
                 value={v.kernel.log?.level ?? 'info'}
-                onChange={(e) =>
-                  update((o) => {
-                    o.kernel.log = { ...(o.kernel.log ?? {}), level: e.target.value };
-                  })
-                }
+                onChange={(e) => updateLogLevel(e.target.value)}
               >
                 {['debug', 'info', 'warn', 'error'].map((x) => (
                   <option key={x} value={x}>
@@ -380,9 +346,14 @@ export function Config({ c }: { c: Client }) {
           >
             {c.doc.saved === null ? (
               <span>未连接配置文档</span>
+            ) : viewMode === 'mihomo' ? (
+              <span>
+                ● 当前生效配置（Mihomo 格式 · 仅含系统设置、节点、策略组与规则）{coreDirty ? ' · JSON 草稿未保存' : ''}
+              </span>
             ) : parsed.ok ? (
               <span>
-                ● {formatName} 语法有效{dirty ? ' · 按 Ctrl+S 保存更改' : ''}
+                ● JSON 语法有效（仅含核心配置，已精简订阅内部快照）
+                {legacyYAML ? ' · 保存后将转为标准 JSON' : coreDirty ? ' · 按 Ctrl+S 保存更改' : ''}
               </span>
             ) : (
               <span className="ell">
@@ -392,46 +363,74 @@ export function Config({ c }: { c: Client }) {
           </div>
 
           <div className="cfg-editor-actions">
-            <select
-              className="inp sm cfg-format-select"
-              aria-label="配置格式"
-              value={format}
-              disabled={!c.connected || c.doc.saving || filesBusy}
-              onChange={(e) => switchFormat(e.target.value as DocumentFormat)}
-            >
-              <option value="json">JSON</option>
-              <option value="yaml">YAML (.yaml)</option>
-              <option value="yml">YAML (.yml)</option>
-            </select>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={!parsed.ok || c.doc.saving}
-              onClick={() => parsed.ok && c.run('format', async () => edit(formatDocument(text, format)))}
-            >
-              格式化
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={c.doc.saving || filesBusy || !dirty}
-              onClick={() => {
-                c.doc.cancel();
+            <Segmented
+              value={viewMode}
+              options={[
+                { value: 'mihomo', label: 'Mihomo 格式' },
+                { value: 'json', label: 'JSON' },
+              ]}
+              onChange={(m) => {
+                setViewMode(m);
                 setHl(null);
-                setSaveError('');
               }}
-            >
-              取消更改
-            </button>
-            <button
-              type="button"
-              className="btn sm primary"
-              {...tip('快捷键 Ctrl+S')}
-              disabled={!canSave}
-              onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
-            >
-              <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
-            </button>
+            />
+            {viewMode === 'mihomo' ? (
+              <>
+                {mihomoText && <CopyButton text={mihomoText} label="复制 YAML" copiedLabel="已复制" />}
+                {coreDirty && (
+                  <button
+                    type="button"
+                    className="btn sm primary"
+                    {...tip('快捷键 Ctrl+S')}
+                    disabled={!canSave}
+                    onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
+                  >
+                    <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                {coreDraft && <CopyButton text={coreDraft} label="复制 JSON" copiedLabel="已复制" />}
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!parsed.ok || c.doc.saving}
+                  onClick={() => {
+                    if (!parsed.ok) return;
+                    try {
+                      onEditCore(formatCoreJSON(coreDraft));
+                    } catch (e) {
+                      setSaveError(errorText(e, coreDraft));
+                    }
+                  }}
+                >
+                  格式化
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={c.doc.saving || filesBusy || !coreDirty}
+                  onClick={() => {
+                    c.doc.cancel();
+                    setCoreDraft(baseCoreJSON);
+                    setHl(null);
+                    setSaveError('');
+                  }}
+                >
+                  取消更改
+                </button>
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  {...tip('快捷键 Ctrl+S')}
+                  disabled={!canSave}
+                  onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
+                >
+                  <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -474,35 +473,20 @@ export function Config({ c }: { c: Client }) {
           </div>
         )}
 
-        <div className="editor" ref={wrap}>
-          <div className="gutter">
-            <div className="g-in">
-              {lines.map((_, i) => (
-                <div key={i} className={'num ' + (i === errLine ? 'err' : i === hl ? 'hl' : '')}>
-                  {i + 1}
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="code">
-            {hl != null && <div className="line-hl" style={{ top: 12 + hl * LINE }} />}
-            {errLine != null && <div className="line-hl err" style={{ top: 12 + errLine * LINE }} />}
-            <pre aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />
-            <textarea
-              ref={ta}
-              value={text}
-              disabled={c.doc.saved === null}
-              spellCheck={false}
-              onScroll={sync}
-              onChange={(e) => {
-                edit(e.target.value);
-                setHl(null);
-              }}
-              aria-label="配置原文"
-              wrap="off"
-            />
-          </div>
-        </div>
+        <CodeWorkbench
+          ref={editorRef}
+          value={activeText}
+          format={activeFormat}
+          readOnly={viewMode === 'mihomo'}
+          disabled={c.doc.saved === null}
+          onChange={(next) => {
+            onEditCore(next);
+            setHl(null);
+          }}
+          highlightLine={hl}
+          errorLine={errLine}
+          ariaLabel="配置原文"
+        />
       </section>
     </div>
   );

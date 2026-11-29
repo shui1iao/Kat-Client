@@ -12,11 +12,13 @@ import type { FullSubscription } from '../client/types';
 export function SubscriptionCard({
   c,
   s,
+  view,
   edit,
   update,
 }: {
   c: Client;
   s: FullSubscription;
+  view?: () => void;
   edit: () => void;
   update: () => void;
 }) {
@@ -48,6 +50,18 @@ export function SubscriptionCard({
             启用
           </button>
         )}
+        {view && (
+          <button
+            type="button"
+            className="ib"
+            {...tip('查看订阅文件')}
+            aria-label="查看订阅文件"
+            disabled={!c.connected}
+            onClick={view}
+          >
+            <Icon name="doc" size={14} />
+          </button>
+        )}
         <button
           type="button"
           className={'ib' + (busy ? ' spin' : '')}
@@ -72,11 +86,11 @@ export function SubscriptionCard({
 
       <div className="sub-counts">
         <div className="sub-node-count">
-          <b className="num">{s.snapshot.outbounds?.length ?? 0}</b>
+          <b className="num">{s.counts?.outbounds ?? s.snapshot.outbounds?.length ?? 0}</b>
           <span>个节点</span>
         </div>
         <span className="num">
-          {s.snapshot.groups?.length ?? 0} 组 · {s.snapshot.rules?.length ?? 0} 规则
+          {s.counts?.groups ?? s.snapshot.groups?.length ?? 0} 组 · {s.counts?.rules ?? s.snapshot.rules?.length ?? 0} 规则
         </span>
       </div>
 

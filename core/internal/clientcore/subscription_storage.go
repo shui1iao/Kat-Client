@@ -116,7 +116,7 @@ func sameResourceData(dir string, data map[string][]byte) bool {
 	}
 	count := 0
 	for _, entry := range entries {
-		if entry.Name() == acceptedResourceMarker {
+		if entry.Name() == acceptedResourceMarker || entry.Name() == "snapshot.json" {
 			continue
 		}
 		wanted, ok := data[entry.Name()]

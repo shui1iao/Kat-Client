@@ -71,6 +71,35 @@ export function SubscriptionImport({
       (e) => setError(errorText(e)),
     );
 
+  const saveSettingsOnly = async () => {
+    if (!old || mode !== 'remote') return;
+    setError('');
+    const errors = subscriptionFieldErrors({ mode, text, name, interval });
+    setFields(errors);
+    if (Object.keys(errors).length) return;
+    const ok = await c.selectSubscription(
+      old.id,
+      {
+        edit_only: true,
+        name: (name.trim() || old.name),
+        url: text.trim(),
+        interval:
+          interval === '0'
+            ? old.interval ?? 86400
+            : interval === 'follow'
+              ? old.interval ?? 86400
+              : Number(interval),
+        follow_interval: interval === 'follow',
+        auto_update: interval !== '0',
+        download_mode: downloadMode,
+      },
+      (e) => {
+        if (alive.current) setError(errorText(e));
+      },
+    );
+    if (alive.current && ok) close();
+  };
+
   const importNow = async () => {
     setError('');
     const errors = subscriptionFieldErrors({ mode, text, name, interval });
@@ -155,6 +184,13 @@ export function SubscriptionImport({
           </button>
         )
       }
+      footerExtra={
+        old && mode === 'remote' && !review ? (
+          <button type="button" className="btn" disabled={busy} onClick={() => void saveSettingsOnly()}>
+            仅保存设置
+          </button>
+        ) : undefined
+      }
     >
       <Segmented
         value={mode}
@@ -164,7 +200,7 @@ export function SubscriptionImport({
         ]}
         onChange={(v) => {
           setMode(v);
-          change('');
+          change(v === 'remote' ? (old?.url ?? '') : '');
         }}
       />
 
