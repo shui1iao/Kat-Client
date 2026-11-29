@@ -1,11 +1,167 @@
-import type { SourceObject } from './types';
-export const MATCH_FIELDS=['process_name','domain','domain_suffix','domain_keyword','ip_cidr','src_ip_cidr','geoip','dst_port','network','rule_set','domain_regex','domain_wildcard','geosite','ip_suffix','ip_asn','src_ip_asn','src_geoip','src_port','in_port','in_name','in_type','protocol'];
-export function simpleMatch(rule:SourceObject) { const fields=MATCH_FIELDS.filter(k=>typeof rule[k]==='string');return fields.length===1&&!rule.and&&!rule.or&&!rule.not?fields[0]:null; }
-export const targetOf=(r:SourceObject)=>r.outbound??r.action??'';
-export function editRule(old:SourceObject,field:string,value:string,target:string,noResolve:boolean) {
-  if(!MATCH_FIELDS.includes(field)||!value.trim()||!target)throw new Error('请填写匹配内容与出站');
-  const next=structuredClone(old);for(const f of MATCH_FIELDS)delete next[f];delete next.action;delete next.outbound;
-  next[field]=value.trim(); if(target==='direct'||target==='reject')next.action=target;else next.outbound=target;
-  if(noResolve)next.no_resolve=true;else delete next.no_resolve;
+import { isValidIPv4, isValidIPv6 } from '../lib/netAddr';
+import type { DocumentSource, SourceObject } from './types';
+
+export const MATCH_FIELDS = [
+  'process_name',
+  'domain',
+  'domain_suffix',
+  'domain_keyword',
+  'ip_cidr',
+  'src_ip_cidr',
+  'geoip',
+  'dst_port',
+  'network',
+  'rule_set',
+  'domain_regex',
+  'domain_wildcard',
+  'geosite',
+  'ip_suffix',
+  'ip_asn',
+  'src_ip_asn',
+  'src_geoip',
+  'src_port',
+  'in_port',
+  'in_name',
+  'in_type',
+  'protocol',
+];
+
+export const NO_RESOLVE_FIELDS = new Set(['ip_cidr', 'ip_suffix', 'ip_asn', 'geoip', 'rule_set']);
+export const supportsNoResolve = (field: string) => NO_RESOLVE_FIELDS.has(field);
+
+export function simpleMatch(rule: SourceObject) {
+  const fields = MATCH_FIELDS.filter((k) => typeof rule[k] === 'string');
+  return fields.length === 1 && !rule.and && !rule.or && !rule.not ? fields[0] : null;
+}
+
+export const targetOf = (r: SourceObject) => r.outbound ?? r.action ?? '';
+
+export function editRule(old: SourceObject, field: string, value: string, target: string, noResolve: boolean) {
+  if (!MATCH_FIELDS.includes(field) || !value.trim() || !target) throw new Error('请填写匹配内容与出站');
+  const next = structuredClone(old);
+  for (const f of MATCH_FIELDS) delete next[f];
+  delete next.action;
+  delete next.outbound;
+  next[field] = value.trim();
+  if (target === 'direct' || target === 'reject') next.action = target;
+  else next.outbound = target;
+  if (noResolve && supportsNoResolve(field)) next.no_resolve = true;
+  else delete next.no_resolve;
   return next;
+}
+
+function parsePlainIPBits(raw: string): { maxBits: number; bits: number } | null {
+  const slash = raw.indexOf('/');
+  if (slash <= 0 || slash !== raw.lastIndexOf('/')) return null;
+  const addr = raw.slice(0, slash);
+  const bitsStr = raw.slice(slash + 1);
+  if (!/^(?:0|[1-9]\d{0,2})$/.test(bitsStr)) return null;
+  const bits = Number(bitsStr);
+  if (isValidIPv4(addr)) return { maxBits: 32, bits };
+  if (!addr.includes('[') && !addr.includes(']') && !addr.includes('%') && isValidIPv6(addr)) {
+    return { maxBits: 128, bits };
+  }
+  return null;
+}
+
+export function validateRuleValue(field: string, rawValue: string, source?: DocumentSource | null): string {
+  const v = rawValue.trim();
+  if (!v) return '请填写匹配内容';
+
+  switch (field) {
+    case 'ip_cidr':
+    case 'src_ip_cidr': {
+      const parsed = parsePlainIPBits(v);
+      if (!parsed || parsed.bits < 0 || parsed.bits > parsed.maxBits) {
+        return 'IP 网段格式无效，请使用 CIDR 格式（如 192.168.0.0/16）';
+      }
+      return '';
+    }
+    case 'ip_suffix': {
+      const parsed = parsePlainIPBits(v);
+      if (!parsed || parsed.bits < 1 || parsed.bits > parsed.maxBits) {
+        return 'IP 后缀须为 ADDRESS/BITS（如 0.0.0.1/8）';
+      }
+      return '';
+    }
+    case 'ip_asn':
+    case 'src_ip_asn': {
+      const m = /^(?:AS)?(\d+)$/i.exec(v);
+      const n = m ? Number(m[1]) : NaN;
+      if (!m || !Number.isSafeInteger(n) || n < 1 || n > 4294967295) {
+        return 'ASN 须为数字（可选 AS 前缀，如 13335）';
+      }
+      if (source && !source.kernel.routing?.asn) {
+        return '使用 ASN 规则前请先在配置中设置 ASN 数据库';
+      }
+      return '';
+    }
+    case 'geoip':
+    case 'src_geoip': {
+      if (!/^(?:private|[a-z]{2})$/i.test(v)) {
+        return 'GeoIP 须为两位国家代码（如 CN）或 private';
+      }
+      if (v.toLowerCase() !== 'private' && source && !source.kernel.routing?.geoip) {
+        return '使用国家 GeoIP 规则前请先在配置中设置 GeoIP 数据库';
+      }
+      return '';
+    }
+    case 'geosite': {
+      if (source && !source.kernel.routing?.geosite) {
+        return '使用 GeoSite 规则前请先在配置中设置 GeoSite 数据库';
+      }
+      return '';
+    }
+    case 'dst_port':
+    case 'src_port':
+    case 'in_port': {
+      const parts = v.replaceAll('/', ',').split(',');
+      if (parts.length > 64) return '端口列表最多支持 64 项';
+      for (const part of parts) {
+        if (!part) return '端口须为 1–65535 的数字、范围（如 8000-9000）或逗号分隔列表';
+        const range = /^(\d{1,5})-(\d{1,5})$/.exec(part);
+        if (range) {
+          const a = Number(range[1]);
+          const b = Number(range[2]);
+          if (a < 1 || a > 65535 || b < 1 || b > 65535 || a > b) {
+            return '端口须为 1–65535 的数字、范围（如 8000-9000）或逗号分隔列表';
+          }
+        } else if (/^\d{1,5}$/.test(part)) {
+          const port = Number(part);
+          if (port < 1 || port > 65535) {
+            return '端口须为 1–65535 的数字、范围（如 8000-9000）或逗号分隔列表';
+          }
+        } else {
+          return '端口须为 1–65535 的数字、范围（如 8000-9000）或逗号分隔列表';
+        }
+      }
+      return '';
+    }
+    case 'network':
+      return /^(?:tcp|udp)$/i.test(v) ? '' : '网络类型仅支持 tcp 或 udp';
+    case 'protocol':
+      return /^(?:tls|http|quic)$/i.test(v) ? '' : '应用协议仅支持 tls、http 或 quic';
+    case 'in_type':
+      return /^(?:shadowsocks|anytls|trojan|socks5)$/i.test(v)
+        ? ''
+        : '入站类型仅支持 shadowsocks、anytls、trojan 或 socks5';
+    case 'process_name':
+      return v.includes('/') || v.includes('\\') ? '进程名只需填写文件名（如 chrome.exe），不能包含路径' : '';
+    case 'domain':
+    case 'domain_suffix':
+      return v.includes('://') || v.includes('/') || /\s/.test(v)
+        ? '请直接填写域名（不含协议头或路径）'
+        : '';
+    case 'rule_set': {
+      if (source) {
+        const sets = Array.isArray(source.kernel.routing?.rule_sets) ? source.kernel.routing.rule_sets : [];
+        if (!sets.some((x: SourceObject) => x?.name === v)) {
+          return '未找到该名称的规则集，请先在规则集中定义';
+        }
+      }
+      return '';
+    }
+    default:
+      return '';
+  }
 }

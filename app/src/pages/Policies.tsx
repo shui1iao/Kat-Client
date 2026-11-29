@@ -499,16 +499,19 @@ export function Policies({
 
 function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; previous: string | null; close: () => void }) {
   const [g, setG] = useState<Group>(() => structuredClone(value));
+  const [saveError, setSaveError] = useState('');
   const [sourceChanged, setSourceChanged] = useState(false);
   const [weightDrafts, setWeightDrafts] = useState<Record<string, string>>({});
   const [query, setQuery] = useState('');
   const [previewBusy, setPreviewBusy] = useState(false);
-  const set = (key: string, v: any) =>
+  const set = (key: string, v: any) => {
     setG((old) => {
       const n = structuredClone(old);
       setField(n, key, v);
       return n;
     });
+    if (saveError) setSaveError('');
+  };
   const owner = subscriptionGroup(c.source, previous ?? undefined);
   const locallyModified = !!(previous && owner?.overlay?.groups?.[previous]);
   const [preview, setPreview] = useState<string[]>([]);
@@ -651,6 +654,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
   };
   const save = async () => {
     setError('');
+    setSaveError('');
     setFieldErrors({});
     if (raw === null && !validName(g.name)) {
       setFieldErrors({ 名称: '名称无效（1–64 字节，无空白）' });
@@ -686,13 +690,16 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
         return;
       }
       if (
-        await c.edit((d) => {
-          putEntity(d, 'groups', previous, next);
-          validateGraph(
-            d,
-            (c.status?.nodes ?? []).map((n) => n.name),
-          );
-        }, c.reportOperationError)
+        await c.edit(
+          (d) => {
+            putEntity(d, 'groups', previous, next);
+            validateGraph(
+              d,
+              (c.status?.nodes ?? []).map((n) => n.name),
+            );
+          },
+          (e) => setSaveError(errorText(e)),
+        )
       )
         close();
     } catch (e) {
@@ -728,7 +735,13 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
       busy={validating || c.doc.saving || c.busy.has('save')}
       wide
       headerExtra={
-        <RawJsonToggle active={raw !== null} onToggle={() => toggleRaw(weightErrors)} />
+        <RawJsonToggle
+          active={raw !== null}
+          onToggle={() => {
+            setSaveError('');
+            toggleRaw(weightErrors);
+          }}
+        />
       }
     >
       <div className="pe-form-body">
@@ -1035,7 +1048,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
             )}
           </>
         )}
-        <LocalError text={error} />
+        <LocalError text={saveError || error} />
       </div>
     </Modal>
   );

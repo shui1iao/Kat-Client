@@ -85,16 +85,47 @@ const messages: Record<string, string> = {
   UPDATE_NETWORK: '检查或下载更新时网络连接失败',
   UPDATE_DOWNLOAD: '下载更新包失败，请稍后重试',
   CORE_UPDATE_IN_PROGRESS: '正在更新内核组件，请等待更新完成后再操作网络',
+  TRAY_MENU_STALE: '托盘菜单状态已更新，请重新打开操作',
+  TUN_OPERATION_FAILED: 'TUN 网卡操作未完成，请查看网络状态或诊断记录',
+  TUN_ADDRESS_CONFLICT: 'TUN 虚拟网段与本机现有网卡地址冲突',
+  TUN_BUSY: 'TUN 正在切换中，请稍候再试',
+  TUN_TIMEOUT: 'TUN 切换等待超时，请查看服务与网络状态',
+  TUN_CANCELED: 'TUN 操作已取消',
+  TUN_SAME_ADMIN_REQUIRED: '需要以同一管理员账号确认授权才能启用 TUN',
+  CONFIGURATION_CONFLICT: '配置已被其他操作更新，请刷新后重试',
+  CORE_STOPPED: '内核已停止运行',
+  CORE_READ: '读取内核响应失败，请检查内核状态',
+  CORE_WRITE: '向内核发送指令失败，请检查内核状态',
+  CORE_EOF: '内核连接已断开，请检查内核状态',
+  FIREWALL_RULE_FAILED: '更新 Windows 防火墙规则失败',
+  invalid_document: '配置无效，请检查对应字段和语法',
+  invalid_kernel: '内核配置校验未通过，请检查字段格式与对象引用',
+  document_too_large: '配置内容超过大小限制',
+  unsupported_inbound: '客户端会自动管理本地入站，请省略 inbounds 或设为空数组 []',
+  document_changed: '配置已被其他操作更新，请刷新后重试',
+  apply_failed: '配置应用失败，原配置与运行态未更改',
+  save_failed: '配置保存失败，请检查文件权限或磁盘空间',
+  legacy_smart_subscription_unsupported: '含 Smart 的旧版订阅暂不支持直接升级，原配置未更改',
+  busy: '系统正在处理其他操作，请稍候再试',
 };
 // Lowercase is allowed only for these frozen Go/Rust categories, not arbitrary native text.
-const importCodes = new Set(['diagnostic_cache_failed','diagnostic_busy','not_running','probe_busy','legacy_provider_unsupported','legacy_migration_failed','legacy_migration_fetch','legacy_migration_options','subscription_native_config','subscription_format_unsupported','subscription_failed','subscription_fetch_failed','subscription_resource_failed','subscription_conflict','subscription_stale','request_canceled','invalid_params','import_fetch_failed','import_failed','import_dependency_failed','import_canceled','import_too_large']);
+const importCodes = new Set(['diagnostic_cache_failed','diagnostic_busy','not_running','probe_busy','legacy_provider_unsupported','legacy_migration_failed','legacy_migration_fetch','legacy_migration_options','subscription_native_config','subscription_format_unsupported','subscription_failed','subscription_fetch_failed','subscription_resource_failed','subscription_conflict','subscription_stale','request_canceled','invalid_params','import_fetch_failed','import_failed','import_dependency_failed','import_canceled','import_too_large','invalid_document','invalid_kernel','document_too_large','unsupported_inbound','document_changed','apply_failed','save_failed','legacy_smart_subscription_unsupported','busy']);
 const safeCode = (s: unknown) => {
   if (typeof s !== 'string') return '';
   if (/^[A-Z][A-Z0-9_]{1,63}$/.test(s) || importCodes.has(s)) return s;
   if (/^(?:manifest|update|core_update)_[a-z0-9_]{1,55}$/.test(s) && Object.hasOwn(messages, s.toUpperCase())) return s.toUpperCase();
   return '';
 };
-const safePath = (s: unknown) => typeof s === 'string' && /^(?:document|schema_version|client|kernel)(?:\.[A-Za-z_][A-Za-z0-9_]*|\[\d+\])*$/.test(s) ? s : '';
+const safePath = (s: unknown) => typeof s === 'string' && /^(?:document|schema_version|client|kernel)(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])*$/.test(s) ? s : '';
+const validationCodes = new Set(['invalid_document', 'invalid_kernel', 'DOCUMENT_INVALID', 'SETTINGS_INVALID', 'INVALID_PARAMS']);
+const safeChineseRe = /^(?:[\u3400-\u9fff]|(?:YAML|JSON|DNS|HTTP|SOCKS|URL|UTF-8|TUN|IP|GeoIP|GeoSite|ASN|client|kernel|schema_version)\b.*[\u3400-\u9fff])/;
+function safeValidationMessage(raw: string, code: string): string {
+  let line = raw.split('\n')[0].replace(/（诊断码：[A-Za-z][A-Za-z0-9_]*）$/, '').trim();
+  if (code) line = line.replace(new RegExp('^' + code + '(?::|：)\\s*'), '').trim();
+  if (!line || line.length > 240 || !safeChineseRe.test(line)) return '';
+  if (redact(line) !== line || /:\/\/|\bBearer\s/i.test(line)) return '';
+  return line;
+}
 function redact(s: string) {
   return s.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '[链接已隐藏]')
     .replace(/(["']?(?:authorization|password|passwd|token|api[_-]?key|key|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}]+)/gi, '$1[已隐藏]')
@@ -166,7 +197,8 @@ export function errorText(error: unknown, sourceText?: string): string {
   const path = safePath(obj?.path);
   const diagnostic=transportDiagnostic(obj?.transport)||tunDiagnostic(obj?.tun)||resourceDiagnostic(obj?.detail);
   const loc = diagnostic ? {} : errorLocation(obj ?? raw, sourceText);
-  let message = diagnostic || (code && messages[code]);
+  const validationMsg = !diagnostic && validationCodes.has(code) ? safeValidationMessage(raw, code) : '';
+  let message = diagnostic || validationMsg || (code && messages[code]);
   if (!message) {
     if (/JSON 语法|JSON\.parse|Unexpected (?:token|end|non-whitespace)|Expected (?:property|double)|not valid JSON|Unterminated string|Bad (?:escaped|control)/i.test(raw) || obj?.name === 'SyntaxError') message = 'JSON 语法错误，请检查括号、逗号和引号';
     else if (/duplicate (?:key|mapping)|unique keys/i.test(raw)) message = '配置含重复键，请检查对应字段';
@@ -175,7 +207,7 @@ export function errorText(error: unknown, sourceText?: string): string {
     else if (/timed? ?out|deadline exceeded/i.test(raw)) message = '操作超时，请检查连接或服务状态';
     else if (/connection refused|network is unreachable|dial tcp/i.test(raw)) message = '网络连接失败，请检查地址和网络状态';
     else if (/permission denied|access is denied/i.test(raw)) message = '操作权限不足，请检查服务状态和 Windows 授权结果';
-    else if (/^[\u3400-\u9fff]|^(?:YAML|JSON|DNS|HTTP|SOCKS|URL|UTF-8|client|kernel|schema_version)\b.*[\u3400-\u9fff]/.test(raw)) {
+    else if (safeChineseRe.test(raw)) {
       // Preserve established local validation, field names and attention messages;
       // no parser excerpts or arbitrary following English sentences are returned.
       message = redact(raw.split('\n')[0].replace(/（诊断码：[A-Z][A-Z0-9_]*）$/, '')

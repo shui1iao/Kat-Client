@@ -163,10 +163,10 @@ test('[FE-P1-3] patchEntityRawJson, extractEntityRawJson, putEntity and editDocu
   const complexInitialRaw = extractEntityRawJson(null, docJson, 'json', ['kernel', 'routing', 'rules', 0]);
   assert.ok(complexInitialRaw && complexInitialRaw.includes('9007199254740993'));
 
-  const simpleRuleRaw = '{\n  "domain": "x.com",\n  "action": "direct",\n  "ext_u64": 9007199254740993\n}';
-  const editedSimple = editRule(JSON.parse(simpleRuleRaw), 'domain', 'y.com', 'direct', true);
+  const simpleRuleRaw = '{\n  "ip_cidr": "10.0.0.0/8",\n  "action": "direct",\n  "ext_u64": 9007199254740993\n}';
+  const editedSimple = editRule(JSON.parse(simpleRuleRaw), 'ip_cidr', '10.1.0.0/16', 'direct', true);
   const patchedSimpleRaw = patchEntityRawJson(simpleRuleRaw, editedSimple);
-  assert.equal(patchedSimpleRaw.includes('"domain": "y.com"'), true);
+  assert.equal(patchedSimpleRaw.includes('"ip_cidr": "10.1.0.0/16"'), true);
   assert.equal(patchedSimpleRaw.includes('"no_resolve": true'), true);
   assert.equal(patchedSimpleRaw.includes('9007199254740993'), true);
 });

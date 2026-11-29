@@ -68,6 +68,7 @@ export function Config({ c }: { c: Client }) {
     dropsComments: boolean;
   } | null>(null);
   const [fullText, setFullText] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState('');
   const filesBusy = c.busy.has('files');
 
   const importFile = () =>
@@ -109,7 +110,7 @@ export function Config({ c }: { c: Client }) {
         dropsComments: format !== 'json' && to === 'json',
       });
     } catch (e) {
-      c.setError((e as Error).message);
+      setSaveError(errorText(e));
     }
   };
 
@@ -123,9 +124,13 @@ export function Config({ c }: { c: Client }) {
     c.doc.setDraft(preview.text, preview.format);
     setPreview(null);
     setHl(null);
+    setSaveError('');
   };
 
-  const onText = (t: string) => c.doc.setDraft(t);
+  const onText = (t: string) => {
+    c.doc.setDraft(t);
+    if (saveError) setSaveError('');
+  };
   const parsed = useMemo(() => parse(text, format), [text, format]);
   const lines = useMemo(() => text.split('\n'), [text]);
   const html = useMemo(() => highlight(text, format), [text, format]);
@@ -164,16 +169,20 @@ export function Config({ c }: { c: Client }) {
       const next = editDocument(original, (d) => patchNetwork(d, value, changed), curFormat);
       if (c.doc.revision !== revision) throw new Error('草稿已变化，请重新选择 DNS');
       c.doc.setDraft(next, curFormat);
-      await c.save();
+      await c.save((e) => setDNSError(errorText(e)));
     } catch (e) {
       setDNSError(errorText(e));
     }
   };
 
+  const saveDraft = () => {
+    setSaveError('');
+    void c.save((e) => setSaveError(errorText(e)));
+  };
   const canSave = parsed.ok && !c.doc.saving && !filesBusy && dirty;
   const saveFnRef = useRef<() => void>(() => {});
   saveFnRef.current = () => {
-    if (canSave) void (advancedDNS ? resolveDNS() : c.save());
+    if (canSave) void (advancedDNS ? resolveDNS() : saveDraft());
   };
 
   useEffect(() => {
@@ -200,7 +209,7 @@ export function Config({ c }: { c: Client }) {
     try {
       edit(editDocument(text, fn, format));
     } catch (e) {
-      c.setError((e as Error).message);
+      setSaveError(errorText(e));
     }
   };
 
@@ -409,6 +418,7 @@ export function Config({ c }: { c: Client }) {
               onClick={() => {
                 c.doc.cancel();
                 setHl(null);
+                setSaveError('');
               }}
             >
               取消更改
@@ -418,12 +428,14 @@ export function Config({ c }: { c: Client }) {
               className="btn sm primary"
               {...tip('快捷键 Ctrl+S')}
               disabled={!canSave}
-              onClick={() => void (advancedDNS ? resolveDNS() : c.save())}
+              onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
             >
               <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
             </button>
           </div>
         </header>
+
+        <LocalError text={saveError} inset />
 
         {advancedDNS && (
           <div className="cfg-legacy-dns">

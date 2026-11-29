@@ -13,7 +13,7 @@ import { Icon } from '../components/Icon';
 import { tip } from '../components/Tooltip';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
 import { names } from '../client/operations';
-import { editRule, MATCH_FIELDS, simpleMatch, targetOf } from '../client/rules';
+import { editRule, MATCH_FIELDS, simpleMatch, supportsNoResolve, targetOf, validateRuleValue } from '../client/rules';
 import { core } from '../client/ipc';
 import { normalizeResources, normalizeTargetPreview } from '../client/normalize';
 import { errorText, resourceRefreshError, resourceStateReason } from '../lib/errors';
@@ -30,20 +30,22 @@ const RULE_EXAMPLE: Record<string, string> = {
   domain_regex: '例如 ^ads?\\.',
   domain_wildcard: '例如 *.example.com',
   geosite: '例如 google',
-  geoip: '例如 cn',
+  geoip: '例如 cn 或 private',
   ip_cidr: '例如 1.1.1.0/24',
   src_ip_cidr: '例如 192.168.1.0/24',
-  ip_suffix: '例如 .1',
+  ip_suffix: '例如 0.0.0.1/8',
   ip_asn: '例如 13335',
   src_ip_asn: '例如 4134',
-  src_geoip: '例如 cn',
+  src_geoip: '例如 cn 或 private',
   dst_port: '例如 443 或 8000-9000',
   src_port: '例如 53',
   in_port: '例如 7890',
+  in_name: '例如 kat-client',
+  in_type: 'shadowsocks / anytls / trojan / socks5',
   process_name: '例如 chrome.exe',
   network: 'tcp 或 udp',
   rule_set: '规则集名称',
-  protocol: '例如 quic',
+  protocol: 'tls / http / quic',
 };
 
 interface Draft {
@@ -796,10 +798,11 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
   const owned = draft.index === null ? undefined : subscriptionRule(c.source, draft.value);
   const [disabled, setDisabled] = useState(false);
   const [base, setBase] = useState(draft.value);
-  const [field, setField] = useState(simpleMatch(draft.value) ?? 'domain_suffix');
-  const [value, setValue] = useState(draft.value[simpleMatch(draft.value) ?? 'domain_suffix'] ?? '');
+  const initialField = simpleMatch(draft.value) ?? 'domain_suffix';
+  const [field, setField] = useState(initialField);
+  const [value, setValue] = useState(draft.value[initialField] ?? '');
   const [target, setTarget] = useState(targetOf(draft.value) || 'direct');
-  const [noResolve, setNoResolve] = useState(!!draft.value.no_resolve);
+  const [noResolve, setNoResolve] = useState(!!draft.value.no_resolve && supportsNoResolve(initialField));
   const [position, setPosition] = useState(draft.flow ? 'top' : 'end');
   const entityPath = draft.index !== null && !owned ? (['kernel', 'routing', 'rules', draft.index] as const) : undefined;
   const { raw, setRaw, error, setError, fieldErrors, setFieldErrors, parseFromRaw, prepareForSave, toggleRaw } = useEntityRawToggle<any>({
@@ -825,16 +828,27 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
       setField(f);
       setValue(r[f]);
       setTarget(targetOf(r));
-      setNoResolve(!!r.no_resolve);
+      setNoResolve(!!r.no_resolve && supportsNoResolve(f));
     },
   });
+
+  const changeField = (nextField: string, nextValue?: string) => {
+    setField(nextField);
+    if (nextValue !== undefined) setValue(nextValue);
+    if (!supportsNoResolve(nextField)) setNoResolve(false);
+    setFieldErrors({});
+    setError('');
+  };
 
   const save = async () => {
     setError('');
     setFieldErrors({});
-    if (raw === null && !String(value).trim()) {
-      setFieldErrors({ 匹配内容: '请填写匹配内容' });
-      return;
+    if (raw === null) {
+      const valueError = validateRuleValue(field, String(value), c.source);
+      if (valueError) {
+        setFieldErrors({ 匹配内容: valueError });
+        return;
+      }
     }
     try {
       const rule =
@@ -854,26 +868,40 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
             })();
       const flowOwner = draft.flow ? c.source?.subscriptions?.find((s) => s.active !== false) : undefined;
       if (flowOwner) {
-        if (await c.selectSubscription(flowOwner.id, { add_rule: rule, rule_position: position, edit_only: true })) close();
+        if (
+          await c.selectSubscription(
+            flowOwner.id,
+            { add_rule: rule, rule_position: position, edit_only: true },
+            (e) => setError(errorText(e)),
+          )
+        )
+          close();
         return;
       }
       if (owned) {
-        const ok = await c.selectSubscription(owned.owner.id, {
-          ...(owned.remote >= 0 ? { edit_rule: owned.remote } : { edit_local_rule: owned.patch }),
-          rule_value: rule,
-          disable_edited: disabled,
-          edit_only: true,
-        });
+        const ok = await c.selectSubscription(
+          owned.owner.id,
+          {
+            ...(owned.remote >= 0 ? { edit_rule: owned.remote } : { edit_local_rule: owned.patch }),
+            rule_value: rule,
+            disable_edited: disabled,
+            edit_only: true,
+          },
+          (e) => setError(errorText(e)),
+        );
         if (ok) close();
         return;
       }
       if (
-        await c.edit((d) => {
-          d.kernel.routing ??= {};
-          d.kernel.routing.rules ??= [];
-          if (draft.index === null) d.kernel.routing.rules.splice(position === 'top' ? 0 : d.kernel.routing.rules.length, 0, rule);
-          else d.kernel.routing.rules[draft.index] = rule;
-        }, c.reportOperationError)
+        await c.edit(
+          (d) => {
+            d.kernel.routing ??= {};
+            d.kernel.routing.rules ??= [];
+            if (draft.index === null) d.kernel.routing.rules.splice(position === 'top' ? 0 : d.kernel.routing.rules.length, 0, rule);
+            else d.kernel.routing.rules[draft.index] = rule;
+          },
+          (e) => setError(errorText(e)),
+        )
       )
         close();
     } catch (e) {
@@ -906,9 +934,11 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
                 type="button"
                 className="btn sm"
                 onClick={() =>
-                  void c.selectSubscription(owned.owner.id, { restore_rule: owned.patch, edit_only: true }).then((ok) => {
-                    if (ok) close();
-                  })
+                  void c
+                    .selectSubscription(owned.owner.id, { restore_rule: owned.patch, edit_only: true }, (e) => setError(errorText(e)))
+                    .then((ok) => {
+                      if (ok) close();
+                    })
                 }
               >
                 恢复订阅原样
@@ -930,10 +960,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
               <Field label="类型">
                 <Segmented
                   value={field}
-                  onChange={(f) => {
-                    setField(f);
-                    setValue(flowRuleValues(draft.flow!)[f]);
-                  }}
+                  onChange={(f) => changeField(f, flowRuleValues(draft.flow!)[f])}
                   options={[
                     { value: 'domain_suffix', label: '域名后缀' },
                     { value: 'domain', label: '完整域名' },
@@ -944,7 +971,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
               </Field>
             ) : (
               <Field label="匹配字段">
-                <select className="inp" value={field} onChange={(e) => setField(e.target.value)}>
+                <select className="inp" value={field} onChange={(e) => changeField(e.target.value)}>
                   {MATCH_FIELDS.map((f) => (
                     <option key={f} value={f}>
                       {ruleKindLabel(f)}
@@ -954,7 +981,14 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
               </Field>
             )}
             <Field label="策略">
-              <select className="inp" value={target} onChange={(e) => setTarget(e.target.value)}>
+              <select
+                className="inp"
+                value={target}
+                onChange={(e) => {
+                  setTarget(e.target.value);
+                  if (error) setError('');
+                }}
+              >
                 {(c.source ? names(c.source) : []).map((n) => (
                   <option key={n} value={n}>
                     {c.label(n)}
@@ -964,23 +998,41 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
             </Field>
           </div>
           <Field label="匹配内容">
-            <input className="inp" placeholder={RULE_EXAMPLE[field] ?? ''} value={value} onChange={(e) => setValue(e.target.value)} />
+            <input
+              className="inp"
+              placeholder={RULE_EXAMPLE[field] ?? ''}
+              value={value}
+              onChange={(e) => {
+                setValue(e.target.value);
+                if (fieldErrors['匹配内容']) setFieldErrors({});
+                if (error) setError('');
+              }}
+            />
           </Field>
-          <div className="form-grid rule-options">
-            {draft.index === null ? (
+          {draft.index === null && supportsNoResolve(field) ? (
+            <div className="form-grid rule-options">
               <Field label="位置">
                 <select className="inp" value={position} onChange={(e) => setPosition(e.target.value)}>
                   <option value="top">规则列表最前</option>
                   <option value="end">MATCH 之前</option>
                 </select>
               </Field>
-            ) : (
-              <span />
-            )}
+              <Checkbox checked={noResolve} onChange={setNoResolve}>
+                不解析域名（no-resolve）
+              </Checkbox>
+            </div>
+          ) : draft.index === null ? (
+            <Field label="位置">
+              <select className="inp" value={position} onChange={(e) => setPosition(e.target.value)}>
+                <option value="top">规则列表最前</option>
+                <option value="end">MATCH 之前</option>
+              </select>
+            </Field>
+          ) : supportsNoResolve(field) ? (
             <Checkbox checked={noResolve} onChange={setNoResolve}>
               不解析域名（no-resolve）
             </Checkbox>
-          </div>
+          ) : null}
         </>
       )}
       {raw !== null && draft.index === null && (
@@ -998,6 +1050,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
 
 function FinalEditor({ c, current, close }: { c: Client; current: string; close: () => void }) {
   const [target, setTarget] = useState(current);
+  const [error, setError] = useState('');
   return (
     <Modal
       title="最终路由"
@@ -1005,18 +1058,29 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
       busy={c.doc.saving || c.busy.has('save')}
       save={() =>
         void (async () => {
+          setError('');
           if (
-            await c.edit((d) => {
-              d.kernel.routing ??= {};
-              d.kernel.routing.final = target;
-            })
+            await c.edit(
+              (d) => {
+                d.kernel.routing ??= {};
+                d.kernel.routing.final = target;
+              },
+              (e) => setError(errorText(e)),
+            )
           )
             close();
         })()
       }
     >
       <Field label="策略">
-        <select className="inp" value={target} onChange={(e) => setTarget(e.target.value)}>
+        <select
+          className="inp"
+          value={target}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            if (error) setError('');
+          }}
+        >
           {(c.source ? names(c.source) : []).map((n) => (
             <option key={n} value={n}>
               {c.label(n)}
@@ -1024,7 +1088,7 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
           ))}
         </select>
       </Field>
-      <LocalError text={c.error} />
+      <LocalError text={error} />
     </Modal>
   );
 }

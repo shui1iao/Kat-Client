@@ -139,25 +139,37 @@ func (h *Host) Request(ctx context.Context, method string, params json.RawMessag
 		}
 		if method == "document.validate" {
 			v, e := h.validateDocument(*p.Text, formats...)
+			matchedCandidate := false
 			if e != nil {
 				h.mu.Lock()
 				for _, pending := range h.fullCandidates {
-					if pending.Text == *p.Text && pending.Refresh {
-						h.recordSubscriptionStatusLocked(pending.ID, e)
+					if pending.Text == *p.Text {
+						matchedCandidate = true
+						if pending.Refresh {
+							h.recordSubscriptionStatusLocked(pending.ID, e)
+						}
 						break
 					}
 				}
 				h.mu.Unlock()
 			}
-			if e != nil && e.Detail == nil && e.Code != "legacy_provider_unsupported" {
+			if e != nil && matchedCandidate && e.Detail == nil && e.Code != "legacy_provider_unsupported" {
 				e.Detail = &ResourceDetail{Resource: "resource_stage", Source: "local", Stage: "validate", Category: "invalid_format", Route: "direct"}
 			}
 			return v, e
 		}
+		matchedCandidate := false
+		h.mu.Lock()
+		for _, pending := range h.fullCandidates {
+			if pending.Text == *p.Text {
+				matchedCandidate = true
+				break
+			}
+		}
+		h.mu.Unlock()
 		v, e := h.applyContext(ctx, *p.Text, formats...)
 		if e != nil && e.Detail == nil && e.Code != "legacy_provider_unsupported" {
-			switch e.Code {
-			case "apply_failed", "save_failed", "document_changed", "subscription_stale", "request_canceled":
+			if e.Code == "subscription_stale" || (matchedCandidate && (e.Code == "apply_failed" || e.Code == "save_failed" || e.Code == "document_changed" || e.Code == "request_canceled")) {
 				category := "file_io"
 				if e.Code == "request_canceled" {
 					category = "canceled"

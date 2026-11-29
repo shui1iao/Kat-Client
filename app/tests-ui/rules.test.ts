@@ -1,5 +1,98 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {editRule,simpleMatch} from '../src/client/rules.ts';
+import {editRule,NO_RESOLVE_FIELDS,simpleMatch,supportsNoResolve,validateRuleValue} from '../src/client/rules.ts';
 import {editDocument,parseDocument} from '../src/client/document.ts';
 test('real rule fields and action/outbound, no mock TYPE',()=>{const old={domain_suffix:'old.invalid',outbound:'G',no_resolve:true};const next=editRule(old,'ip_cidr','127.0.0.0/8','direct',true);assert.deepEqual(next,{no_resolve:true,ip_cidr:'127.0.0.0/8',action:'direct'});assert.equal(simpleMatch({and:[{domain:'test.invalid'}],action:'direct'}),null);assert.throws(()=>editRule({},'PROCESS-NAME','app','direct',false));});
 test('MATCH changes only routing.final, complex rules kept in order',()=>{const text=JSON.stringify({schema_version:1,client:{mode:'rule'},kernel:{routing:{rules:[{and:[{domain:'test.invalid'}],outbound:'G'},{geoip:'private',action:'direct'}],final:'G'}}});const next=editDocument(text,d=>{d.kernel.routing!.final='direct';});assert.equal(next,text.replace('"final":"G"','"final":"direct"'));assert.equal(parseDocument(next).kernel.routing!.rules!.length,2);});
+
+test('supportsNoResolve and editRule only allow no_resolve on supported rule types', () => {
+  for (const f of ['ip_cidr', 'ip_suffix', 'ip_asn', 'geoip', 'rule_set']) {
+    assert.equal(NO_RESOLVE_FIELDS.has(f), true);
+    assert.equal(supportsNoResolve(f), true);
+    const r = editRule({}, f, f === 'geoip' ? 'cn' : f === 'rule_set' ? 'ads' : f === 'ip_asn' ? '13335' : f === 'ip_suffix' ? '0.0.0.1/8' : '1.1.1.0/24', 'direct', true);
+    assert.equal(r.no_resolve, true);
+  }
+  for (const f of ['domain_suffix', 'domain', 'domain_keyword', 'dst_port', 'process_name', 'src_ip_cidr', 'src_geoip', 'src_ip_asn', 'geosite']) {
+    assert.equal(supportsNoResolve(f), false);
+    const r = editRule({ ip_cidr: '1.1.1.0/24', no_resolve: true, action: 'direct' }, f, 'example.com', 'direct', true);
+    assert.equal('no_resolve' in r, false);
+  }
+});
+
+test('validateRuleValue catches malformed inputs and missing routing databases', () => {
+  const emptySource: any = { schema_version: 1, client: { mode: 'rule' }, kernel: { routing: { rule_sets: [{ name: 'cn' }] } } };
+  const fullSource: any = {
+    schema_version: 1,
+    client: { mode: 'rule' },
+    kernel: {
+      routing: {
+        geoip: { path: 'geoip.dat' },
+        geosite: { path: 'geosite.dat' },
+        asn: { path: 'asn.mmdb' },
+        rule_sets: [{ name: 'cn' }],
+      },
+    },
+  };
+
+  assert.equal(validateRuleValue('domain_suffix', '   '), '请填写匹配内容');
+
+  // ip_cidr / src_ip_cidr
+  assert.equal(validateRuleValue('ip_cidr', '192.168.0.0/16'), '');
+  assert.equal(validateRuleValue('src_ip_cidr', '2001:db8::/32'), '');
+  assert.match(validateRuleValue('ip_cidr', '192.168.0.1'), /CIDR/);
+  assert.match(validateRuleValue('ip_cidr', '192.168.0.1/33'), /CIDR/);
+  assert.match(validateRuleValue('ip_cidr', '[2001:db8::]/32'), /CIDR/);
+
+  // ip_suffix
+  assert.equal(validateRuleValue('ip_suffix', '0.0.0.1/8'), '');
+  assert.equal(validateRuleValue('ip_suffix', '::1/16'), '');
+  assert.match(validateRuleValue('ip_suffix', '.1'), /ADDRESS\/BITS/);
+  assert.match(validateRuleValue('ip_suffix', '0.0.0.1/0'), /ADDRESS\/BITS/);
+
+  // ip_asn / src_ip_asn
+  assert.equal(validateRuleValue('ip_asn', '13335', fullSource), '');
+  assert.equal(validateRuleValue('src_ip_asn', 'AS13335', fullSource), '');
+  assert.match(validateRuleValue('ip_asn', '0', fullSource), /ASN/);
+  assert.match(validateRuleValue('ip_asn', 'ASabc', fullSource), /ASN/);
+  assert.match(validateRuleValue('ip_asn', '13335', emptySource), /ASN 数据库/);
+
+  // geoip / src_geoip
+  assert.equal(validateRuleValue('geoip', 'private', emptySource), '');
+  assert.equal(validateRuleValue('geoip', 'CN', fullSource), '');
+  assert.match(validateRuleValue('geoip', 'CN', emptySource), /GeoIP 数据库/);
+  assert.match(validateRuleValue('src_geoip', 'china', fullSource), /两位国家代码/);
+
+  // geosite
+  assert.equal(validateRuleValue('geosite', 'google', fullSource), '');
+  assert.match(validateRuleValue('geosite', 'google', emptySource), /GeoSite 数据库/);
+
+  // ports
+  assert.equal(validateRuleValue('dst_port', '443'), '');
+  assert.equal(validateRuleValue('src_port', '80,443,8000-9000'), '');
+  assert.equal(validateRuleValue('in_port', '7890-7891'), '');
+  assert.match(validateRuleValue('dst_port', '0'), /1–65535/);
+  assert.match(validateRuleValue('dst_port', '65536'), /1–65535/);
+  assert.match(validateRuleValue('dst_port', '9000-8000'), /1–65535/);
+  assert.match(validateRuleValue('dst_port', '80, 443'), /1–65535/);
+
+  // network / protocol / in_type / process_name / domain / rule_set
+  assert.equal(validateRuleValue('network', 'TCP'), '');
+  assert.match(validateRuleValue('network', 'icmp'), /tcp 或 udp/);
+  assert.equal(validateRuleValue('protocol', 'quic'), '');
+  assert.match(validateRuleValue('protocol', 'ftp'), /tls、http 或 quic/);
+  assert.equal(validateRuleValue('in_type', 'socks5'), '');
+  assert.match(validateRuleValue('in_type', 'vmess'), /shadowsocks/);
+  assert.equal(validateRuleValue('process_name', 'chrome.exe'), '');
+  assert.match(validateRuleValue('process_name', 'C:\\Program Files\\chrome.exe'), /文件名/);
+  assert.match(validateRuleValue('process_name', '/usr/bin/curl'), /文件名/);
+  assert.equal(validateRuleValue('domain', 'www.example.com'), '');
+  assert.match(validateRuleValue('domain_suffix', 'https://example.com'), /不含协议头/);
+  assert.match(validateRuleValue('domain', 'example.com/path'), /不含协议头/);
+  assert.equal(validateRuleValue('rule_set', 'cn', emptySource), '');
+  assert.match(validateRuleValue('rule_set', 'missing', emptySource), /规则集/);
+});
+
+test('validateRuleValue supports Clash slash/spaced port lists and rejects rule_set when none defined', () => {
+  assert.equal(validateRuleValue('dst_port', '80/443'), '');
+  assert.equal(validateRuleValue('dst_port', '80/443,8000-9000'), '');
+  assert.match(validateRuleValue('rule_set', 'ads', { schema_version: 1, client: {} as any, kernel: {} }), /规则集/);
+});

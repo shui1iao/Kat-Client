@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -38,6 +39,141 @@ type Error struct {
 func (e *Error) Error() string { return e.Code + ": " + e.Message }
 func fail(code, path, message string) *Error {
 	return &Error{Code: code, Message: message, Path: path, Reason: subscriptionReason(code, nil)}
+}
+
+// classifyKernelConfigError maps known kernel/route validation errors to fixed,
+// display-safe Chinese messages without ever echoing raw error text, user values,
+// URLs, credentials, or filesystem paths.
+func classifyKernelConfigError(err error) (string, string) {
+	if err == nil {
+		return "kernel", "内核配置校验未通过，请检查字段格式与对象引用"
+	}
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(msg, "no_resolve is only allowed with"):
+		return "kernel.routing.rules", "仅 IP 网段、IP 后缀、IP ASN、GeoIP 或规则集规则支持不解析域名（no-resolve）"
+	case strings.Contains(msg, "invalid ip_cidr"), strings.Contains(msg, "invalid src_ip_cidr"):
+		return "kernel.routing.rules", "IP 网段格式无效，请使用标准 CIDR（如 192.168.0.0/16）"
+	case strings.Contains(msg, "ip_suffix must be ADDRESS/BITS"):
+		return "kernel.routing.rules", "IP 后缀格式无效，须为 ADDRESS/BITS（如 0.0.0.1/8）"
+	case strings.Contains(msg, "geoip must be"), strings.Contains(msg, "src_geoip must be"):
+		return "kernel.routing.rules", "GeoIP 须为两位国家代码（如 CN）或 private"
+	case strings.Contains(msg, "geoip country rule requires a geoip block"), strings.Contains(msg, "src_geoip country rule requires a geoip block"):
+		return "kernel.routing.rules", "使用国家 GeoIP 规则前请先配置 GeoIP 数据库"
+	case strings.Contains(msg, "geosite rule requires a geosite block"):
+		return "kernel.routing.rules", "使用 GeoSite 规则前请先配置 GeoSite 数据库"
+	case strings.Contains(msg, "invalid geosite"):
+		return "kernel.routing.rules", "GeoSite 分类格式无效（如 google 或 google@cn）"
+	case strings.Contains(msg, "ASN must be a number"):
+		return "kernel.routing.rules", "ASN 须为数字（可选 AS 前缀，如 13335 或 AS13335）"
+	case strings.Contains(msg, "ASN rule requires an asn block"):
+		return "kernel.routing.rules", "使用 ASN 规则前请先配置 ASN 数据库"
+	case strings.Contains(msg, "dst_port must be"), strings.Contains(msg, "src_port must be"), strings.Contains(msg, "in_port must be"):
+		return "kernel.routing.rules", "端口规则须为 1–65535 的端口号、范围（如 8000-9000）或逗号分隔列表"
+	case strings.Contains(msg, "process_name must be a basename"):
+		return "kernel.routing.rules", "进程名只需填写文件名（如 chrome.exe），不能包含路径"
+	case strings.Contains(msg, "invalid domain_wildcard"):
+		return "kernel.routing.rules", "通配符域名格式无效（如 *.example.com）"
+	case strings.Contains(msg, "invalid domain_suffix"):
+		return "kernel.routing.rules", "域名后缀格式无效（如 example.com，不含协议或路径）"
+	case strings.Contains(msg, "invalid domain_keyword"):
+		return "kernel.routing.rules", "域名关键词无效"
+	case strings.Contains(msg, "invalid domain_regex"), strings.Contains(msg, "domain_regex too long"), strings.Contains(lower, "regexp"):
+		return "kernel.routing.rules", "正则表达式语法无效"
+	case strings.Contains(msg, "invalid domain"):
+		return "kernel.routing.rules", "域名格式无效（如 www.example.com，不含协议或路径）"
+	case strings.Contains(msg, "network must be tcp or udp"):
+		return "kernel.routing.rules", "网络类型须为 tcp 或 udp"
+	case strings.Contains(msg, "protocol must be tls, http or quic"):
+		return "kernel.routing.rules", "应用协议须为 tls、http 或 quic"
+	case strings.Contains(msg, "in_type must be"):
+		return "kernel.routing.rules", "入站类型须为 shadowsocks、anytls、trojan 或 socks5"
+	case strings.Contains(msg, "invalid in_name"), strings.Contains(msg, "is not the name of an inbound"):
+		return "kernel.routing.rules", "入站名称无效或未在入站配置中定义"
+	case strings.Contains(msg, "undefined rule_set"):
+		return "kernel.routing.rules", "规则引用了未定义的规则集"
+	case strings.Contains(msg, "exactly one of action or outbound is required"), strings.Contains(msg, "action must be direct or reject"):
+		return "kernel.routing.rules", "规则须指定唯一的目标策略（direct、reject 或已有节点/策略组）"
+	case strings.Contains(msg, "exactly one match field is required"):
+		return "kernel.routing.rules", "每条规则须且仅须包含一个匹配条件"
+	case strings.Contains(msg, "and needs at least two conditions"), strings.Contains(msg, "or needs at least two conditions"):
+		return "kernel.routing.rules", "逻辑组合规则（and/or）至少需要两个子条件"
+	case strings.Contains(msg, "logical rules nested deeper"), strings.Contains(msg, "too many conditions in one rule"):
+		return "kernel.routing.rules", "逻辑规则嵌套层数或条件数量超过上限"
+	case strings.Contains(msg, "routing refers to an unknown outbound or group"):
+		return "kernel.routing", "路由规则或最终路由引用了不存在的节点或策略组"
+	case strings.Contains(msg, "outbound/group dependency cycle"):
+		return "kernel.groups", "节点或策略组之间存在循环引用"
+	case strings.Contains(msg, "proxy chain deeper than 4 hops"):
+		return "kernel.outbounds", "代理链前置出站转发层级不能超过 4 跳"
+	case strings.Contains(msg, "policy group nested deeper than"):
+		return "kernel.groups", "策略组嵌套层级超过上限（最多 8 层）"
+	case strings.Contains(msg, "unknown member"):
+		return "kernel.groups", "策略组引用了不存在的成员节点或策略组"
+	case strings.Contains(msg, "unknown source group"):
+		return "kernel.groups", "策略组引用的来源策略组不存在"
+	case strings.Contains(msg, "unknown provider"):
+		return "kernel.groups", "策略组引用了不存在的资源提供方"
+	case strings.Contains(msg, "via refers to an unknown outbound"):
+		return "kernel.outbounds", "节点的前置出站（via）引用了不存在的出站"
+	case strings.Contains(msg, "subsequent members must be protocol outbounds"), strings.Contains(msg, "subsequent members cannot have via"):
+		return "kernel.groups", "链式转发（relay）后续成员须为独立协议节点且不能再设前置出站"
+	case strings.Contains(msg, "invalid, reserved or duplicate name"):
+		return "kernel", "节点或策略组名称无效、与保留名冲突或存在重复"
+	case strings.Contains(msg, "unsupported type"):
+		return "kernel", "配置包含不受支持的节点或策略组类型"
+	case strings.Contains(msg, "invalid DNS or routing configuration"), strings.Contains(lower, "dns"):
+		return "kernel.dns", "DNS 配置或上游地址无效，请检查上游格式与分流策略"
+	case strings.Contains(msg, "invalid duration"), strings.Contains(msg, "duration must be a string"), strings.Contains(msg, "timeouts must be"):
+		return "kernel", "超时或时间间隔格式无效（如 5s、1m）"
+	case strings.Contains(msg, "invalid configuration JSON or unknown field"):
+		return "kernel", "内核配置包含无法识别的字段或类型不匹配"
+	default:
+		return "kernel", "内核配置校验未通过，请检查字段格式与对象引用"
+	}
+}
+
+func classifyTUNExcludeCIDRError(err error) string {
+	if err == nil {
+		return "TUN 排除网段格式无效，请使用标准 CIDR（如 10.0.0.0/8）"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "too many TUN exclude CIDRs"):
+		return "TUN 排除网段最多支持 32 条"
+	case strings.Contains(msg, "empty CIDR entry"):
+		return "TUN 排除网段不能为空"
+	case strings.Contains(msg, "default route CIDR"):
+		return "不能排除默认路由网段（0.0.0.0/0 或 ::/0）"
+	case strings.Contains(msg, "overlaps reserved Kat TUN/FakeIP range"):
+		return "TUN 排除网段不能与 Kat 保留虚拟网段重叠"
+	case strings.Contains(msg, "Wintun routes"), strings.Contains(msg, "leave no IPv4"), strings.Contains(msg, "leave no IPv6"):
+		return "TUN 排除网段拆分后的路由数量超过上限或导致无可用路由"
+	default:
+		return "TUN 排除网段格式无效，请使用标准 CIDR（如 10.0.0.0/8）"
+	}
+}
+
+func classifySkipDomainError(err error) string {
+	if err == nil {
+		return "跳过嗅探域名格式无效"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "at most 128"):
+		return "跳过嗅探域名最多支持 128 条"
+	case strings.Contains(msg, "valid UTF-8"):
+		return "跳过嗅探域名须为有效的 UTF-8 文本"
+	case strings.Contains(msg, "control characters"):
+		return "跳过嗅探域名不能包含控制字符"
+	case strings.Contains(msg, "1..253 bytes"):
+		return "每条跳过嗅探域名长度须在 1–253 字节之间"
+	case strings.Contains(msg, "empty labels"):
+		return "跳过嗅探域名后缀不能包含空标签"
+	default:
+		return "跳过嗅探域名格式无效"
+	}
 }
 
 type ClientSniff struct {
@@ -78,19 +214,19 @@ func validateSniff(cb []byte) *Error {
 	}
 	var fields map[string]json.RawMessage
 	if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &fields) != nil {
-		return fail("invalid_document", "client.sniff", "Expected sniff object")
+		return fail("invalid_document", "client.sniff", "流量嗅探配置须为 JSON 对象")
 	}
 	for name := range fields {
 		switch name {
 		case "enabled", "override_destination", "tcp_ports", "udp_ports", "timeout", "skip_domain":
 		default:
-			return fail("invalid_document", "client.sniff."+name, "Unknown sniff field")
+			return fail("invalid_document", "client.sniff."+name, "流量嗅探配置包含不支持的字段")
 		}
 	}
 	for _, name := range []string{"enabled", "override_destination"} {
 		v := bytes.TrimSpace(fields[name])
 		if !bytes.Equal(v, []byte("true")) && !bytes.Equal(v, []byte("false")) {
-			return fail("invalid_document", "client.sniff."+name, "Expected boolean")
+			return fail("invalid_document", "client.sniff."+name, "流量嗅探开关须为布尔值")
 		}
 	}
 	for _, name := range []string{"tcp_ports", "udp_ports", "timeout"} {
@@ -100,37 +236,37 @@ func validateSniff(cb []byte) *Error {
 		}
 		var value string
 		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil {
-			return fail("invalid_document", "client.sniff."+name, "Expected string")
+			return fail("invalid_document", "client.sniff."+name, "流量嗅探参数须为字符串")
 		}
 		if name != "timeout" {
 			if !kernel.ValidateSniffPortSpec(value) {
-				return fail("invalid_document", "client.sniff."+name, "Expected ports, ranges a-b or none")
+				return fail("invalid_document", "client.sniff."+name, "嗅探端口须为端口、范围（如 80-443）、逗号列表或 none")
 			}
 		} else {
 			var timeout kernel.Duration
 			if timeout.UnmarshalJSON(raw) != nil || !kernel.ValidateSniffTimeout(timeout) {
-				return fail("invalid_document", "client.sniff.timeout", "Expected duration 1ms–2s (0 uses default)")
+				return fail("invalid_document", "client.sniff.timeout", "嗅探超时须在 1ms–2s 之间（0 表示使用默认值）")
 			}
 		}
 	}
 	if rawSkip, present := fields["skip_domain"]; present {
 		trimmed := bytes.TrimSpace(rawSkip)
 		if len(trimmed) == 0 || trimmed[0] != '[' {
-			return fail("invalid_document", "client.sniff.skip_domain", "Expected string array")
+			return fail("invalid_document", "client.sniff.skip_domain", "跳过嗅探域名须为字符串数组")
 		}
 		var items []json.RawMessage
 		if json.Unmarshal(trimmed, &items) != nil {
-			return fail("invalid_document", "client.sniff.skip_domain", "Expected string array")
+			return fail("invalid_document", "client.sniff.skip_domain", "跳过嗅探域名须为字符串数组")
 		}
 		values := make([]string, len(items))
 		for i, item := range items {
 			it := bytes.TrimSpace(item)
 			if len(it) == 0 || it[0] != '"' || json.Unmarshal(it, &values[i]) != nil {
-				return fail("invalid_document", "client.sniff.skip_domain", "Expected string array")
+				return fail("invalid_document", "client.sniff.skip_domain", "跳过嗅探域名须为字符串数组")
 			}
 		}
 		if err := kernel.ValidateSkipDomains(values); err != nil {
-			return fail("invalid_document", "client.sniff.skip_domain", err.Error())
+			return fail("invalid_document", "client.sniff.skip_domain", classifySkipDomainError(err))
 		}
 	}
 	return nil
@@ -591,43 +727,43 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 		return out, fail("invalid_document", "client", "Expected client object")
 	}
 	if v, ok := clientFields["ipv6"]; ok && string(v) != "true" && string(v) != "false" {
-		return out, fail("invalid_document", "client.ipv6", "Expected boolean")
+		return out, fail("invalid_document", "client.ipv6", "IPv6 开关须为布尔值")
 	}
 	if v, ok := clientFields["close_on_switch"]; ok && string(v) != "true" && string(v) != "false" {
-		return out, fail("invalid_document", "client.close_on_switch", "Expected boolean")
+		return out, fail("invalid_document", "client.close_on_switch", "切换节点断开旧连接开关须为布尔值")
 	}
 	if v, ok := clientFields["allow_lan"]; ok {
 		t := bytes.TrimSpace(v)
 		if !bytes.Equal(t, []byte("true")) && !bytes.Equal(t, []byte("false")) {
-			return out, fail("invalid_document", "client.allow_lan", "Expected boolean")
+			return out, fail("invalid_document", "client.allow_lan", "局域网共享开关须为布尔值")
 		}
 	}
 	if v, ok := clientFields["mixed_port"]; ok {
 		t := bytes.TrimSpace(v)
 		var mp int
 		if bytes.Equal(t, []byte("null")) || json.Unmarshal(t, &mp) != nil || bytes.ContainsAny(t, ".eE") {
-			return out, fail("invalid_document", "client.mixed_port", "Expected integer in 0..65535")
+			return out, fail("invalid_document", "client.mixed_port", "混合端口须为 0（禁用）或 1–65535 的整数")
 		}
 	}
 	if rawExcl, ok := clientFields["tun_exclude_cidrs"]; ok {
 		t := bytes.TrimSpace(rawExcl)
 		if len(t) == 0 || t[0] != '[' {
-			return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", "TUN 排除网段须为字符串数组")
 		}
 		var items []json.RawMessage
 		if json.Unmarshal(t, &items) != nil {
-			return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", "TUN 排除网段须为字符串数组")
 		}
 		values := make([]string, len(items))
 		for i, item := range items {
 			it := bytes.TrimSpace(item)
 			if len(it) == 0 || it[0] != '"' || json.Unmarshal(it, &values[i]) != nil {
-				return out, fail("invalid_document", "client.tun_exclude_cidrs", "Expected string array")
+				return out, fail("invalid_document", "client.tun_exclude_cidrs", "TUN 排除网段须为字符串数组")
 			}
 		}
 		prefixes, norm, err := tunplatform.NormalizeExcludeCIDRs(values)
 		if err != nil {
-			return out, fail("invalid_document", "client.tun_exclude_cidrs", err.Error())
+			return out, fail("invalid_document", "client.tun_exclude_cidrs", classifyTUNExcludeCIDRError(err))
 		}
 		out.client.TUNExcludeCIDRs = norm
 		out.tunExcludeCIDRs = prefixes
@@ -643,20 +779,20 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	}
 	cl := out.client
 	if cl.Mode != "rule" && cl.Mode != "global" && cl.Mode != "direct" {
-		return out, fail("invalid_document", "client.mode", "Expected rule, global or direct")
+		return out, fail("invalid_document", "client.mode", "代理模式须为 rule、global 或 direct")
 	}
 	if cl.HTTPPort < 1 || cl.HTTPPort > 65535 || cl.SOCKSPort < 1 || cl.SOCKSPort > 65535 || cl.HTTPPort == cl.SOCKSPort {
-		return out, fail("invalid_document", "client", "Distinct HTTP/SOCKS ports in 1..65535 required")
+		return out, fail("invalid_document", "client", "HTTP 与 SOCKS 端口须为 1–65535 之间且互不相同")
 	}
 	if cl.MixedPort < 0 || cl.MixedPort > 65535 {
-		return out, fail("invalid_document", "client.mixed_port", "Mixed port must be 0 or in 1..65535")
+		return out, fail("invalid_document", "client.mixed_port", "混合端口须为 0（禁用）或 1–65535 的整数")
 	}
 	if cl.MixedPort > 0 && (cl.MixedPort == cl.HTTPPort || cl.MixedPort == cl.SOCKSPort) {
-		return out, fail("invalid_document", "client.mixed_port", "Mixed port must differ from HTTP and SOCKS ports")
+		return out, fail("invalid_document", "client.mixed_port", "混合端口不能与 HTTP 或 SOCKS 端口相同")
 	}
 	u, e := url.Parse(cl.ProbeURL)
 	if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return out, fail("invalid_document", "client.probe_url", "Absolute HTTP(S) probe URL required")
+		return out, fail("invalid_document", "client.probe_url", "测速地址须为完整的 HTTP 或 HTTPS 链接")
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(root.Kernel, &raw) != nil || raw == nil {
@@ -673,13 +809,13 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	}
 	if format != FormatJSON && !out.advancedDNS {
 		if e := preserveYAMLDNSPolicy(text, raw); e != nil {
-			return out, fail("invalid_document", "kernel.dns.nameserver-policy", "Invalid ordered DNS policy")
+			return out, fail("invalid_document", "kernel.dns.nameserver-policy", "DNS 分流策略格式无效")
 		}
 	}
 	if b, ok := raw["inbounds"]; ok {
 		var ins []json.RawMessage
 		if json.Unmarshal(b, &ins) != nil || string(bytes.TrimSpace(b)) == "null" || len(ins) != 0 {
-			return out, fail("unsupported_inbound", "kernel.inbounds", "Omit inbounds or use []; client generates loopback SOCKS")
+			return out, fail("unsupported_inbound", "kernel.inbounds", "客户端会自动管理本地入站，请省略 inbounds 或设为空数组 []")
 		}
 	}
 	inbound := kernel.Inbound{Protocol: "socks5", Listen: listenAddress(cl.AllowLAN, cl.SOCKSPort), Name: "kat-client"}
@@ -696,7 +832,8 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	b, _ := json.Marshal(raw)
 	c, e := kernel.DecodeConfig(b)
 	if e != nil {
-		return out, fail("invalid_kernel", "kernel", "Invalid Kat field, type, configuration or reference")
+		path, msg := classifyKernelConfigError(e)
+		return out, fail("invalid_kernel", path, msg)
 	}
 	out.counts = documentCounts{Nodes: len(c.Outbounds), Groups: len(c.Groups), Providers: func() int {
 		v, _ := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions})
@@ -745,7 +882,7 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 			}
 		}
 		if !found {
-			return out, fail("invalid_document", "client.global_group", "Global mode requires an existing policy group")
+			return out, fail("invalid_document", "client.global_group", "全局模式必须指定一个已存在的策略组")
 		}
 		c.Routing = &kernel.RoutingOptions{Final: cl.GlobalGroup}
 	case "direct":

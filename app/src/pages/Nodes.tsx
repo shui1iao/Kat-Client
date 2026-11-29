@@ -467,6 +467,7 @@ function NodeEditor({
   close: () => void;
 }) {
   const [n, setN] = useState<Outbound>(() => structuredClone(item));
+  const [saveError, setSaveError] = useState('');
   const { raw, setRaw, error, setError, fieldErrors, setFieldErrors, parseFromRaw, prepareForSave, toggleRaw } = useEntityRawToggle<Outbound>({
     jsonLabel: '节点 JSON',
     invalidMessage: '原文不是有效的节点配置',
@@ -478,12 +479,31 @@ function NodeEditor({
     onExitRaw: (next) => setN(next),
   });
 
-  const set = (key: string, value: any) =>
+  const fieldLabelMap: Record<string, string> = {
+    name: '名称',
+    server: '服务器',
+    port: '端口',
+    method: '加密方式',
+    password: '密码',
+    key: '密钥',
+    via: '前置出站',
+  };
+  const set = (key: string, value: any) => {
     setN((old) => {
       const next = structuredClone(old);
       setField(next, key, value);
       return next;
     });
+    const label = fieldLabelMap[key];
+    if (label && fieldErrors[label]) {
+      setFieldErrors((old) => {
+        const next = { ...old };
+        delete next[label];
+        return next;
+      });
+    }
+    if (saveError) setSaveError('');
+  };
   const tls = (key: string, value: any) => {
     const next = { ...(n.tls ?? {}) };
     setField(next, key, value);
@@ -492,6 +512,7 @@ function NodeEditor({
 
   const save = async () => {
     setError('');
+    setSaveError('');
     setFieldErrors({});
     let value: Outbound;
     try {
@@ -503,9 +524,17 @@ function NodeEditor({
     const errors: Record<string, string> = {};
     if (!validName(value.name)) errors['名称'] = '名称无效（1–64 字节，无空白）';
     else if (c.source?.kernel.outbounds?.some((x) => x.name === value.name && x.name !== previous)) errors['名称'] = '名称重复';
-    if (!value.server) errors['服务器'] = '请填写服务器';
+    const server = String(value.server ?? '').trim();
+    if (!server) errors['服务器'] = '请填写服务器';
+    else if (server.includes('://') || /\s/.test(server)) errors['服务器'] = '服务器地址不能包含协议前缀或空格';
     if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65535) errors['端口'] = '端口须为 1–65535';
-    if (value.type === 'shadowsocks' && !value.method) errors['加密方式'] = '请选择加密方式';
+    if (value.type === 'shadowsocks') {
+      if (!value.method) errors['加密方式'] = '请选择加密方式';
+      else if (value.method.startsWith('2022-') && !String(value.key ?? '').trim()) errors['密钥'] = '请填写密钥';
+      else if (!value.method.startsWith('2022-') && !String(value.password ?? '').trim()) errors['密码'] = '请填写密码';
+    } else if ((value.type === 'trojan' || value.type === 'anytls') && !String(value.password ?? '').trim()) {
+      errors['密码'] = '请填写密码';
+    }
     if (Object.keys(errors).length) {
       setFieldErrors(raw === null ? errors : { '节点 JSON': Object.values(errors).join('；') });
       return;
@@ -522,13 +551,16 @@ function NodeEditor({
       return;
     }
     if (
-      await c.edit((d) => {
-        putEntity(d, 'outbounds', previous, value);
-        validateGraph(
-          d,
-          (c.status?.nodes ?? []).map((x) => x.name),
-        );
-      }, c.reportOperationError)
+      await c.edit(
+        (d) => {
+          putEntity(d, 'outbounds', previous, value);
+          validateGraph(
+            d,
+            (c.status?.nodes ?? []).map((x) => x.name),
+          );
+        },
+        (e) => setSaveError(errorText(e)),
+      )
     )
       close();
   };
@@ -542,7 +574,13 @@ function NodeEditor({
       busy={c.doc.saving || c.busy.has('save')}
       wide
       headerExtra={
-        <RawJsonToggle active={raw !== null} onToggle={() => toggleRaw()} />
+        <RawJsonToggle
+          active={raw !== null}
+          onToggle={() => {
+            setSaveError('');
+            toggleRaw();
+          }}
+        />
       }
     >
       {raw !== null ? (
@@ -557,7 +595,11 @@ function NodeEditor({
               className="inp"
               value={n.type}
               disabled={!!previous}
-              onChange={(e) => setN({ name: n.name, type: e.target.value, server: n.server, port: n.port })}
+              onChange={(e) => {
+                setN({ name: n.name, type: e.target.value, server: n.server, port: n.port });
+                setFieldErrors({});
+                setSaveError('');
+              }}
             >
               {[...new Set([...PROTOCOLS, n.type])].map((t) => (
                 <option key={t} value={t}>
@@ -595,6 +637,14 @@ function NodeEditor({
                   delete next.password;
                   delete next.key;
                   setN(next);
+                  setFieldErrors((old) => {
+                    const nextErrors = { ...old };
+                    delete nextErrors['加密方式'];
+                    delete nextErrors['密码'];
+                    delete nextErrors['密钥'];
+                    return nextErrors;
+                  });
+                  setSaveError('');
                 }}
               >
                 <option value="">未选择</option>
@@ -657,7 +707,7 @@ function NodeEditor({
           )}
         </div>
       )}
-      <LocalError text={error} />
+      <LocalError text={saveError || error} />
     </Modal>
   );
 }

@@ -50,3 +50,81 @@ test('only exact frozen Go lowercase codes are accepted, never arbitrary lowerca
  }
  assert.match(errorText('import_failed'),/^无法解析导入内容.*诊断码：import_failed/);
 });
+
+test('MANIFEST_SIGNATURE has clean UTF-8 and newly mapped error codes render safe Chinese', () => {
+  const sig = errorText({ code: 'MANIFEST_SIGNATURE', message: 'bad sig https://private.invalid/?token=SECRET' });
+  assert.equal(sig, '更新清单签名校验失败，已拒绝不受信任的更新（诊断码：MANIFEST_SIGNATURE）');
+  assert.doesNotMatch(sig, /\uFFFD/);
+
+  const codes = [
+    'TRAY_MENU_STALE',
+    'TUN_OPERATION_FAILED',
+    'TUN_ADDRESS_CONFLICT',
+    'TUN_BUSY',
+    'TUN_TIMEOUT',
+    'TUN_CANCELED',
+    'TUN_SAME_ADMIN_REQUIRED',
+    'CONFIGURATION_CONFLICT',
+    'CORE_STOPPED',
+    'CORE_READ',
+    'CORE_WRITE',
+    'CORE_EOF',
+    'FIREWALL_RULE_FAILED',
+    'invalid_document',
+    'invalid_kernel',
+    'document_too_large',
+    'unsupported_inbound',
+    'document_changed',
+    'apply_failed',
+    'save_failed',
+    'legacy_smart_subscription_unsupported',
+    'busy',
+  ];
+  for (const code of codes) {
+    const t = errorText({ code, message: 'raw https://u:p@private.invalid/?token=SECRET_VAL password=SECRET_VAL' });
+    assert.match(t, /[\u3400-\u9fff]/, code);
+    assert.ok(t.endsWith(`（诊断码：${code}）`), code + ' -> ' + t);
+    assert.doesNotMatch(t, /SECRET_VAL|private\.invalid|raw |\uFFFD/, code);
+    assert.equal(errorText(t), t, 'idempotent: ' + code);
+  }
+});
+
+test('validation codes preserve safe Chinese backend reasons while redacting unsafe or English payloads', () => {
+  const noResolve = errorText({
+    code: 'invalid_kernel',
+    path: 'kernel.routing.rules',
+    message: '仅 IP 网段、IP 后缀、IP ASN、GeoIP 或规则集规则支持不解析域名（no-resolve）',
+  });
+  assert.equal(
+    noResolve,
+    '仅 IP 网段、IP 后缀、IP ASN、GeoIP 或规则集规则支持不解析域名（no-resolve） · 字段 kernel.routing.rules（诊断码：invalid_kernel）',
+  );
+  assert.equal(errorText(noResolve), noResolve);
+
+  const dnsPolicy = errorText({
+    code: 'invalid_document',
+    path: 'kernel.dns.nameserver-policy',
+    message: 'DNS 分流策略格式无效',
+  });
+  assert.equal(dnsPolicy, 'DNS 分流策略格式无效 · 字段 kernel.dns.nameserver-policy（诊断码：invalid_document）');
+
+  const tunExcl = errorText({
+    code: 'invalid_document',
+    path: 'client.tun_exclude_cidrs',
+    message: 'TUN 排除网段最多支持 32 条',
+  });
+  assert.equal(tunExcl, 'TUN 排除网段最多支持 32 条 · 字段 client.tun_exclude_cidrs（诊断码：invalid_document）');
+
+  // Unsafe Chinese message containing URL, credential, or path must NOT pass through!
+  for (const unsafeMsg of [
+    '配置错误 https://user:pass@private.invalid/?token=SECRET1',
+    '配置错误 password="SECRET2"',
+    '配置错误 /root/secret.yaml',
+    '配置错误 C:\\Users\\secret\\a.json',
+    'plain english error with SECRET3',
+  ]) {
+    const got = errorText({ code: 'invalid_kernel', path: 'kernel.routing.rules', message: unsafeMsg });
+    assert.equal(got, '内核配置校验未通过，请检查字段格式与对象引用 · 字段 kernel.routing.rules（诊断码：invalid_kernel）');
+    assert.doesNotMatch(got, /SECRET1|SECRET2|SECRET3|private\.invalid|\/root|C:\\Users/);
+  }
+});

@@ -375,7 +375,7 @@ export function useClient() {
   },[]);
   async function readActualNetwork() { if(!mounted.current)return;try { await refreshNetwork(); } catch { /* refresh owns ordering and failure projection */ } }
   const edit = (fn: (d: DocumentSource) => void,onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.edit(fn); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
-  const save = () => run('save', async () => { try { await doc.save(); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } });
+  const save = (onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.save(); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
   async function migrateOne(name:string){
     if(doc.dirty||doc.draftFilename||doc.editing||doc.saving||doc.uncertain)throw new Error('请先关闭编辑并保存或取消草稿');
     const revision=doc.revision;let p:SubscriptionPreview|undefined;
@@ -487,8 +487,8 @@ export function useClient() {
    const r=await startSubscription({id,download_mode:sub.download_mode??'auto',full_only:true},id);
    return r?.confirmation?'confirmation':'done';
   }
-  async function selectSubscription(id:string,patch:Record<string,unknown>={}){
-   return run('subscription:'+id,async()=>{const revision=doc.revision;let p:SubscriptionPreview|undefined;try{p=normalizePreview(await core<unknown>('subscription.select',{id,...patch}));await acceptSubscription(doc,p,revision);await refreshStatus();}finally{if(p?.token)await core('subscription.cancel',{token:p.token}).catch(()=>{});}},showSubscriptionFailure);
+  async function selectSubscription(id:string,patch:Record<string,unknown>={},onError?:(e:unknown)=>void){
+   return run('subscription:'+id,async()=>{const revision=doc.revision;let p:SubscriptionPreview|undefined;try{p=normalizePreview(await core<unknown>('subscription.select',{id,...patch}));await acceptSubscription(doc,p,revision);await refreshStatus();}finally{if(p?.token)await core('subscription.cancel',{token:p.token}).catch(()=>{});}},onError??showSubscriptionFailure);
   }
   async function updateAllSubscriptions(){for(const sub of [...(doc.source?.subscriptions??[])]){if(sub.url&&!jobs.current.has('subscription:'+sub.id))await startSubscription({id:sub.id,download_mode:sub.download_mode??'auto',full_only:true},sub.id);}}
   // Optimistic per-group projection; never writes source/drafts before native
