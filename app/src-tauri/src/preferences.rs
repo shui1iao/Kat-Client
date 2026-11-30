@@ -43,7 +43,7 @@ fn present_hotkeys<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Opt
  pub launch_at_login:bool,pub start_hidden:bool,pub close_action:CloseAction,
  pub remember_window:bool,pub tray_click:TrayClick,
  pub proxy_bypass_mode:ProxyBypassMode,pub proxy_bypass:String,
- pub diagnostic_urls:Vec<String>,pub log_retention_days:u32,
+ pub diagnostic_urls:Vec<String>,pub log_retention_days:u32,pub routing_db_update_days:u32,
  #[serde(default)]pub hotkeys:Hotkeys,
 }
 // Compatibility only: consume and discard the two retired keys before the same
@@ -51,6 +51,7 @@ fn present_hotkeys<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Opt
 #[derive(Deserialize)]#[serde(remote="DesktopPreferences",deny_unknown_fields)]
 struct CurrentPreferences {
  #[serde(default="default_retention",deserialize_with="retention_days")]log_retention_days:u32,
+ #[serde(default="default_routing_db_days",deserialize_with="routing_db_days")]routing_db_update_days:u32,
  launch_at_login:bool,start_hidden:bool,close_action:CloseAction,
  #[serde(default)]remember_window:bool,#[serde(default)]tray_click:TrayClick,
  #[serde(default,deserialize_with="diagnostic_urls")]diagnostic_urls:Vec<String>,
@@ -64,10 +65,11 @@ impl<'de> Deserialize<'de> for DesktopPreferences {
   CurrentPreferences::deserialize(value).map_err(serde::de::Error::custom)
  }
 }
-impl Default for DesktopPreferences{fn default()->Self{Self{launch_at_login:false,start_hidden:false,close_action:CloseAction::Tray,remember_window:false,tray_click:TrayClick::Show,proxy_bypass_mode:ProxyBypassMode::Inherit,proxy_bypass:String::new(),diagnostic_urls:Vec::new(),log_retention_days:7,hotkeys:Hotkeys::default()}}}
+impl Default for DesktopPreferences{fn default()->Self{Self{launch_at_login:false,start_hidden:false,close_action:CloseAction::Tray,remember_window:false,tray_click:TrayClick::Show,proxy_bypass_mode:ProxyBypassMode::Inherit,proxy_bypass:String::new(),diagnostic_urls:Vec::new(),log_retention_days:7,routing_db_update_days:7,hotkeys:Hotkeys::default()}}}
 impl DesktopPreferences{pub fn custom_bypass(&self)->Option<&str>{match self.proxy_bypass_mode{ProxyBypassMode::Inherit=>None,ProxyBypassMode::Custom=>Some(&self.proxy_bypass)}}}
 #[derive(Debug,Default,Clone,Serialize,Deserialize)]#[serde(deny_unknown_fields)]pub struct Patch{
  #[serde(default,deserialize_with="present_retention")]pub log_retention_days:Option<u32>,
+ #[serde(default,deserialize_with="present_routing_db_days")]pub routing_db_update_days:Option<u32>,
  #[serde(default,deserialize_with="present_diagnostic_urls")]pub diagnostic_urls:Option<Vec<String>>,
  #[serde(default,deserialize_with="present")]pub launch_at_login:Option<bool>,#[serde(default,deserialize_with="present")]pub start_hidden:Option<bool>,#[serde(default,deserialize_with="present")]pub close_action:Option<CloseAction>,
  #[serde(default,deserialize_with="present")]pub remember_window:Option<bool>,#[serde(default,deserialize_with="present")]pub tray_click:Option<TrayClick>,#[serde(default,deserialize_with="present")]pub proxy_bypass_mode:Option<ProxyBypassMode>,#[serde(default,deserialize_with="present_bypass")]pub proxy_bypass:Option<String>,
@@ -75,7 +77,7 @@ impl DesktopPreferences{pub fn custom_bypass(&self)->Option<&str>{match self.pro
 }
 fn present<'de,D:serde::Deserializer<'de>,T:serde::Deserialize<'de>>(d:D)->std::result::Result<Option<T>,D::Error>{T::deserialize(d).map(Some)}
 fn present_bypass<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Option<String>,D::Error>{bypass_text(d).map(Some)}
-impl Patch{pub fn apply(self,mut p:DesktopPreferences)->DesktopPreferences{if let Some(v)=self.log_retention_days{p.log_retention_days=v;}if let Some(v)=self.diagnostic_urls{p.diagnostic_urls=v;}if let Some(v)=self.launch_at_login{p.launch_at_login=v;}if let Some(v)=self.start_hidden{p.start_hidden=v;}if let Some(v)=self.close_action{p.close_action=v;}if let Some(v)=self.remember_window{p.remember_window=v;}if let Some(v)=self.tray_click{p.tray_click=v;}if let Some(v)=self.proxy_bypass_mode{p.proxy_bypass_mode=v;}if let Some(v)=self.proxy_bypass{p.proxy_bypass=v;}if let Some(v)=self.hotkeys{p.hotkeys=v;}p}}
+impl Patch{pub fn apply(self,mut p:DesktopPreferences)->DesktopPreferences{if let Some(v)=self.log_retention_days{p.log_retention_days=v;}if let Some(v)=self.routing_db_update_days{p.routing_db_update_days=v;}if let Some(v)=self.diagnostic_urls{p.diagnostic_urls=v;}if let Some(v)=self.launch_at_login{p.launch_at_login=v;}if let Some(v)=self.start_hidden{p.start_hidden=v;}if let Some(v)=self.close_action{p.close_action=v;}if let Some(v)=self.remember_window{p.remember_window=v;}if let Some(v)=self.tray_click{p.tray_click=v;}if let Some(v)=self.proxy_bypass_mode{p.proxy_bypass_mode=v;}if let Some(v)=self.proxy_bypass{p.proxy_bypass=v;}if let Some(v)=self.hotkeys{p.hotkeys=v;}p}}
 #[derive(Debug,PartialEq,Eq)]pub enum TrayAction{Show,Hide,Ignore}
 // Only a left-button release is an activation. DoubleClick and button-down are never a second action.
 pub fn tray_action(mode:TrayClick,left_release:bool,visible:bool,minimized:bool)->TrayAction{if !left_release{TrayAction::Ignore}else if mode==TrayClick::Toggle&&visible&&!minimized{TrayAction::Hide}else{TrayAction::Show}}
@@ -158,6 +160,9 @@ fn present_diagnostic_urls<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Re
 fn default_retention()->u32{7}
 fn retention_days<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<u32,D::Error>{let v=u32::deserialize(d)?;if ![1,7,30].contains(&v){return Err(serde::de::Error::custom("Expected 1, 7 or 30 days"));}Ok(v)}
 fn present_retention<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Option<u32>,D::Error>{retention_days(d).map(Some)}
+fn default_routing_db_days()->u32{7}
+fn routing_db_days<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<u32,D::Error>{let v=u32::deserialize(d)?;if ![0,1,3,7,14,30].contains(&v){return Err(serde::de::Error::custom("Expected 0, 1, 3, 7, 14 or 30 days"));}Ok(v)}
+fn present_routing_db_days<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Option<u32>,D::Error>{routing_db_days(d).map(Some)}
 
 #[cfg(test)]
 mod hotkey_pref_tests {

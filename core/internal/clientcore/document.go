@@ -666,7 +666,7 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	}
 
 	if len(text) > maxDocument {
-		return out, fail("document_too_large", "text", "Document exceeds 1 MiB")
+		return out, fail("document_too_large", "text", "Document exceeds 8 MiB")
 	}
 	projection := []byte(text)
 	if format != FormatJSON {

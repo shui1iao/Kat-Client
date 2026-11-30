@@ -219,7 +219,7 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 		}
 		frame := append([]byte(nil), scanner.Bytes()...)
 		if len(frame) > MaxFrame {
-			write(Response{Error: fail("frame_too_large", "", "Frame exceeds 2 MiB")}, nil)
+			write(Response{Error: fail("frame_too_large", "", "Frame exceeds 16 MiB")}, nil)
 			cancel()
 			break
 		}

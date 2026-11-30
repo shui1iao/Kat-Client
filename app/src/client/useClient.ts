@@ -575,6 +575,50 @@ export function useClient() {
     return()=>{live=false;trayListenerReady.current=false;for(const stop of stops.splice(0))stop();void host('tray_sync',{listener_ready:false}).catch(()=>{});};
   },[]);
   useEffect(()=>{if(hasHost())void host('tray_sync',{snapshot:trayPayload,listener_ready:trayListenerReady.current}).catch(()=>{/* native tray errors must not alter confirmed configuration */});},[trayState]);
+  const dbAutoUpdateDays = desktop?.preferences?.routing_db_update_days ?? 7;
+  const dbAutoAttemptedRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (!hasHost() || doc.saved === null || dbAutoUpdateDays <= 0) return;
+    let alive = true;
+    let running = false;
+    const intervalMs = dbAutoUpdateDays * 86_400_000;
+    const retryCooldownMs = 6 * 3_600_000;
+    const tick = async () => {
+      if (!alive || running) return;
+      running = true;
+      try {
+        const res = await core<{ items?: Array<{ kind?: string; state?: string; updated_at?: string }> }>('resources.list');
+        if (!alive) return;
+        const items = Array.isArray(res?.items) ? res.items : [];
+        const now = Date.now();
+        for (const item of items) {
+          if (!alive) return;
+          if ((item.kind !== 'geoip' && item.kind !== 'asn') || item.state !== 'ok' || !item.updated_at) continue;
+          const updatedMs = Date.parse(item.updated_at);
+          if (!Number.isFinite(updatedMs) || now - updatedMs < intervalMs) continue;
+          const lastTry = dbAutoAttemptedRef.current[item.kind] ?? 0;
+          if (now - lastTry < retryCooldownMs) continue;
+          dbAutoAttemptedRef.current[item.kind] = now;
+          try {
+            await core('resources.refresh', { kind: item.kind, name: item.kind });
+          } catch {
+            // Silent background retry after cooldown; manual refresh surfaces full details.
+          }
+        }
+      } catch {
+        // Ignore transient disconnect while checking shared DB freshness.
+      } finally {
+        running = false;
+      }
+    };
+    const initial = window.setTimeout(() => void tick(), 20_000);
+    const periodic = window.setInterval(() => void tick(), retryCooldownMs);
+    return () => {
+      alive = false;
+      window.clearTimeout(initial);
+      window.clearInterval(periodic);
+    };
+  }, [doc.saved !== null, dbAutoUpdateDays]);
   return { selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: projectedSource, status:projectedStatus, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

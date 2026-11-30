@@ -40,7 +40,7 @@ func (d document) validation() any {
 		"ports": ports, "counts": d.counts}
 }
 
-const maxYAMLNodes = 65536
+const maxYAMLNodes = 262144
 
 func isDecimalYAML(s string) bool {
 	if len(s) == 0 {

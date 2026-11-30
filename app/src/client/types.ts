@@ -138,7 +138,8 @@ const STATE_LABEL: Record<string, string> = { cleanup_pending:'关闭，清理�
 export const stateLabel = (s?: string | null) => s ? STATE_LABEL[s] ?? s : '未连接';
 
 export interface Hotkeys { toggle_window:string; mode_rule:string; mode_global:string; mode_direct:string; toggle_system_proxy:string; toggle_tun:string }
-export interface DesktopPreferences { log_retention_days?:1|7|30; diagnostic_urls?:string[]; launch_at_login:boolean; start_hidden:boolean; close_action:'tray'|'quit'; remember_window?:boolean; tray_click?:'show'|'toggle'; proxy_bypass_mode?:'inherit'|'custom'; proxy_bypass?:string; hotkeys?:Hotkeys }
+export type RoutingDBUpdateDays = 0 | 1 | 3 | 7 | 14 | 30;
+export interface DesktopPreferences { log_retention_days?:1|7|30; routing_db_update_days?:RoutingDBUpdateDays; diagnostic_urls?:string[]; launch_at_login:boolean; start_hidden:boolean; close_action:'tray'|'quit'; remember_window?:boolean; tray_click?:'show'|'toggle'; proxy_bypass_mode?:'inherit'|'custom'; proxy_bypass?:string; hotkeys?:Hotkeys }
 export interface DesktopSettingsReply { preferences:DesktopPreferences; autostart:{intent?:boolean;enabled:boolean;state:'off'|'on'|'foreign'|'disabled'|'error';error?:string}; hotkey_errors?:Record<string,string> }
 export interface ImportedDocument { text:string; filename:string; format?:DocumentFormat }
 export interface SaveReply { saved:boolean }

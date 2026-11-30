@@ -4937,3 +4937,14 @@
   font-size: var(--fs-data);
   color: var(--text-3);
 }
+
+.db-head-btn {
+  min-width: 92px;
+  justify-content: center;
+}
+
+.db-action-btn {
+  min-width: 84px;
+  flex: none;
+  justify-content: center;
+}

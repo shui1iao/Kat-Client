@@ -63,9 +63,9 @@ export function readYAML(text: string) {
   const doc = docs[0];
   if (doc.errors.length || doc.warnings.length) throw (doc.errors[0] ?? doc.warnings[0]);
   const fail = (msg: string, n: any): never => { const line = text.slice(0, n?.range?.[0] ?? 0).split('\n').length; throw new Error(`${msg} (line ${line})`); };
-  let budget = 65536;
+  let budget = 262144;
   const check = (n: any, depth: number) => {
-    if (--budget < 0) fail('YAML 节点超过 65536 项预算', n);
+    if (--budget < 0) fail('YAML 节点超过 262144 项预算', n);
     if (depth > 64) fail('配置嵌套超过 64 层', n);
     if (!n) return;
     if (isAlias(n) || n.anchor) fail('YAML 不支持 anchors / aliases', n);

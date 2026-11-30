@@ -1,13 +1,11 @@
-# Kat Windows Client Core v0.8.31
+# Kat Windows Client Core v0.8.32
 
-Windows Client Core 独立发布版（`core_sequence 1795998000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.46，Linux Server 保持最新 v0.8.4）。
+Windows Client Core 独立发布版（`core_sequence 1796008000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.47，Linux Server 保持最新 v0.8.4）。
 
 ## 主要更新
-- **全局共享路由数据库（`databases/`）**：
-  - 将 GeoIP 国家数据库（`country.mmdb`）和 ASN 数据库（`asn.mmdb`）从单个订阅私有目录拆出，统一存放在工作目录 `databases/` 下供所有订阅共用；
-  - 卸载、切换或删除订阅不再删除共享数据库，彻底修复多订阅切换时触发「使用国家 GeoIP 规则前请先配置 GeoIP 数据库」的问题；
-  - 切换旧版订阅时自动将既有订阅目录中的数据库迁入全局共享目录并绑定，原有订阅无需重拉即可正常启用；
-  - `resources.list` 与 `resources.refresh` 支持全局展示与独立下载/更新共享 GeoIP/ASN 数据库（内核运行或停止均可更新）。
+- **大配置全链路预算对齐**：
+  - 将 `formats.go` 的 YAML 节点解析上限从 `65536` 提升到 `262144`，并将 `kernel.Load` 配置读取上限同步从 `1 MiB` 放宽至 `8 MiB`；
+  - 统一 `document.go` / `ipc.go` 超限错误提示为 `8 MiB` / `16 MiB`，避免大订阅启用后残留 1 MiB 误报。
 
 ## 说明
 - 本次未变更 Linux Server（保持 latest `v0.8.4`）与 Kat-Manager（保持 latest `v0.1.4`）。

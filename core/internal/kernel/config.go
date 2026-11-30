@@ -134,9 +134,9 @@ func Load(path string) (Config, error) {
 		return c, errors.New("cannot open configuration")
 	}
 	defer f.Close()
-	b, e := io.ReadAll(io.LimitReader(f, 1<<20+1))
-	if e != nil || len(b) > 1<<20 {
-		return c, errors.New("configuration exceeds 1 MiB or cannot be read")
+	b, e := io.ReadAll(io.LimitReader(f, 8<<20+1))
+	if e != nil || len(b) > 8<<20 {
+		return c, errors.New("configuration exceeds 8 MiB or cannot be read")
 	}
 	return decodeConfig(b)
 }

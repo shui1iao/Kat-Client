@@ -232,7 +232,7 @@ export function formatDocument(text:string, format:DocumentFormat = 'json'):stri
   return pretty(root,0)+'\n';
 }
 
-// Host/core enforce the same 1 MiB and 2 MiB frame limits. Detect lone UTF-16
+// Host/core enforce the same 8 MiB document and 16 MiB frame limits. Detect lone UTF-16
 // surrogates rather than letting TextEncoder silently replace user input.
 function documentBudget(text: string) {
   for (let i = 0; i < text.length; i++) {
@@ -241,7 +241,9 @@ function documentBudget(text: string) {
     else if (c >= 0xdc00 && c <= 0xdfff) throw new Error('需要有效 UTF-8 文本');
   }
   const bytes = new TextEncoder();
-  if (bytes.encode(text).length > 1048576 || bytes.encode(JSON.stringify(text)).length > 2097152 - 2048) throw new Error('配置超过 1 MiB 或 IPC 帧预算');
+  if (bytes.encode(text).length > 8 * 1024 * 1024 || bytes.encode(JSON.stringify(text)).length > 16 * 1024 * 1024 - 4096) {
+    throw new Error('配置超过 8 MiB 或 IPC 帧预算');
+  }
 }
 // Format conversion retains the source DNS representation. In particular,
 // native keyword rules remain kernel.dns.rules in both JSON and YAML.

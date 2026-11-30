@@ -39,7 +39,7 @@ impl AcceptedDocument {
     pub fn from_reply(value: &Value) -> Result<Self> {
         let format = DocumentFormat::deserialize(&value["format"]).map_err(|_|protocol())?;
         let text = value["text"].as_str().ok_or_else(protocol)?;
-        if text.len() > crate::document_files::LIMIT { return Err(Error::new("FILE_LIMIT", "Configuration exceeds 1 MiB")); }
+        if text.len() > crate::document_files::LIMIT { return Err(Error::new("FILE_LIMIT", "Configuration exceeds 8 MiB")); }
         Ok(Self { text: text.into(), format })
     }
     pub fn params(&self) -> Value { json!({"text": self.text, "format": self.format}) }
@@ -54,7 +54,7 @@ impl ValidatedDocument {
         let ports = Ports::deserialize(&value["ports"]).map_err(|_|protocol())?;
         let counts = Counts::deserialize(&value["counts"]).map_err(|_|protocol())?;
         if format != expected || ports.http == 0 || ports.socks == 0 { return Err(protocol()); }
-        if text.len() > crate::document_files::LIMIT { return Err(Error::new("FILE_LIMIT", "Configuration exceeds 1 MiB")); }
+        if text.len() > crate::document_files::LIMIT { return Err(Error::new("FILE_LIMIT", "Configuration exceeds 8 MiB")); }
         Ok(Self { advanced_dns:value["advanced_dns"].as_bool().unwrap_or(false),text: text.into(), format, ports, counts })
     }
     pub fn text(&self) -> &str { &self.text }

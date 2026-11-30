@@ -93,7 +93,8 @@ test('format selection does not bypass Kat schema; unsupported YAML rejects befo
   ];
   for(const src of invalid){let called=false;assert.throws(()=>edit(src,()=>{called=true;}),src.slice(0,150));assert.equal(called,false);}
   assert.throws(()=>parseDocument('{"schema_version":1,"schema_version":1,"client":{"mode":"rule"},"kernel":{}}'));
-  assert.throws(()=>parseDocument(text+'a: '+'x'.repeat(1048576),'yaml'));
+  assert.doesNotThrow(()=>parseDocument(text+'a: '+'x'.repeat(1500000),'yaml'));
+  assert.throws(()=>parseDocument(text+'a: '+'x'.repeat(8*1024*1024),'yaml'));
 });
 test('prototype keys remain data and are preserved',()=>{
   const src=text+'__proto__: {safe: 9007199254740993}\nconstructor: extra\n';const d=parseDocument(src,'yaml');assert.equal(Object.hasOwn(d,'__proto__'),true);assert.equal(({} as any).safe,undefined);assert.equal(edit(src,d=>{d.client.mode='direct';}),src.replace('mode: rule','mode: direct'));
