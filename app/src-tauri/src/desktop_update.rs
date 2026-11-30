@@ -69,6 +69,29 @@ struct Item {
     cancel: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedCheck {
+    kind: UpdateKind,
+    phase: String,
+    #[serde(default)]
+    latest: Option<String>,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    release_id: Option<u64>,
+    #[serde(default)]
+    release_tag: Option<String>,
+    #[serde(default)]
+    manifest_json: Option<String>,
+    #[serde(default)]
+    signature_hex: Option<String>,
+}
+
+const UPDATE_STORE_LIMIT: usize = 65536;
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
@@ -78,6 +101,8 @@ struct Saved {
     notified: Vec<String>,
     #[serde(default)]
     icon_refreshed_version: String,
+    #[serde(default)]
+    cached_rows: Vec<CachedCheck>,
 }
 fn yes() -> bool {
     true
@@ -132,28 +157,97 @@ pub struct View {
 impl State {
     pub fn new(store: &Store) -> Result<Self> {
         let saved = store
-            .load::<Saved>("software-updates.json", 16384)?
+            .load::<Saved>("software-updates.json", UPDATE_STORE_LIMIT)?
             .unwrap_or_else(|| Saved {
                 auto_check: true,
                 ..Default::default()
             });
+        let current = crate::windows::update_install::current_versions().ok();
+        let items: Vec<Item> = [UpdateKind::Client, UpdateKind::Core]
+            .into_iter()
+            .map(|k| {
+                let mut item = Item {
+                    row: Row::new(k),
+                    offer: None,
+                    transport: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                };
+                if let (Some(cur), Some(cached)) = (current.as_ref(), saved.cached_rows.iter().find(|c| c.kind == k)) {
+                    let cur_ver = if k == UpdateKind::Client { &cur.app_version } else { &cur.core_version };
+                    if cached.phase == "available" {
+                        if let (Some(rid), Some(rtag), Some(mjson), Some(sighex)) = (
+                            cached.release_id,
+                            cached.release_tag.as_ref(),
+                            cached.manifest_json.as_ref(),
+                            cached.signature_hex.as_ref(),
+                        ) {
+                            let expected = crate::update_manifest::ExpectedRelease {
+                                kind: k,
+                                release_id: rid,
+                                release_tag: rtag.clone(),
+                            };
+                            if let Ok(verified) = crate::update_manifest::verify(
+                                mjson.as_bytes(),
+                                sighex.as_bytes(),
+                                &expected,
+                                cur,
+                            ) {
+                                match verified.disposition() {
+                                    crate::update_manifest::VersionDisposition::Newer => {
+                                        let offer = VerifiedOffer::from_verified(verified, cached.notes.clone());
+                                        let digest = offer.digest().to_owned();
+                                        let asset_bytes = offer.manifest().asset.bytes;
+                                        let asset_sha = offer.manifest().asset.sha256.clone();
+                                        item.row.latest = Some(offer.manifest().version.clone());
+                                        item.row.offer = Some(digest.clone());
+                                        item.row.notes = cached.notes.clone();
+                                        item.row.size_bytes = Some(asset_bytes);
+                                        let already_downloaded = crate::windows::update_handoff::cache(&digest)
+                                            .ok()
+                                            .and_then(|c| pin_asset(&c.path().join("asset.exe"), asset_bytes, &asset_sha).ok())
+                                            .is_some();
+                                        if already_downloaded {
+                                            item.row.phase = "downloaded".into();
+                                            item.row.downloaded = true;
+                                            item.row.received = asset_bytes;
+                                            item.row.total = Some(asset_bytes);
+                                            item.row.message = "下载完成，等待确认安装".into();
+                                        } else {
+                                            item.row.phase = "available".into();
+                                            item.row.message = if cached.message.is_empty() {
+                                                format!("发现新版本 v{}", offer.manifest().version)
+                                            } else {
+                                                cached.message.clone()
+                                            };
+                                        }
+                                        item.offer = Some(offer);
+                                    }
+                                    crate::update_manifest::VersionDisposition::Current => {
+                                        item.row.latest = Some(verified.manifest().version.clone());
+                                        item.row.phase = "current".into();
+                                        item.row.message = "已是最新版本".into();
+                                        item.row.notes = cached.notes.clone();
+                                    }
+                                }
+                            }
+                        }
+                    } else if cached.phase == "current" && cached.latest.as_deref() == Some(cur_ver.as_str()) {
+                        item.row.latest = cached.latest.clone();
+                        item.row.phase = "current".into();
+                        item.row.message = "已是最新版本".into();
+                        item.row.notes = cached.notes.clone();
+                    }
+                }
+                item
+            })
+            .collect();
         Ok(Self {
             confirmation: Mutex::new(Confirmation::default()),
             confirming: AtomicBool::new(false),
             startup_tun_pending: AtomicBool::new(false),
             checker: UpdateChecker::new().map_err(err)?,
             saved: Mutex::new(saved),
-            items: Mutex::new(
-                [UpdateKind::Client, UpdateKind::Core]
-                    .into_iter()
-                    .map(|k| Item {
-                        row: Row::new(k),
-                        offer: None,
-                        transport: None,
-                        cancel: Arc::new(AtomicBool::new(false)),
-                    })
-                    .collect(),
-            ),
+            items: Mutex::new(items),
             pending: Mutex::new(None),
             checking: AtomicBool::new(false),
             transport_wait: AtomicBool::new(false),
@@ -206,18 +300,56 @@ pub fn view(app: &tauri::AppHandle) -> View {
 
 fn persist(app: &tauri::AppHandle) -> Result<()> {
     let s = app.state::<State>();
+    let cached_rows: Vec<CachedCheck> = {
+        let items = s.items.lock().unwrap();
+        items
+            .iter()
+            .filter_map(|i| match i.row.phase.as_str() {
+                "available" | "downloaded" | "downloading" => {
+                    let offer = i.offer.as_ref()?;
+                    let exp = offer.verified().expected();
+                    let mjson = std::str::from_utf8(offer.manifest_bytes()).ok()?.to_owned();
+                    Some(CachedCheck {
+                        kind: i.row.kind,
+                        phase: "available".into(),
+                        latest: i.row.latest.clone(),
+                        message: format!("发现新版本 v{}", offer.manifest().version),
+                        notes: i.row.notes.clone(),
+                        release_id: Some(exp.release_id),
+                        release_tag: Some(exp.release_tag),
+                        manifest_json: Some(mjson),
+                        signature_hex: Some(offer.signature_hex().to_owned()),
+                    })
+                }
+                "current" => Some(CachedCheck {
+                    kind: i.row.kind,
+                    phase: "current".into(),
+                    latest: i.row.latest.clone(),
+                    message: i.row.message.clone(),
+                    notes: i.row.notes.clone(),
+                    release_id: None,
+                    release_tag: None,
+                    manifest_json: None,
+                    signature_hex: None,
+                }),
+                _ => None,
+            })
+            .collect()
+    };
     let saved_copy = {
-        let g = s.saved.lock().unwrap();
+        let mut g = s.saved.lock().unwrap();
+        g.cached_rows = cached_rows;
         Saved {
             auto_check: g.auto_check,
             last_check: g.last_check,
             notified: g.notified.clone(),
             icon_refreshed_version: g.icon_refreshed_version.clone(),
+            cached_rows: g.cached_rows.clone(),
         }
     };
     app.state::<Host>()
         .store
-        .save("software-updates.json", &saved_copy, 16384)
+        .save("software-updates.json", &saved_copy, UPDATE_STORE_LIMIT)
 }
 
 pub fn settings(app: &tauri::AppHandle, auto_check: bool) -> Result<()> {
@@ -387,14 +519,16 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
             .offer
             .clone()
             .ok_or_else(|| Error::new("UPDATE_STALE", "缺少已校验更新信息"))?;
-        let transport = i
-            .transport
-            .clone()
-            .ok_or_else(|| Error::new("UPDATE_STALE", "缺少原更新出口，请重新检查"))?;
-        transport.ensure_current().map_err(err)?;
+        let transport = i.transport.clone();
+        if let Some(ref t) = transport {
+            t.ensure_current().map_err(err)?;
+        }
         i.cancel.store(false, Ordering::SeqCst);
         i.row.phase = "downloading".into();
-        i.row.message = format!("下载中（{}）", transport.description());
+        i.row.message = match &transport {
+            Some(t) => format!("下载中（{}）", t.description()),
+            None => "准备下载中…".into(),
+        };
         i.row.received = 0;
         i.row.total = Some(offer.manifest().asset.bytes);
         (i.row.kind, offer, transport, i.cancel.clone())
@@ -402,6 +536,7 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
     emit(&app);
     let deadline = Instant::now() + Duration::from_secs(600);
     tauri::async_runtime::spawn_blocking(move || {
+        let mut active_transport = offered_transport.clone();
         let result = (|| {
             let current = crate::windows::update_install::current_versions()?;
             let state = app.state::<State>();
@@ -410,12 +545,26 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
                     .network
                     .update_transport_snapshot(deadline),
             )?;
-            offered_transport.ensure_current().map_err(err)?;
-            if !transport.same_snapshot(&offered_transport) {
-                return Err(Error::new(
-                    "UPDATE_STALE",
-                    "更新出口已变化，请重新检查；未自动切换出口",
-                ));
+            if let Some(ref orig) = offered_transport {
+                orig.ensure_current().map_err(err)?;
+                if !transport.same_snapshot(orig) {
+                    return Err(Error::new(
+                        "UPDATE_STALE",
+                        "更新出口已变化，请重新检查；未自动切换出口",
+                    ));
+                }
+            } else {
+                active_transport = Some(transport.clone());
+                let mut items = state.items.lock().unwrap();
+                if let Some(i) = items
+                    .iter_mut()
+                    .find(|i| i.row.kind == kind && i.row.offer.as_deref() == Some(&digest))
+                {
+                    i.transport = Some(transport.clone());
+                    i.row.message = format!("下载中（{}）", transport.description());
+                }
+                drop(items);
+                emit(&app);
             }
             let checker = state
                 .checker
@@ -458,7 +607,10 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
         })();
         let state = app.state::<State>();
         let mut items = state.items.lock().unwrap();
-        let publication = offered_transport.publication_guard().map_err(err);
+        let publication = active_transport
+            .as_ref()
+            .map(|t| t.publication_guard().map_err(err))
+            .transpose();
         let result = result.and_then(|_| {
             if cancel.load(Ordering::SeqCst) {
                 Err(Error::new("UPDATE_CANCELLED", "下载已取消"))

@@ -1,11 +1,10 @@
-# Kat Windows Client Core v0.8.29
+# Kat Windows Client Core v0.8.30
 
-Windows Client Core 独立发布版（`core_sequence 1795978000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.44，Linux Server 保持最新 v0.8.4）。
+Windows Client Core 独立发布版（`core_sequence 1795988000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.45，Linux Server 保持最新 v0.8.4）。
 
 ## 主要更新
-- **彻底解决大订阅导入与切换报 `document_too_large`（1 MiB 上限）**：
-  - 将主配置文档上限 `maxDocument` 从 `1 MiB` 提升至 **`8 MiB`**（与订阅下载上限一致），IPC 单帧上限 `MaxFrame` 同步提升至 **`16 MiB`**，`subscription.read` 原文查看上限提升至 **`4 MiB`**；
-  - 切换或更新订阅时，自动把旧版本遗留的非激活订阅内联快照外置落盘为 `snapshot.json` 并从主配置瘦身，不再反复撑大配置文件。
+- **修复切换订阅报 `invalid_kernel`**：切换或删除订阅时，自动修正悬空的 `routing.final` 与已卸载旧订阅的 DNS `detour` 引用，避免切订阅时被残余旧引用拦死；
+- **完善安全中文错误透传与字段归类**：补齐规则数/规则集数/节点与策略组上限及空策略组的安全中文校验映射，并在订阅诊断 `section` 补齐 `routing` 与 `dns`。
 
 ## 说明
 - 本次未变更 Linux Server（保持 latest `v0.8.4`）与 Kat-Manager（保持 latest `v0.1.4`）。

@@ -58,6 +58,9 @@ impl VerifiedOffer {
     pub fn notes(&self) -> Option<&str> {
         self.notes.as_deref()
     }
+    pub fn from_verified(verified: VerifiedManifest, notes: Option<String>) -> Self {
+        Self { verified, notes }
+    }
 }
 
 #[derive(Clone, Debug)]

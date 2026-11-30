@@ -1324,7 +1324,7 @@ func (h *Host) recordSubscriptionStatusLocked(id string, failure *Error) {
 		}
 		status.Detail = failure.Detail
 		pathNorm := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(failure.Path, "kernel.routing."), "kernel."), "client.")
-		for _, section := range []string{"subscriptions", "groups", "outbounds", "rules", "final", "graph", "kernel", "source", "rule_sets", "geoip", "asn", "global_group"} {
+		for _, section := range []string{"subscriptions", "groups", "outbounds", "rules", "routing", "final", "graph", "kernel", "dns", "source", "rule_sets", "geoip", "asn", "global_group"} {
 			if section == failure.Path || section == pathNorm {
 				status.Section = section
 			}

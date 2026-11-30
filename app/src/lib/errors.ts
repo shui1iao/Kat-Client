@@ -243,12 +243,13 @@ export function subscriptionFailureText(e:any):string {
  if(resourceDiagnostic(e?.detail)){const d=e.detail;safe.resource=d.resource;safe.stage=d.stage;safe.category=d.category;safe.route=d.route;if(d.http_status)safe.http_status=d.http_status;if(d.ordinal)safe.ordinal=d.ordinal;
   safe.attempts=(Array.isArray(d.attempts)?d.attempts:[]).slice(0,4).filter((a:any)=>resourceDiagnostic({...a,resource:'subscription',source:'download'})).map((a:any)=>({route:a.route,stage:a.stage,category:a.category,...(a.http_status?{http_status:a.http_status}:{})}));
  }
- const secRaw=String(e?.section??e?.path??'').replace(/^(?:kernel\.routing\.|kernel\.|client\.)/,'');if(['groups','outbounds','rules','final','graph','kernel','source','rule_sets','geoip','asn','subscriptions','proxy-groups','proxies','global_group'].includes(secRaw))safe.section=secRaw;
+ const secRaw=String(e?.section??e?.path??'').replace(/^(?:kernel\.routing\.|kernel\.|client\.)/,'');if(['groups','outbounds','rules','routing','final','graph','kernel','dns','source','rule_sets','geoip','asn','subscriptions','proxy-groups','proxies','global_group'].includes(secRaw))safe.section=secRaw;
  if(e?.resource&&e.stage&&!e.detail){return subscriptionFailureText({...e,detail:{...e,source:'download'},resource:undefined});}
  // Already-safe local/code errors must retain full guidance and diagnostic code.
  // Truncating at a comma removes the anchored code and breaks safe re-formatting.
  if(!Object.keys(safe).length){const text=errorText(e);if(/原配置(?:已保留|未更改|保持不变)/.test(text))return text;const code=/（诊断码：[A-Za-z][A-Za-z0-9_]*）$/.exec(text);return code?text.slice(0,code.index)+"，原配置已保留"+code[0]:text+"，原配置已保留";}
- const richLocal=!safe.http_status&&!safe.category&&!reason?errorText(e):'';
+ const localReason=!safe.http_status&&!safe.category&&(!reason||['invalid_kernel','invalid_document','document_too_large','apply_failed'].includes(reason));
+ const richLocal=localReason&&typeof e?.message==='string'&&e.message.trim()?errorText(e):'';
  const message=richLocal||subscriptionFailureShort({...e,reason});
  const baseMsg=/原配置(?:已保留|未更改|保持不变)/.test(message)?message:(safe.http_status?`订阅${message}`:message)+'，原配置已保留';
  return baseMsg+(Object.keys(safe).length?'\n\n订阅安全诊断\n'+JSON.stringify(safe,null,2):'');

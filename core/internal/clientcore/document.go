@@ -127,6 +127,14 @@ func classifyKernelConfigError(err error) (string, string) {
 		return "kernel.dns", "DNS 配置或上游地址无效，请检查上游格式与分流策略"
 	case strings.Contains(msg, "invalid duration"), strings.Contains(msg, "duration must be a string"), strings.Contains(msg, "timeouts must be"):
 		return "kernel", "超时或时间间隔格式无效（如 5s、1m）"
+	case strings.Contains(msg, "too many rules"):
+		return "kernel.routing.rules", "路由规则数量超过上限（最多 16384 条）"
+	case strings.Contains(msg, "too many rule sets"):
+		return "kernel.rule_sets", "规则集数量超过上限（最多 128 个）"
+	case strings.Contains(msg, "too many outbounds or groups"):
+		return "kernel.outbounds", "节点或策略组数量超过上限（最多 1024 节点 / 128 策略组）"
+	case strings.Contains(msg, "must have at least one member"), strings.Contains(msg, "members cannot be empty"):
+		return "kernel.groups", "策略组至少需要包含一个有效成员"
 	case strings.Contains(msg, "invalid configuration JSON or unknown field"):
 		return "kernel", "内核配置包含无法识别的字段或类型不匹配"
 	default:

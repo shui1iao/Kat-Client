@@ -13,7 +13,7 @@ class Finish(unittest.TestCase):
   self.assertIn('SOFTWARE\\Kat Client Installation',loc);self.assertIn('.join("Kat Client").join("Runtime")',loc)
   self.assertIn('"KatClientNetwork"',(S/'src/windows/scm.rs').read_text());self.assertIn('Uninstall\\Kat Client',(S/'src/windows/installed_app.rs').read_text())
  def test_gui_does_not_launch_until_explicit_finish_run(self):
-  self.assertIn('!define MUI_FINISHPAGE_RUN_NOTCHECKED',n);self.assertIn('MUI_FINISHPAGE_RUN_TEXT "立即运行 Kat"',n)
+  self.assertNotIn('!define MUI_FINISHPAGE_RUN_NOTCHECKED',n);self.assertIn('MUI_FINISHPAGE_RUN_TEXT "立即运行 Kat"',n)
   self.assertIn('MUI_FINISHPAGE_RUN_FUNCTION FinishRun',n);self.assertIn('if uninstall||deferred{return Ok(());}',b)
   self.assertLess(b.index('if uninstall||deferred{return Ok(());}'),b.index('let mut pending=installed_handoff::prepare().map_err'))
   self.assertIn('--setup-run',n);self.assertIn('args==["--setup-run"]',b)

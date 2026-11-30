@@ -1032,6 +1032,65 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	if !found {
 		return nil, fail("invalid_params", "id", "Unknown subscription")
 	}
+	// Reconcile routing.final and stale DNS detour references when switching or
+	// deleting subscriptions so a detached subscription's removed group does not fail validation.
+	validTargets := map[string]bool{"direct": true, "reject": true}
+	for _, o := range rawArray(kernel, "outbounds") {
+		if n := rawName(o); n != "" {
+			validTargets[n] = true
+		}
+	}
+	groups := rawArray(kernel, "groups")
+	firstGroup := ""
+	for _, g := range groups {
+		if n := rawName(g); n != "" {
+			validTargets[n] = true
+			if firstGroup == "" {
+				firstGroup = n
+			}
+		}
+	}
+	if routingObj := rawObject(kernel["routing"]); len(routingObj) > 0 {
+		var fin string
+		_ = json.Unmarshal(routingObj["final"], &fin)
+		if fin != "" && !validTargets[fin] {
+			if firstGroup != "" {
+				routingObj["final"] = rawJSON(firstGroup)
+			} else {
+				routingObj["final"] = rawJSON("direct")
+			}
+			kernel["routing"] = rawJSON(routingObj)
+		}
+	}
+	if dnsObj := rawObject(kernel["dns"]); len(dnsObj) > 0 {
+		dnsChanged := false
+		for _, arrKey := range []string{"servers", "rules"} {
+			items := rawArray(dnsObj, arrKey)
+			if len(items) == 0 {
+				continue
+			}
+			itemChanged := false
+			for idx, rawItem := range items {
+				m := rawObject(rawItem)
+				if len(m) == 0 {
+					continue
+				}
+				var detour string
+				if json.Unmarshal(m["detour"], &detour) == nil && detour != "" && !validTargets[detour] {
+					delete(m, "detour")
+					items[idx] = rawJSON(m)
+					itemChanged = true
+				}
+			}
+			if itemChanged {
+				dnsObj[arrKey] = rawJSON(items)
+				dnsChanged = true
+			}
+		}
+		if dnsChanged {
+			kernel["dns"] = rawJSON(dnsObj)
+		}
+	}
 	// Reconcile global mode target when switching or deleting subscriptions so an
 	// old subscription's removed group does not break activation.
 	if clientObj := rawObject(root["client"]); len(clientObj) > 0 {
