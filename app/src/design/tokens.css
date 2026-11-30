@@ -430,10 +430,8 @@ time {
     background: Canvas;
     color: CanvasText;
   }
-  select,
-  select.inp {
-    appearance: auto;
-    background-image: none;
+  .kat-select {
+    border: 1px solid ButtonText;
   }
   .card,
   .modal,

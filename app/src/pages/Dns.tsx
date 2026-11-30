@@ -8,7 +8,7 @@ import { useClipboardCopy } from '../lib/clipboard';
 import { useVirtualRows } from '../lib/virtualRows';
 import { NetworkSettings } from '../components/NetworkSettings';
 import { Icon } from '../components/Icon';
-import { CopyButton, Empty, SearchInput, Segmented, StableText, StreamControls } from '../components/ui';
+import { CopyButton, Empty, SearchInput, Segmented, Select, StableText, StreamControls } from '../components/ui';
 import { KState, KTag } from '../components/labels';
 import { tip } from '../components/Tooltip';
 import { core } from '../client/ipc';
@@ -727,17 +727,18 @@ function DnsQueryPopover({
             if (!e.target.value.trim()) setNotice(null);
           }}
         />
-        <select
+        <Select
           className="inp sm dns-query-type"
-          aria-label="解析记录类型"
+          ariaLabel="解析记录类型"
           value={type}
           disabled={!running || busy}
-          onChange={(e) => setType(e.target.value as typeof type)}
-        >
-          <option value="both">A + AAAA</option>
-          <option value="A">仅 A</option>
-          <option value="AAAA">仅 AAAA</option>
-        </select>
+          onChange={(v) => setType(v as typeof type)}
+          options={[
+            { value: 'both', label: 'A + AAAA' },
+            { value: 'A', label: '仅 A' },
+            { value: 'AAAA', label: '仅 AAAA' },
+          ]}
+        />
         <button className="btn sm primary rule-judge-submit" type="submit" disabled={!running || !name.trim() || busy}>
           <StableText current={busy ? '解析中…' : '解析'} items={['解析', '解析中…']} />
         </button>

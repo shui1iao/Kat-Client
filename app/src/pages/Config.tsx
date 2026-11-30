@@ -5,7 +5,7 @@ import { importKind } from '../client/subscription';
 import { LocalError } from '../components/Editors';
 import { CodeWorkbench, type CodeWorkbenchHandle } from '../components/CodeWorkbench';
 import { KState } from '../components/labels';
-import { CopyButton, Segmented, StableText } from '../components/ui';
+import { CopyButton, Segmented, Select, StableText } from '../components/ui';
 import { errorText, errorLocation } from '../lib/errors';
 import { useConfirmation } from '../components/Confirm';
 import { host } from '../client/ipc';
@@ -282,18 +282,13 @@ export function Config({ c }: { c: Client }) {
           {v && (
             <label className="cfg-inline-field">
               <span>日志级别</span>
-              <select
+              <Select
                 className="inp sm"
-                aria-label="内核日志级别"
+                ariaLabel="内核日志级别"
                 value={v.kernel.log?.level ?? 'info'}
-                onChange={(e) => updateLogLevel(e.target.value)}
-              >
-                {['debug', 'info', 'warn', 'error'].map((x) => (
-                  <option key={x} value={x}>
-                    {x}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => updateLogLevel(val)}
+                options={['debug', 'info', 'warn', 'error'].map((x) => ({ value: x, label: x }))}
+              />
             </label>
           )}
           <div className="cfg-file-btns">
@@ -417,19 +412,19 @@ export function Config({ c }: { c: Client }) {
             />
             <div className="cfg-legacy-row">
               <label htmlFor="legacy-dns-choice">DNS 模式</label>
-              <select
+              <Select
                 className="inp sm"
                 id="legacy-dns-choice"
+                ariaLabel="DNS 模式"
                 value={dnsChoice}
                 disabled={c.doc.saving || filesBusy}
-                onChange={(e) => setDNSChoice(e.target.value as 'system' | 'custom')}
-              >
-                <option value="" disabled>
-                  请选择 DNS
-                </option>
-                <option value="system">系统 DNS</option>
-                <option value="custom">自定义 DNS</option>
-              </select>
+                onChange={(val) => setDNSChoice(val as 'system' | 'custom')}
+                options={[
+                  { value: '', label: '请选择 DNS', disabled: true },
+                  { value: 'system', label: '系统 DNS' },
+                  { value: 'custom', label: '自定义 DNS' },
+                ]}
+              />
             </div>
             {dnsChoice === 'custom' && (
               <label className="cfg-legacy-area">

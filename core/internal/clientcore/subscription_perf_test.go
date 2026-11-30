@@ -1,10 +1,12 @@
 package clientcore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
+	"github.com/shui1iao/Kat/internal/clientegress"
 )
 
 func TestLargeSubscriptionSwitchAndEditStaysSubSecond(t *testing.T) {
@@ -96,5 +98,30 @@ func TestLargeSubscriptionSwitchAndEditStaysSubSecond(t *testing.T) {
 	t.Logf("10,000-rule switch=%v, syncAfterEdit=%v", switchElapsed, editElapsed)
 	if switchElapsed > 3*time.Second || editElapsed > 3*time.Second {
 		t.Fatalf("performance regression: switch=%v edit=%v", switchElapsed, editElapsed)
+	}
+}
+
+func TestFetchFullRetriesTransient503AndNot404(t *testing.T) {
+	h := &Host{}
+	calls := 0
+	h.fullFetch = func(_ context.Context, _ string, _ *clientegress.Policy, _ int64) ([]byte, error) {
+		calls++
+		if calls < 3 {
+			return nil, &downloadFailure{stage: "http_status", category: "http_status", status: 503}
+		}
+		return []byte("ok"), nil
+	}
+	b, err := h.fetchFull(context.Background(), "https://example.invalid/r.yaml", nil, 1024)
+	if err != nil || string(b) != "ok" || calls != 3 {
+		t.Fatalf("expected 503 retry recovery on 3rd attempt, got b=%q err=%v calls=%d", string(b), err, calls)
+	}
+
+	calls404 := 0
+	h.fullFetch = func(_ context.Context, _ string, _ *clientegress.Policy, _ int64) ([]byte, error) {
+		calls404++
+		return nil, &downloadFailure{stage: "http_status", category: "http_status", status: 404}
+	}
+	if _, err := h.fetchFull(context.Background(), "https://example.invalid/missing.yaml", nil, 1024); err == nil || calls404 != 1 {
+		t.Fatalf("expected immediate failure without retry on 404, got err=%v calls=%d", err, calls404)
 	}
 }

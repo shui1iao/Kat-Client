@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, Empty, SettingSwitch, StableText } from './ui';
+import {Card, Empty, SettingSwitch, StableText, Select } from './ui';
 import { errorText } from '../lib/errors';
 import { LocalError } from './Editors';
 import { probeDraft, patchProbe, PROBE_URLS } from '../client/settings';
@@ -59,20 +59,20 @@ function ProbeForm({ c }: { c: Client }) {
           <b>测速预设</b>
           <small>选择常用无内容响应测速端点或自定义 URL</small>
         </span>
-        <select
+        <Select
           className="inp set-inp-md"
-          aria-label="测速预设"
+          ariaLabel="测速预设"
           value={preset}
-          onChange={(e) => {
-            const v = e.target.value;
+          onChange={(v) => {
             setCustom(v === 'custom');
             if (v !== 'custom') set('probe_url', PROBE_URLS[v as keyof typeof PROBE_URLS]);
           }}
-        >
-          <option value="gstatic">Gstatic HTTPS (204)</option>
-          <option value="cloudflare">Cloudflare HTTPS (204)</option>
-          <option value="custom">自定义地址</option>
-        </select>
+          options={[
+            { value: 'gstatic', label: 'Gstatic HTTPS (204)' },
+            { value: 'cloudflare', label: 'Cloudflare HTTPS (204)' },
+            { value: 'custom', label: '自定义地址' },
+          ]}
+        />
       </label>
 
       <label className="set-row">

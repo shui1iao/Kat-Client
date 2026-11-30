@@ -2,7 +2,7 @@ import { Icon } from './Icon';
 import { tip } from './Tooltip';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, CopyButton, Empty, MoveButtons, SettingSwitch, StableText } from './ui';
+import { Card, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText } from './ui';
 import { LocalError } from './Editors';
 import {
   dnsCacheError,
@@ -251,23 +251,20 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               <b>DNS 模式</b>
               <small>TUN 开启时接管普通 DNS 并返回真实 IP；仅系统代理时不接管应用 DNS</small>
             </span>
-            <select
+            <Select
               className="inp set-inp-md"
-              aria-label="DNS 模式"
+              ariaLabel="DNS 模式"
               value={value.advanced_dns ? '' : value.dns_mode === 'default' || value.dns_mode === 'system' ? 'system' : 'custom'}
-              onChange={(e) => {
-                set('dns_mode', e.target.value as DNSMode);
+              onChange={(v) => {
+                set('dns_mode', v as DNSMode);
                 if (accepted.advanced_dns) set('advanced_dns', false);
               }}
-            >
-              {value.advanced_dns && (
-                <option value="" disabled>
-                  请选择 DNS
-                </option>
-              )}
-              <option value="system">系统 DNS</option>
-              <option value="custom">自定义 DNS</option>
-            </select>
+              options={[
+                ...(value.advanced_dns ? [{ value: '', label: '请选择 DNS', disabled: true }] : []),
+                { value: 'system', label: '系统 DNS' },
+                { value: 'custom', label: '自定义 DNS' },
+              ]}
+            />
           </label>
 
           {value.advanced_dns && <LocalError text="此配置包含已停用的高级 DNS，请选择系统 DNS 或自定义 DNS 后保存" raw />}

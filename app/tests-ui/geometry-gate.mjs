@@ -395,7 +395,7 @@ try {
     await vp.getByRole('tab', { name: /^规则/ }).click();
     await vp.click('[data-action="add-rule"]');
     await vp.waitForSelector('[role="dialog"]');
-    const firstSelect = vp.locator('[role="dialog"] select.inp').first();
+    const firstSelect = vp.locator('[role="dialog"] .kat-select').first();
     await firstSelect.focus();
     await vp.keyboard.press('Space');
     await vp.waitForSelector('.kat-pop:not(.kat-leaving)');

@@ -240,7 +240,7 @@ input[type="number"]::-webkit-outer-spin-button {
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 72%, transparent);
 }
 
-:root:not([data-input="pointer"]) select.inp:focus-visible {
+:root:not([data-input="pointer"]) .kat-select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -264,33 +264,41 @@ textarea.inp {
   resize: vertical;
 }
 
-select.inp {
-  appearance: none;
+.kat-select {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
   padding: 0 26px 0 10px;
   background-image: var(--chev);
   background-repeat: no-repeat;
   background-position: right 8px center;
   text-align: start;
-  text-align-last: start;
   cursor: pointer;
 }
 
-select.inp:hover:not(:disabled) {
+.kat-select-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kat-select:hover:not(:disabled) {
   background-color: var(--hover);
 }
 
-select.inp:active:not(:disabled) {
+.kat-select:active:not(:disabled) {
   background-color: var(--press);
 }
 
-select.inp[data-open],
-select.inp[data-open]:hover {
+.kat-select[data-open],
+.kat-select[data-open]:hover {
   background-color: var(--accent-soft);
   color: var(--accent-text);
 }
 
 /* Compact toolbar & inline selects: stable fixed geometry matching popup width */
-select.inp.sm {
+.kat-select.sm {
   flex: none;
   width: 118px;
   min-width: 96px;
@@ -304,18 +312,18 @@ select.inp.sm {
   text-overflow: ellipsis;
 }
 
-select.inp.display-sort {
+.kat-select.display-sort {
   width: 118px;
   min-width: 118px;
 }
 
 
-select.inp.sm.rule-type-select {
+.kat-select.sm.rule-type-select {
   width: 164px;
   min-width: 164px;
 }
 
-select.inp.sm.conn-proc-select {
+.kat-select.sm.conn-proc-select {
   width: 184px;
   min-width: 148px;
   max-width: 196px;
@@ -905,7 +913,7 @@ select.inp.sm.conn-proc-select {
   height: var(--h-ctl);
 }
 
-.modal select.inp:not(.sm) {
+.modal .kat-select:not(.sm) {
   width: 100%;
   padding: 0 26px 0 10px;
   field-sizing: fixed;
@@ -965,6 +973,7 @@ select.inp.sm.conn-proc-select {
   min-width: 0;
 }
 
+.editor-field > label,
 .editor-field > span {
   font-size: var(--fs-meta);
   font-weight: 500;
@@ -1454,8 +1463,8 @@ input[type="checkbox"]:disabled {
 /* Forced Colors High-Contrast Overrides (loaded after component rules) */
 @media (forced-colors: active) {
   select,
-  select.inp,
-  select.inp.sm {
+  .kat-select,
+  .kat-select.sm {
     appearance: auto;
     background-image: none;
     padding-inline: 8px;

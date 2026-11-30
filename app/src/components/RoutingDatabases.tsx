@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Card } from './ui';
+import { Card, Select } from './ui';
 import { KState } from './labels';
 import { Icon } from './Icon';
 import { tip } from './Tooltip';
@@ -141,19 +141,15 @@ export function RoutingDatabases({ c }: { c: Client }) {
           <b>自动更新周期</b>
           <small>仅自动更新已下载的数据库，未下载的不会自动拉取</small>
         </span>
-        <select
+        <Select
           id="routing-db-cycle"
           className="inp sm"
-          value={days}
+          ariaLabel="自动更新周期"
+          value={String(days)}
           disabled={!c.desktop || c.busy.has('preferences')}
-          onChange={(e) => void saveCycle(Number(e.target.value) as RoutingDBUpdateDays)}
-        >
-          {UPDATE_CYCLE_OPTIONS.map((opt) => (
-            <option key={opt.value} value={opt.value}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+          onChange={(v) => void saveCycle(Number(v) as RoutingDBUpdateDays)}
+          options={UPDATE_CYCLE_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
+        />
       </label>
       <LocalError text={cycleError} />
       <LocalError text={error} />

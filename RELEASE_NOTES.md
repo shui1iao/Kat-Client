@@ -1,17 +1,15 @@
-# Kat-Client v0.2.49 (Windows Core v0.8.33)
+# Kat-Client v0.2.50 (Windows Core v0.8.34)
 
-更新重启后误报红条修复与全站通知/错误条视觉统一正式发布版（client sequence `1796029000`，继续内置现行 Windows Core v0.8.33 `core_sequence 1796018000`；配套 Linux Server v0.8.4 与 Kat-Manager v0.1.4）。
+全站原生统一 `<Select>` 下拉组件重构、彻底移除原生 `<select>` 劫持补丁及订阅下载瞬态 503 自动重试正式发布版（client sequence `1796039000`，内置 Windows Core v0.8.34 `core_sequence 1796038000`；配套 Linux Server v0.8.4 与 Kat-Manager v0.1.4）。
 
 ## 主要更新
-- **修复更新完内核重启后出现底部怪异红条与误报确认条**：
-  - 补全此前缺失的 `.toast` 居中悬浮毛玻璃样式，更新通知与确认提示不再掉到窗口底部裸奔；
-  - Rust 宿主更新确认（`complete_pending`）放宽锁等待至 20 秒并增加内核冷启动 `hello` 短间隔重试，确认完成后自动清空残留错误并将对应行刷新为「已是最新版本」；
-  - 前端 `CoreFaultBanner` 在内核/应用重启及启动前 3.5 秒建连宽限期内不再闪出「无法连接 Kat 内核」红条，状态恢复后自动清除残留本地错误。
-- **统一错误条与诊断历史异常视觉风格**：
-  - 将 `.core-fault`、`.form-error` 与诊断卡片历史异常记录统一为 Kat 原生克制细边框语义卡片样式，亮暗两套主题融为一体。
-
-- **精简节点列表**：移除节点列表上方的订阅来源切换分类条，默认直接展示当前生效订阅与手动的全部节点，工具栏空间充裕不再遮挡「添加节点」。
+- **全站下拉框彻底原生化重构，根治原生下拉框与自定义弹窗打架闪跳**：
+  - 在 `ui.tsx` 实现一等原生共享 `<Select>`（`role="combobox"` + 毛玻璃 `listbox` 浮层），将全站全部 25 处 `<select>`（添加规则「位置」/ 策略 / 匹配字段、节点编辑、策略组编辑、连接筛选、DNS 查询、配置日志级别、设置页与路由数据库周期等）100% 统一替换为 `<Select>`；
+  - 彻底删除 `SelectPopover.tsx` 全局鼠标劫持补丁，DOM 中零浏览器原生 `<select>`，物理上杜绝 WebView2 在任何弹窗或 `<label>` 区域弹出系统原生下拉框或来回跳动；
+  - 统一 `useDismissablePopup` 对关联 `<label>` 的防回弹切换，并合并去重 `RuleEditor` 中重复的「位置」表单片段。
+- **订阅与规则集下载支持上游瞬态 502/503/504 自动短退避重试**：
+  - Go 内核 `fetchFull` 遇到 GitHub/CDN 瞬态 502/503/504 自动短间隔重试最多 2 次（配合已有的旧缓存回退），大幅提升订阅与规则集更新成功率。
 
 ## 升级与兼容性
-- 本次未变更 Windows Core（保持 `v0.8.33`）、Linux Server（保持 `v0.8.4`）与 Kat-Manager（保持 `v0.1.4`）。
+- `windows-core-v0.8.34` 保持 `gui_compatibility` 为 `>=0.2.34, <0.3.0`，已安装 v0.2.34–v0.2.49 的客户端可直接在应用内在线升级，也可通过 `Kat-Setup-x64.exe` 整包覆盖升级。
 - 本发布使用 Ed25519 密钥（`key_id 0afa646ee76f17d8`）完成 schema 1 + schema 2 离线包签与在线更新清单签名，不含 Authenticode 代码签名。

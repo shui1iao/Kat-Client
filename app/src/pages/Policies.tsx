@@ -2,7 +2,7 @@ import { moveItem } from '../client/presentation';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { weightedProbe, smartProbe, groupSummary, groupTypeLabel, resolveGroupPath } from '../client/groupDisplay';
 import { subscriptionGroup } from '../client/subscription';
-import { Checkbox, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, StableText } from '../components/ui';
+import { Checkbox, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, StableText } from '../components/ui';
 import { durationNumber, smartHeaderMember } from '../client/groupSelection';
 import { protocolInfo } from '../components/ProtocolTag';
 import { Fragment, useState, useEffect, useLayoutEffect, type KeyboardEvent } from 'react';
@@ -756,13 +756,12 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                   <input className="inp" value={g.name} onChange={(e) => set('name', e.target.value)} data-field="group-name" />
                 </Field>
                 <Field label="类型">
-                  <select className="inp" value={g.type} onChange={(e) => changeType(e.target.value)}>
-                    {[...new Set([...TYPES, g.type])].map((t) => (
-                      <option key={t} value={t}>
-                        {LABEL[t] ?? t}
-                      </option>
-                    ))}
-                  </select>
+                  <Select
+                    className="inp"
+                    value={g.type}
+                    onChange={(v) => changeType(v)}
+                    options={[...new Set([...TYPES, g.type])].map((t) => ({ value: t, label: LABEL[t] ?? t }))}
+                  />
                 </Field>
               </div>
               {owner && (
@@ -812,25 +811,22 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                 )}
               </div>
               <Field label="来源策略组">
-                <select
+                <Select
                   className="inp"
                   disabled={g.type === 'relay'}
                   value={g.include_group ?? ''}
-                  onChange={(e) => {
-                    setG((old) => selectGroupSource(old, e.target.value));
+                  onChange={(v) => {
+                    setG((old) => selectGroupSource(old, v));
                     setSourceChanged(true);
                     setFieldErrors({});
                   }}
-                >
-                  <option value="">不指定（保留原有来源）</option>
-                  {(c.source?.kernel.groups ?? [])
-                    .filter((source) => source.name !== previous && source.name !== g.name)
-                    .map((source) => (
-                      <option key={source.name} value={source.name}>
-                        {source.name}
-                      </option>
-                    ))}
-                </select>
+                  options={[
+                    { value: '', label: '不指定（保留原有来源）' },
+                    ...(c.source?.kernel.groups ?? [])
+                      .filter((source) => source.name !== previous && source.name !== g.name)
+                      .map((source) => ({ value: source.name, label: source.name })),
+                  ]}
+                />
               </Field>
               <div className="pe-two">
                 <Field label="包含（正则）">

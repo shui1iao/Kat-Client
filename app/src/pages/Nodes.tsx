@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, StableText } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, StableText } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle, Secret } from '../components/Editors';
@@ -565,22 +565,17 @@ function NodeEditor({
             <input className="inp" placeholder="例如 hk-01" value={n.name} onChange={(e) => set('name', e.target.value)} />
           </Field>
           <Field label="类型">
-            <select
+            <Select
               className="inp"
               value={n.type}
               disabled={!!previous}
-              onChange={(e) => {
-                setN({ name: n.name, type: e.target.value, server: n.server, port: n.port });
+              onChange={(v) => {
+                setN({ name: n.name, type: v, server: n.server, port: n.port });
                 setFieldErrors({});
                 setSaveError('');
               }}
-            >
-              {[...new Set([...PROTOCOLS, n.type])].map((t) => (
-                <option key={t} value={t}>
-                  {protocolInfo(t).label}
-                </option>
-              ))}
-            </select>
+              options={[...new Set([...PROTOCOLS, n.type])].map((t) => ({ value: t, label: protocolInfo(t).label }))}
+            />
           </Field>
           <Field label="服务器">
             <input className="inp" placeholder="域名或 IP" value={n.server} onChange={(e) => set('server', e.target.value)} />
@@ -603,11 +598,11 @@ function NodeEditor({
           )}
           {n.type === 'shadowsocks' && (
             <Field label="加密方式">
-              <select
+              <Select
                 className="inp"
                 value={n.method ?? ''}
-                onChange={(e) => {
-                  const next: Outbound = { ...n, method: e.target.value };
+                onChange={(v) => {
+                  const next: Outbound = { ...n, method: v };
                   delete next.password;
                   delete next.key;
                   setN(next);
@@ -620,12 +615,8 @@ function NodeEditor({
                   });
                   setSaveError('');
                 }}
-              >
-                <option value="">未选择</option>
-                {METHODS.map((m) => (
-                  <option key={m}>{m}</option>
-                ))}
-              </select>
+                options={[{ value: '', label: '未选择' }, ...METHODS.map((m) => ({ value: m, label: m }))]}
+              />
             </Field>
           )}
           {n.type === 'shadowsocks' && n.method?.startsWith('2022-') ? (
@@ -634,27 +625,29 @@ function NodeEditor({
             <Secret label="密码" value={n.password ?? ''} onChange={(v) => set('password', v)} />
           )}
           <Field label="前置出站">
-            <select className="inp" value={n.via ?? ''} onChange={(e) => set('via', e.target.value)}>
-              <option value="">默认</option>
-              {(c.source ? names(c.source) : [])
-                .filter((x) => x !== n.name)
-                .map((x) => (
-                  <option key={x} value={x}>
-                    {c.label(x)}
-                  </option>
-                ))}
-            </select>
+            <Select
+              className="inp"
+              value={n.via ?? ''}
+              onChange={(v) => set('via', v)}
+              options={[
+                { value: '', label: '默认' },
+                ...(c.source ? names(c.source) : [])
+                  .filter((x) => x !== n.name)
+                  .map((x) => ({ value: x, label: c.label(x) })),
+              ]}
+            />
           </Field>
           <Field label="UDP">
-            <select
+            <Select
               className="inp"
               value={n.udp === undefined ? 'default' : String(n.udp)}
-              onChange={(e) => set('udp', e.target.value === 'default' ? undefined : e.target.value === 'true')}
-            >
-              <option value="default">默认</option>
-              <option value="true">启用</option>
-              <option value="false">禁用</option>
-            </select>
+              onChange={(v) => set('udp', v === 'default' ? undefined : v === 'true')}
+              options={[
+                { value: 'default', label: '默认' },
+                { value: 'true', label: '启用' },
+                { value: 'false', label: '禁用' },
+              ]}
+            />
           </Field>
           {(n.type === 'trojan' || n.type === 'anytls') && (
             <>
@@ -668,14 +661,15 @@ function NodeEditor({
                 <input className="inp" placeholder="可选" value={n.tls?.pin_sha256 ?? ''} onChange={(e) => tls('pin_sha256', e.target.value)} />
               </Field>
               <Field label="TLS 验证">
-                <select
+                <Select
                   className="inp"
                   value={n.tls?.insecure ? 'insecure' : 'verify'}
-                  onChange={(e) => tls('insecure', e.target.value === 'insecure' ? true : undefined)}
-                >
-                  <option value="verify">验证证书</option>
-                  <option value="insecure">不验证（不安全）</option>
-                </select>
+                  onChange={(v) => tls('insecure', v === 'insecure' ? true : undefined)}
+                  options={[
+                    { value: 'verify', label: '验证证书' },
+                    { value: 'insecure', label: '不验证（不安全）' },
+                  ]}
+                />
               </Field>
             </>
           )}

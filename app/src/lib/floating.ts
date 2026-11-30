@@ -75,7 +75,15 @@ export function useDismissablePopup(
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node | null;
-      if (triggerRef.current?.contains(t) || popRef.current?.contains(t)) return;
+      const trig = triggerRef.current;
+      if (trig?.contains(t) || popRef.current?.contains(t)) return;
+      // Clicking a <label> bound to this trigger (wrapping or htmlFor) forwards a click
+      // to the trigger itself, so let the trigger's own toggle handler close cleanly without
+      // a close-on-mousedown + reopen-on-click bounce.
+      if (t instanceof Element && trig) {
+        const lbl = t.closest('label');
+        if (lbl && (lbl.contains(trig) || (trig.id && lbl.htmlFor === trig.id))) return;
+      }
       closeRef.current();
     };
     const onKey = (e: KeyboardEvent) => {

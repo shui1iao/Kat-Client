@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Card, SettingSwitch } from './ui';
+import { Card, Select, SettingSwitch } from './ui';
 import { LocalError } from './Editors';
 import { tip } from './Tooltip';
 import { KTag } from './labels';
@@ -149,18 +149,19 @@ function SkipDomainInput({
           <small id={descId} {...tip(subText, true)}>{subText}</small>
         </label>
         <div className="row-actions">
-          <select
+          <Select
             id={mode === 'default' ? id : id + '-mode'}
             className="inp set-inp-md"
-            aria-label="跳过目标覆盖模式"
-            aria-describedby={mode === 'default' ? descId : undefined}
+            ariaLabel="跳过目标覆盖模式"
+            ariaDescribedBy={mode === 'default' ? descId : undefined}
             disabled={disabled}
             value={mode}
-            onChange={(e) => void ctrl.changeMode(e.target.value as SkipDomainMode, disabled)}
-          >
-            <option value="default">使用默认</option>
-            <option value="custom">自定义</option>
-          </select>
+            onChange={(v) => void ctrl.changeMode(v as SkipDomainMode, disabled)}
+            options={[
+              { value: 'default', label: '使用默认' },
+              { value: 'custom', label: '自定义' },
+            ]}
+          />
         </div>
       </div>
       {mode === 'custom' && (

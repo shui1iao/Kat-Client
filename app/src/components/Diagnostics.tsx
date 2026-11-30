@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { KTag } from './labels';
-import { Card, Empty, SearchInput, Segmented } from './ui';
+import {Card, Empty, SearchInput, Segmented, Select } from './ui';
 import { LocalError } from './Editors';
 import { host } from '../client/ipc';
 import { normalizeDiagnostics } from '../client/normalize';
@@ -153,17 +153,19 @@ export function Diagnostics({
               <b>日志保留时长</b>
               <small>仅保存精简诊断，最多 16 MiB</small>
             </span>
-            <select
+            <Select
               id="log-retention"
               className="inp sm"
-              value={days}
+              ariaLabel="日志保留时长"
+              value={String(days)}
               disabled={!c.desktop || c.busy.has('preferences')}
-              onChange={(e) => void saveRetention(Number(e.target.value) as 1 | 7 | 30)}
-            >
-              <option value="1">1 天</option>
-              <option value="7">7 天</option>
-              <option value="30">30 天</option>
-            </select>
+              onChange={(v) => void saveRetention(Number(v) as 1 | 7 | 30)}
+              options={[
+                { value: '1', label: '1 天' },
+                { value: '7', label: '7 天' },
+                { value: '30', label: '30 天' },
+              ]}
+            />
           </label>
           <LocalError text={retentionError} />
         </div>

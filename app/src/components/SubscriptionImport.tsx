@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmModal } from './Confirm';
 import { Modal, Field, LocalError, Secret } from './Editors';
-import { Segmented } from './ui';
+import { Segmented, Select } from './ui';
 import { host } from '../client/ipc';
 import { intervalLabel, routeLabel, subscriptionFieldErrors } from '../client/subscription';
 import { errorText } from '../lib/errors';
@@ -253,23 +253,20 @@ export function SubscriptionImport({
         </Field>
         {mode === 'remote' && (
           <Field label="自动更新">
-            <select
+            <Select
               className="inp"
               value={interval}
-              onChange={(e) => {
+              onChange={(v) => {
                 invalidate();
-                setInterval(e.target.value);
+                setInterval(v);
               }}
-            >
-              <option value="follow">跟随订阅</option>
-              <option value="0">关闭</option>
-              {presets.map((n) => (
-                <option key={n} value={String(n)}>
-                  {intervalLabel(n)}
-                </option>
-              ))}
-              {custom && <option value={interval}>{intervalLabel(Number(interval))}</option>}
-            </select>
+              options={[
+                { value: 'follow', label: '跟随订阅' },
+                { value: '0', label: '关闭' },
+                ...presets.map((n) => ({ value: String(n), label: intervalLabel(n) })),
+                ...(custom ? [{ value: interval, label: intervalLabel(Number(interval)) }] : []),
+              ]}
+            />
           </Field>
         )}
       </div>

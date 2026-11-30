@@ -781,7 +781,7 @@
 }
 
 .pol-topbar .search,
-.pol-topbar select.inp:not([data-open]):not(:hover),
+.pol-topbar .kat-select:not([data-open]):not(:hover),
 .pol-topbar .btn:not(.primary):not(.is-on) {
   background-color: var(--card);
   border: var(--card-border);
@@ -799,11 +799,11 @@
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 72%, transparent), var(--shadow-card);
 }
 
-.pol-topbar select.inp[data-open] {
+.pol-topbar .kat-select[data-open] {
   border: 1px solid transparent;
 }
 
-.pol-topbar select.inp:hover:not(:disabled):not([data-open]) {
+.pol-topbar .kat-select:hover:not(:disabled):not([data-open]) {
   border: 1px solid transparent;
 }
 
@@ -2471,14 +2471,14 @@
   width: auto;
 }
 
-.conn-card .table-toolbar select.inp.sm.conn-proc-select {
+.conn-card .table-toolbar .kat-select.sm.conn-proc-select {
   flex: 0 0 auto;
   width: 184px;
   min-width: 148px;
   max-width: 184px;
 }
 
-.conn-card .table-toolbar select.inp.sm:not(.conn-proc-select) {
+.conn-card .table-toolbar .kat-select.sm:not(.conn-proc-select) {
   flex: 0 0 auto;
   width: 108px;
   min-width: 108px;
@@ -2516,11 +2516,11 @@
     height: 0;
     margin-top: -8px;
   }
-  .conn-card .table-toolbar > select,
+  .conn-card .table-toolbar > .kat-select,
   .conn-card .table-toolbar > .conn-group-toggle {
     order: 6;
   }
-  .conn-card .table-toolbar select.inp.sm.conn-proc-select {
+  .conn-card .table-toolbar .kat-select.sm.conn-proc-select {
     width: 156px;
   }
 }
@@ -3185,7 +3185,7 @@
   color: var(--text-2);
 }
 
-.cfg-inline-field select.inp {
+.cfg-inline-field .kat-select {
   width: 96px;
   min-width: 96px;
 }
@@ -3513,7 +3513,7 @@
 }
 
 /* Settings selects: fixed width, text starts at the left like every other select */
-.set-row select.inp {
+.set-row .kat-select {
   flex: none;
   width: 204px;
   min-width: 120px;

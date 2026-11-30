@@ -18,7 +18,6 @@ import { Dns, type DnsTab } from './pages/Dns';
 import { useClient } from './client/useClient';
 import { useTheme } from './lib/theme';
 import { useSidebar } from './lib/sidebar';
-import { SelectPopover } from './components/SelectPopover';
 import { TooltipHost } from './components/Tooltip';
 import { installInputModality } from './lib/inputModality';
 import { installExitGhosts } from './lib/exitGhost';
@@ -189,7 +188,6 @@ export default function App() {
             </main>
           </div>
         </div>
-        <SelectPopover />
         <TooltipHost />
         <SoftwareUpdateLayer
           u={updates}

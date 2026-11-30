@@ -3,7 +3,7 @@ import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
 import { flowRuleValues, type FlowRuleSource } from '../client/flowRule';
-import { Checkbox, Empty, MoveButtons, SearchInput, Segmented, StableText } from '../components/ui';
+import { Checkbox, Empty, MoveButtons, SearchInput, Segmented, Select, StableText } from '../components/ui';
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
 import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
@@ -363,19 +363,13 @@ export function Rules({
           {activeView === 'rules' ? (
             <>
               <SearchInput value={q} onChange={setQ} ariaLabel="搜索规则" />
-              <select
+              <Select
                 className="inp sm rule-type-select"
-                aria-label="规则类型筛选"
+                ariaLabel="规则类型筛选"
                 value={ft}
-                onChange={(e) => setFt(e.target.value)}
-              >
-                <option value="全部">全部类型</option>
-                {types.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setFt(v)}
+                options={[{ value: '全部', label: '全部类型' }, ...types.map((t) => ({ value: t, label: t }))]}
+              />
               <span className="sp" />
               {overlayOwner && (
                 <button type="button" className="btn sm" onClick={() => setShowOverlay(true)}>
@@ -804,6 +798,19 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
   const [target, setTarget] = useState(targetOf(draft.value) || 'direct');
   const [noResolve, setNoResolve] = useState(!!draft.value.no_resolve && supportsNoResolve(initialField));
   const [position, setPosition] = useState(draft.flow ? 'top' : 'end');
+  const positionField = (
+    <Field label="位置">
+      <Select
+        className="inp"
+        value={position}
+        onChange={setPosition}
+        options={[
+          { value: 'top', label: '规则列表最前' },
+          { value: 'end', label: 'MATCH 之前' },
+        ]}
+      />
+    </Field>
+  );
   const entityPath = draft.index !== null && !owned ? (['kernel', 'routing', 'rules', draft.index] as const) : undefined;
   const { raw, setRaw, error, setError, fieldErrors, setFieldErrors, parseFromRaw, prepareForSave, toggleRaw } = useEntityRawToggle<any>({
     initialRaw: simpleMatch(draft.value)
@@ -971,30 +978,24 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
               </Field>
             ) : (
               <Field label="匹配字段">
-                <select className="inp" value={field} onChange={(e) => changeField(e.target.value)}>
-                  {MATCH_FIELDS.map((f) => (
-                    <option key={f} value={f}>
-                      {ruleKindLabel(f)}
-                    </option>
-                  ))}
-                </select>
+                <Select
+                  className="inp"
+                  value={field}
+                  onChange={(v) => changeField(v)}
+                  options={MATCH_FIELDS.map((f) => ({ value: f, label: ruleKindLabel(f) }))}
+                />
               </Field>
             )}
             <Field label="策略">
-              <select
+              <Select
                 className="inp"
                 value={target}
-                onChange={(e) => {
-                  setTarget(e.target.value);
+                onChange={(v) => {
+                  setTarget(v);
                   if (error) setError('');
                 }}
-              >
-                {(c.source ? names(c.source) : []).map((n) => (
-                  <option key={n} value={n}>
-                    {c.label(n)}
-                  </option>
-                ))}
-              </select>
+                options={(c.source ? names(c.source) : []).map((n) => ({ value: n, label: c.label(n) }))}
+              />
             </Field>
           </div>
           <Field label="匹配内容">
@@ -1011,23 +1012,13 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
           </Field>
           {draft.index === null && supportsNoResolve(field) ? (
             <div className="form-grid rule-options">
-              <Field label="位置">
-                <select className="inp" value={position} onChange={(e) => setPosition(e.target.value)}>
-                  <option value="top">规则列表最前</option>
-                  <option value="end">MATCH 之前</option>
-                </select>
-              </Field>
+              {positionField}
               <Checkbox checked={noResolve} onChange={setNoResolve}>
                 不解析域名（no-resolve）
               </Checkbox>
             </div>
           ) : draft.index === null ? (
-            <Field label="位置">
-              <select className="inp" value={position} onChange={(e) => setPosition(e.target.value)}>
-                <option value="top">规则列表最前</option>
-                <option value="end">MATCH 之前</option>
-              </select>
-            </Field>
+            positionField
           ) : supportsNoResolve(field) ? (
             <Checkbox checked={noResolve} onChange={setNoResolve}>
               不解析域名（no-resolve）
@@ -1035,14 +1026,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
           ) : null}
         </>
       )}
-      {raw !== null && draft.index === null && (
-        <Field label="位置">
-          <select className="inp" value={position} onChange={(e) => setPosition(e.target.value)}>
-            <option value="top">规则列表最前</option>
-            <option value="end">MATCH 之前</option>
-          </select>
-        </Field>
-      )}
+      {raw !== null && draft.index === null && positionField}
       <LocalError text={error} />
     </Modal>
   );
@@ -1073,20 +1057,15 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
       }
     >
       <Field label="策略">
-        <select
+        <Select
           className="inp"
           value={target}
-          onChange={(e) => {
-            setTarget(e.target.value);
+          onChange={(v) => {
+            setTarget(v);
             if (error) setError('');
           }}
-        >
-          {(c.source ? names(c.source) : []).map((n) => (
-            <option key={n} value={n}>
-              {c.label(n)}
-            </option>
-          ))}
-        </select>
+          options={(c.source ? names(c.source) : []).map((n) => ({ value: n, label: c.label(n) }))}
+        />
       </Field>
       <LocalError text={error} />
     </Modal>

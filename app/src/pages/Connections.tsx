@@ -10,7 +10,7 @@ import { PolicyReveal } from '../components/PolicyReveal';
 import { Icon } from '../components/Icon';
 import { DomainIcon, ProcessIcon } from '../components/EntityIcons';
 import { LocalError, Modal } from '../components/Editors';
-import { Empty, SearchInput, Segmented, StableText, StreamControls } from '../components/ui';
+import { Empty, SearchInput, Segmented, Select, StableText, StreamControls } from '../components/ui';
 import { core } from '../client/ipc';
 import { captureCloseTargets, normalizeConnections } from '../client/normalize';
 import { errorText } from '../lib/errors';
@@ -432,30 +432,28 @@ export function Connections({
             ]}
           />
           <SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />
-          <select
+          <Select
             className="inp sm conn-proc-select"
-            aria-label="进程筛选"
+            ariaLabel="进程筛选"
             value={groupByProc ? '*' : process}
             disabled={groupByProc}
-            onChange={(e) => setProcess(e.target.value)}
-          >
-            <option value="*">全部进程</option>
-            {processCounts(list).map(([name, n]) => (
-              <option key={name} value={name}>
-                {name || '未知'} ({n})
-              </option>
-            ))}
-          </select>
-          <select
+            onChange={(v) => setProcess(v)}
+            options={[
+              { value: '*', label: '全部进程' },
+              ...processCounts(list).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
+            ]}
+          />
+          <Select
             className="inp sm"
-            aria-label="连接排序"
+            ariaLabel="连接排序"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as ConnSort)}
-          >
-            <option value="newest">按最新</option>
-            {tab === 'active' && <option value="rate">按速率</option>}
-            <option value="traffic">按流量</option>
-          </select>
+            onChange={(v) => setSortBy(v as ConnSort)}
+            options={[
+              { value: 'newest', label: '按最新' },
+              ...(tab === 'active' ? [{ value: 'rate', label: '按速率' }] : []),
+              { value: 'traffic', label: '按流量' },
+            ]}
+          />
           <button
             type="button"
             className={'btn sm conn-group-toggle' + (groupByProc ? ' is-on' : '')}

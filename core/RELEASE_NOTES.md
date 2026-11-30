@@ -1,12 +1,10 @@
-# Kat Windows Client Core v0.8.33
+# Kat Windows Client Core v0.8.34
 
-Windows Client Core 独立发布版（`core_sequence 1796018000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.48，Linux Server 保持最新 v0.8.4）。
+Windows Client Core 独立发布版（`core_sequence 1796038000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.50，Linux Server 保持最新 v0.8.4）。
 
 ## 主要更新
-- **彻底修复大规则订阅切换与编辑超时卡死（`CORE_TIMEOUT`）**：
-  - 将 `ownedRulePositions`、`captureSubscriptionLocal`、`manualRulesForEdit`、`manualSubscriptionRules`、`effectiveSubscription`、`findRuleBlock`、`recordSubscriptionEdits` 等全部 7 处 `O(N²)` 规则比对重构为严格 `O(N)` 规范 JSON 哈希索引 + `bytes.Equal` 快路径；
-  - 将 `selectSubscription` 的解析、水合、diff 与文档构造全部移出全局锁 `h.mu`，仅在开头读取基准和末尾写回候选前微秒级加锁，彻底杜绝切换大订阅阻塞内核与状态查询；
-  - 新增 10,000 条内联规则压测回归测试 `subscription_perf_test.go`（10,000 条规则切换实测 ~309 ms、编辑同步 ~329 ms）。
+- **订阅与外部规则集瞬态网关故障自动重试**：
+  - 在 `subscription_fetch.go` 的 `fetchFull` 下载层对上游临时 `HTTP 502 / 503 / 504`（如 GitHub CDN / Varnish `retry-after: 0` 瞬态 503）执行最多 2 次短间隔自动重试（350 ms / 900 ms，严格遵循上下文取消，4xx 错误不重试），并补充单元测试 `TestFetchFullRetriesTransient503AndNot404`。
 
 ## 说明
 - 本次未变更 Linux Server（保持 latest `v0.8.4`）与 Kat-Manager（保持 latest `v0.1.4`）。

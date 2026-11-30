@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { Children, cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { Icon } from './Icon';
-import { CopyButton, StableText } from './ui';
+import { CopyButton, Select, StableText } from './ui';
 import { errorText } from '../lib/errors';
 import type { DocumentSession } from '../client/session';
 
@@ -79,7 +79,7 @@ export function Modal({
     const el = ref.current;
     (
       el?.querySelector<HTMLElement>(
-        'input:not(:disabled),textarea:not(:disabled),select:not(:disabled),footer button:not(:disabled)',
+        'input:not(:disabled),textarea:not(:disabled),.kat-select:not(:disabled),footer button:not(:disabled)',
       ) ?? el
     )?.focus();
     return () => {
@@ -106,7 +106,7 @@ export function Modal({
           const el = ref.current;
           const dialogs = [...document.querySelectorAll('[role="dialog"]:not(.kat-leaving *), [role="alertdialog"]:not(.kat-leaving *)')];
           if (!el || el !== dialogs.at(-1) || e.nativeEvent.isComposing || e.defaultPrevented) return;
-          if (closable && e.key === 'Escape' && !el.querySelector('select:open') && !document.querySelector('.kat-pop:not(.kat-leaving), .rule-judge-pop:not(.kat-leaving)')) {
+          if (closable && e.key === 'Escape' && !document.querySelector('.kat-pop:not(.kat-leaving), .rule-judge-pop:not(.kat-leaving)')) {
             e.preventDefault();
             e.stopPropagation();
             if (!busy || closeWhileBusy) closeRef.current?.();
@@ -114,7 +114,7 @@ export function Modal({
           if (e.key === 'Tab') {
             const items = [
               ...el.querySelectorAll<HTMLElement>(
-                'button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]',
+                'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),summary,[tabindex="0"]',
               ),
             ].filter((x) => x.getClientRects().length);
             if (!items.length) {
@@ -189,26 +189,36 @@ export function Modal({
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   const id = useId();
   const error = useContext(FieldErrorsContext)[label];
-  const child = Children.map(children, (child) =>
-    isValidElement(child) && typeof child.type === 'string' && ['input', 'select', 'textarea'].includes(child.type)
-      ? cloneElement(child as ReactElement<any>, {
-          id,
-          'aria-label': (child.props as any)['aria-label'] ?? label,
-          'aria-invalid': error ? true : (child.props as any)['aria-invalid'],
-          'aria-describedby': error ? id + '-error' : (child.props as any)['aria-describedby'],
-        })
-      : child,
-  );
+  const child = Children.map(children, (child) => {
+    if (!isValidElement(child)) return child;
+    if (child.type === Select) {
+      return cloneElement(child as ReactElement<any>, {
+        id,
+        ariaLabel: (child.props as any).ariaLabel ?? label,
+        ariaInvalid: error ? true : (child.props as any).ariaInvalid,
+        ariaDescribedBy: error ? id + '-error' : (child.props as any).ariaDescribedBy,
+      });
+    }
+    if (typeof child.type === 'string' && ['input', 'textarea'].includes(child.type)) {
+      return cloneElement(child as ReactElement<any>, {
+        id,
+        'aria-label': (child.props as any)['aria-label'] ?? label,
+        'aria-invalid': error ? true : (child.props as any)['aria-invalid'],
+        'aria-describedby': error ? id + '-error' : (child.props as any)['aria-describedby'],
+      });
+    }
+    return child;
+  });
   return (
-    <label className="editor-field" htmlFor={id}>
-      <span>{label}</span>
+    <div className="editor-field">
+      <label htmlFor={id}>{label}</label>
       {child}
       {error && (
         <small id={id + '-error'} className="field-error" role="alert">
           {error}
         </small>
       )}
-    </label>
+    </div>
   );
 }
 

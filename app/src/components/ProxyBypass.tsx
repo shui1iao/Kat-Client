@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, Empty } from './ui';
+import {Card, Empty, Select } from './ui';
 import { LocalError } from './Editors';
 import { desktopExtras, validateBypass } from '../client/settings';
 import type { Client } from '../client/useClient';
@@ -43,15 +43,16 @@ function BypassForm({ c }: { c: Client }) {
           <b>绕过规则模式</b>
           <small>控制本地回环地址、局域网段及指定域名是否跳过系统代理；继承模式会自动追加 *.local</small>
         </span>
-        <select
+        <Select
           className="inp set-inp-md"
-          aria-label="绕过模式"
+          ariaLabel="绕过模式"
           value={mode}
-          onChange={(e) => draft.set('mode', e.target.value as typeof mode)}
-        >
-          <option value="inherit">沿用 Windows 原值</option>
-          <option value="custom">自定义绕过列表</option>
-        </select>
+          onChange={(v) => draft.set('mode', v as typeof mode)}
+          options={[
+            { value: 'inherit', label: '沿用 Windows 原值' },
+            { value: 'custom', label: '自定义绕过列表' },
+          ]}
+        />
       </label>
 
       {mode === 'custom' && (

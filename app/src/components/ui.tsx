@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { measureDropdown, useDismissablePopup } from '../lib/floating';
 import { Icon, type IconName } from './Icon';
 import type { DisplaySort } from '../client/settings';
 import { tip } from './Tooltip';
@@ -391,6 +393,242 @@ export function useSize<T extends HTMLElement>() {
 }
 
 /** Unified display-order selector shared by Nodes and Policies pages. */
+interface SelectOption<T extends string = string> {
+  value: T;
+  label: string;
+  disabled?: boolean;
+}
+
+/**
+ * First-class native Kat dropdown combobox (zero browser <select> element, so
+ * WebView2 can never spawn a conflicting native OS popup over our popover).
+ */
+export function Select<T extends string = string>({
+  value,
+  onChange,
+  options,
+  className = 'inp',
+  id,
+  disabled = false,
+  ariaLabel,
+  ariaInvalid,
+  ariaDescribedBy,
+}: {
+  value: T;
+  onChange: (next: T) => void;
+  options: readonly SelectOption<T>[];
+  className?: string;
+  id?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
+}) {
+  const listId = useId();
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [pos, setPos] = useState<ReturnType<typeof measureDropdown>>(null);
+
+  const selectedIndex = options.findIndex((o) => o.value === value);
+  const selectedLabel = selectedIndex >= 0 ? options[selectedIndex].label : (options[0]?.label ?? '');
+
+  const close = useCallback((refocus = false) => {
+    setOpen(false);
+    if (refocus && btnRef.current?.isConnected) {
+      btnRef.current.focus({ preventScroll: true });
+    }
+  }, []);
+
+  const openMenu = useCallback(() => {
+    const el = btnRef.current;
+    if (!el || disabled || !options.length) return;
+    const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 288 });
+    if (!measured) return;
+    setPos(measured);
+    setActive(selectedIndex >= 0 ? selectedIndex : Math.max(0, options.findIndex((o) => !o.disabled)));
+    setOpen(true);
+  }, [disabled, options, selectedIndex]);
+
+  useDismissablePopup(open, btnRef, popRef, () => close(false));
+
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && popRef.current?.contains(e.target)) return;
+      close(false);
+    };
+    document.addEventListener('scroll', onScroll, true);
+    return () => document.removeEventListener('scroll', onScroll, true);
+  }, [open, close]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (!btnRef.current?.isConnected) {
+      setOpen(false);
+      return;
+    }
+    popRef.current?.querySelector<HTMLElement>('.kat-opt.active')?.scrollIntoView({ block: 'nearest' });
+  }, [open, active]);
+
+  const step = (from: number, dir: 1 | -1) => {
+    for (let i = from + dir; i >= 0 && i < options.length; i += dir) {
+      if (!options[i].disabled) return i;
+    }
+    return from;
+  };
+
+  const commit = (idx: number) => {
+    const opt = options[idx];
+    if (!opt || opt.disabled) return;
+    close(true);
+    if (opt.value !== value) onChange(opt.value);
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
+    if (disabled || !options.length) return;
+    if (!open) {
+      if (e.key === ' ' || e.key === 'Enter' || e.key === 'F4' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) {
+        e.preventDefault();
+        openMenu();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const next = step(selectedIndex, 1);
+        if (next >= 0 && next !== selectedIndex) onChange(options[next].value);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const prev = step(selectedIndex < 0 ? options.length : selectedIndex, -1);
+        if (prev >= 0 && prev !== selectedIndex) onChange(options[prev].value);
+      }
+      return;
+    }
+    const handled = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    switch (e.key) {
+      case 'ArrowDown':
+        handled();
+        setActive((a) => step(a, 1));
+        return;
+      case 'ArrowUp':
+        handled();
+        if (e.altKey) commit(active);
+        else setActive((a) => step(a, -1));
+        return;
+      case 'Home':
+        handled();
+        setActive(step(-1, 1));
+        return;
+      case 'End':
+        handled();
+        setActive(step(options.length, -1));
+        return;
+      case 'PageDown':
+        handled();
+        setActive((a) => Math.min(options.length - 1, a + 8));
+        return;
+      case 'PageUp':
+        handled();
+        setActive((a) => Math.max(0, a - 8));
+        return;
+      case 'Enter':
+      case ' ':
+        handled();
+        commit(active);
+        return;
+      case 'Escape':
+        handled();
+        close(true);
+        return;
+      case 'Tab':
+        close(false);
+        return;
+    }
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const ch = e.key.toLowerCase();
+      const n = options.length;
+      for (let k = 1; k <= n; k++) {
+        const i = (active + k) % n;
+        if (!options[i].disabled && options[i].label.trim().toLowerCase().startsWith(ch)) {
+          handled();
+          setActive(i);
+          return;
+        }
+      }
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        id={id}
+        type="button"
+        role="combobox"
+        className={`${className} kat-select`}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
+        data-open={open ? '' : undefined}
+        onClick={() => (open ? close(true) : openMenu())}
+        onKeyDown={onKeyDown}
+      >
+        <span className="kat-select-label">{selectedLabel}</span>
+      </button>
+      {open && pos && createPortal(
+        <div
+          ref={popRef}
+          id={listId}
+          className={'kat-pop' + (pos.up ? ' up' : '')}
+          role="listbox"
+          aria-label={ariaLabel}
+          style={{
+            left: pos.left,
+            top: pos.top,
+            bottom: pos.bottom,
+            width: pos.width,
+            minWidth: pos.width,
+            maxHeight: pos.maxHeight,
+            maxWidth: window.innerWidth - pos.left - 10,
+          }}
+        >
+          {options.map((o, i) => (
+            <button
+              key={o.value}
+              type="button"
+              tabIndex={-1}
+              role="option"
+              aria-selected={i === selectedIndex}
+              disabled={o.disabled}
+              className={'kat-opt' + (i === active ? ' active' : '') + (i === selectedIndex ? ' cur' : '')}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseEnter={() => {
+                if (!o.disabled && active !== i) setActive(i);
+              }}
+              onClick={() => commit(i)}
+            >
+              <span {...tip(o.label, true)}>{o.label}</span>
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+const DISPLAY_SORT_OPTIONS: readonly SelectOption<DisplaySort>[] = [
+  { value: 'config', label: '配置顺序' },
+  { value: 'latency', label: '延迟' },
+  { value: 'name', label: '名称' },
+];
+
 export function DisplaySortSelect({
   value,
   onChange,
@@ -401,16 +639,13 @@ export function DisplaySortSelect({
   ariaLabel: string;
 }) {
   return (
-    <select
+    <Select
       className="inp sm display-sort"
-      aria-label={ariaLabel}
+      ariaLabel={ariaLabel}
       value={value}
-      onChange={(e) => onChange(e.target.value as DisplaySort)}
-    >
-      <option value="config">配置顺序</option>
-      <option value="latency">延迟</option>
-      <option value="name">名称</option>
-    </select>
+      onChange={onChange}
+      options={DISPLAY_SORT_OPTIONS}
+    />
   );
 }
 

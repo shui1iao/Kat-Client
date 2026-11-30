@@ -19,7 +19,15 @@ import (
 )
 
 // The test seam only replaces I/O, not conversion, ownership or commit logic.
-func (h *Host) fetchFull(ctx context.Context, url string, p *clientegress.Policy, limit int64) ([]byte, error) {
+func isTransientGatewayError(err error) bool {
+	var f *downloadFailure
+	if errors.As(err, &f) {
+		return f.status == 502 || f.status == 503 || f.status == 504
+	}
+	return false
+}
+
+func (h *Host) fetchFullOnce(ctx context.Context, url string, p *clientegress.Policy, limit int64) ([]byte, error) {
 	if h.fullFetch != nil {
 		return h.fullFetch(ctx, url, p, limit)
 	}
@@ -29,6 +37,29 @@ func (h *Host) fetchFull(ctx context.Context, url string, p *clientegress.Policy
 		return h.fetchKernelAsset(ctx, url, limit)
 	}
 	return fetchImportBounded(ctx, url, p, nil, limit)
+}
+
+func (h *Host) fetchFull(ctx context.Context, url string, p *clientegress.Policy, limit int64) ([]byte, error) {
+	backoffs := [2]time.Duration{350 * time.Millisecond, 900 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		b, err := h.fetchFullOnce(ctx, url, p, limit)
+		if err == nil {
+			return b, nil
+		}
+		lastErr = err
+		if attempt == len(backoffs) || ctx.Err() != nil || !isTransientGatewayError(err) {
+			return nil, err
+		}
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, lastErr
 }
 
 type mainRouteKey struct{}

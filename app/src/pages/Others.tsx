@@ -11,7 +11,7 @@ import { HotkeySettings } from '../components/HotkeySettings';
 import { SniffSettingsCard } from '../components/DnsTools';
 import { RoutingDatabases } from '../components/RoutingDatabases';
 import { Diagnostics } from '../components/Diagnostics';
-import { Card, Empty, Segmented, SettingSwitch, StableText } from '../components/ui';
+import { Card, Empty, Segmented, Select, SettingSwitch, StableText } from '../components/ui';
 import { KState } from '../components/labels';
 import { LocalError, Modal } from '../components/Editors';
 import { host } from '../client/ipc';
@@ -262,16 +262,17 @@ export function Settings({
                   <b>关闭窗口行为</b>
                   <small>点击右上角关闭按钮时的默认动作</small>
                 </span>
-                <select
+                <Select
                   className="inp set-inp-md"
-                  aria-label="关窗行为"
+                  ariaLabel="关窗行为"
                   disabled={!prefs}
                   value={prefs?.close_action ?? 'tray'}
-                  onChange={(e) => void c.setPreferences({ close_action: e.target.value as 'tray' | 'quit' })}
-                >
-                  <option value="tray">最小化到托盘</option>
-                  <option value="quit">恢复网络并退出</option>
-                </select>
+                  onChange={(v) => void c.setPreferences({ close_action: v as 'tray' | 'quit' })}
+                  options={[
+                    { value: 'tray', label: '最小化到托盘' },
+                    { value: 'quit', label: '恢复网络并退出' },
+                  ]}
+                />
               </label>
 
               <div className="set-row">
@@ -292,16 +293,17 @@ export function Settings({
                   <b>托盘图标左键点击</b>
                   <small>单击任务栏通知区域 Kat 图标的响应方式</small>
                 </span>
-                <select
+                <Select
                   className="inp set-inp-md"
-                  aria-label="托盘左击"
+                  ariaLabel="托盘左击"
                   disabled={!prefs}
                   value={extraPrefs?.tray_click ?? 'show'}
-                  onChange={(e) => void c.setPreferences({ tray_click: e.target.value as 'show' | 'toggle' })}
-                >
-                  <option value="show">显示窗口</option>
-                  <option value="toggle">显示 / 隐藏</option>
-                </select>
+                  onChange={(v) => void c.setPreferences({ tray_click: v as 'show' | 'toggle' })}
+                  options={[
+                    { value: 'show', label: '显示窗口' },
+                    { value: 'toggle', label: '显示 / 隐藏' },
+                  ]}
+                />
               </label>
 
               <div className="set-row">
