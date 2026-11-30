@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, Segmented, StableText } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, StableText } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle, Secret } from '../components/Editors';
@@ -38,7 +38,7 @@ export function Nodes({ c }: { c: Client }) {
   const [quickURL, setQuickURL] = useState('');
   const [showQuickURL, setShowQuickURL] = useState(true);
   const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('');
 
   const quickImport = async () => {
     const url = quickURL.trim();
@@ -91,14 +91,18 @@ export function Nodes({ c }: { c: Client }) {
     [subs, sourceCounts],
   );
   const sourceOptions = [
-    { value: 'all', label: `全部 ${rows.length}` },
     ...subSourceNames.map((sName) => ({
       value: 'sub:' + sName,
-      label: `${sName} ${sourceCounts.get(sName) ?? 0}`,
+      name: sName,
+      count: sourceCounts.get(sName) ?? 0,
     })),
-    ...(manualCount > 0 || subs.length > 0 ? [{ value: 'manual', label: `手动 ${manualCount}` }] : []),
+    ...(manualCount > 0 || subSourceNames.length === 0
+      ? [{ value: 'manual', name: '手动', count: manualCount }]
+      : []),
   ];
-  const activeFilter = sourceOptions.some((o) => o.value === sourceFilter) ? sourceFilter : 'all';
+  const activeFilter = sourceOptions.some((o) => o.value === sourceFilter)
+    ? sourceFilter
+    : (sourceOptions[0]?.value ?? 'manual');
 
   const protectedNames = useMemo(() => {
     const set = new Set<string>();
@@ -278,9 +282,6 @@ export function Nodes({ c }: { c: Client }) {
       <section className="card table-card" aria-label="节点列表">
         <div className="table-toolbar">
           <SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" />
-          {sourceOptions.length > 1 && (
-            <Segmented value={activeFilter} onChange={setSourceFilter} options={sourceOptions} />
-          )}
           <span className="sp" />
           <button
             type="button"
@@ -319,6 +320,28 @@ export function Nodes({ c }: { c: Client }) {
             添加节点
           </button>
         </div>
+
+        {sourceOptions.length > 0 && (
+          <div className="node-source-bar" role="tablist" aria-label="节点来源分类">
+            {sourceOptions.map((opt) => {
+              const on = opt.value === activeFilter;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  className={'node-source-tab' + (on ? ' on' : '')}
+                  {...tip(opt.name, true)}
+                  onClick={() => setSourceFilter(opt.value)}
+                >
+                  <span className="node-source-tab-name">{opt.name}</span>
+                  <span className="node-source-tab-count num">{opt.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="node-table-scroll" ref={nodeScrollRef}>
           <div className="live-node-head">

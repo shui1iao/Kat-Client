@@ -1604,6 +1604,9 @@
   align-items: stretch;
   gap: 12px;
   flex: none;
+  max-height: clamp(160px, 34vh, 308px);
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .sub-card {
@@ -4947,4 +4950,60 @@
   min-width: 84px;
   flex: none;
   justify-content: center;
+}
+
+/* Nodes Source Category Bar (dedicated scrollable row, never crowds toolbar actions) */
+.node-source-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  flex: none;
+}
+
+.node-source-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 26px;
+  max-width: 200px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--fs-data);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.node-source-tab:hover:not(.on) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.node-source-tab.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+.node-source-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-source-tab-count {
+  flex: none;
+  font-size: var(--fs-meta);
+  opacity: 0.78;
 }

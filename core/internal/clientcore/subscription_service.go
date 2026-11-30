@@ -108,8 +108,31 @@ const subscriptionASNURL = "https://raw.githubusercontent.com/P3TERX/GeoLite.mmd
 
 func rawJSON(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 func sameJSON(a, b []byte) bool {
+	if len(a) > 0 && bytes.Equal(a, b) && json.Valid(a) {
+		return true
+	}
 	var x, y any
 	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+func canonicalJSONKey(b []byte) (string, bool) {
+	var v any
+	if json.Unmarshal(b, &v) != nil {
+		return "", false
+	}
+	enc, err := json.Marshal(v)
+	if err != nil {
+		return "", false
+	}
+	return string(enc), true
+}
+
+func ruleConditionKey(a json.RawMessage) (string, bool) {
+	x := rawObject(a)
+	delete(x, "action")
+	delete(x, "outbound")
+	delete(x, "no_resolve")
+	return canonicalJSONKey(rawJSON(x))
 }
 func rawName(b []byte) string {
 	var n struct {

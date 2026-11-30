@@ -67,14 +67,27 @@ func removeOwned(all, owned []json.RawMessage, mutableGroup bool) ([]json.RawMes
 // A snapshot identifies an owned block only if its position is unique.
 // -1 means absent, -2 ambiguous; neither permits removing any matching block.
 func findRuleBlock(all, block []json.RawMessage) int {
-	if len(block) == 0 {
+	if len(block) == 0 || len(block) > len(all) {
 		return -1
+	}
+	bKeys := make([]string, len(block))
+	for i, r := range block {
+		k, ok := canonicalJSONKey(r)
+		if !ok {
+			return -1
+		}
+		bKeys[i] = k
+	}
+	aKeys := make([]string, len(all))
+	aValid := make([]bool, len(all))
+	for i, r := range all {
+		aKeys[i], aValid[i] = canonicalJSONKey(r)
 	}
 	found := -1
 	for i := 0; i+len(block) <= len(all); i++ {
 		ok := true
 		for j := range block {
-			if !sameJSON(all[i+j], block[j]) {
+			if !aValid[i+j] || aKeys[i+j] != bKeys[j] {
 				ok = false
 				break
 			}
