@@ -1,7 +1,7 @@
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub const MAX_FRAME: usize = 2 * 1024 * 1024;
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const MAX_INFLIGHT: usize = 16;
 pub const PUBLIC_METHODS: &[&str] = &[
     "routing.previewTarget", "hello", "document.get", "document.validate", "document.apply",
@@ -152,7 +152,7 @@ pub fn request_timeout(method:&str)->std::time::Duration{std::time::Duration::fr
  #[test]fn only_bounded_presentation_methods_are_added_without_network_authority(){
   use super::*;for m in ["icon.get","group.filter_preview"]{validate_public(m,&serde_json::json!({})).unwrap();assert_eq!(request_timeout(m).as_secs(),15);}
   for m in ["network.egress.set","network.proxy.set","icon.write","group.apply","file.read"]{assert!(validate_public(m,&Value::Null).is_err());}
-  assert_eq!(PUBLIC_METHODS.len(),36);assert!(PUBLIC_METHODS.contains(&"dns.cache.clear"));assert!(PUBLIC_METHODS.contains(&"diagnostics.network"));assert_eq!(MAX_FRAME,2*1024*1024);assert_eq!(MAX_INFLIGHT,16);
+  assert_eq!(PUBLIC_METHODS.len(),36);assert!(PUBLIC_METHODS.contains(&"dns.cache.clear"));assert!(PUBLIC_METHODS.contains(&"diagnostics.network"));assert_eq!(MAX_FRAME,16*1024*1024);assert_eq!(MAX_INFLIGHT,16);
  }
 }
 

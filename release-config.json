@@ -1,10 +1,10 @@
 {
-  "client_version": "0.2.43",
-  "core_version": "0.8.28",
-  "sequence": 1795969000,
-  "client_sequence": 1795969000,
-  "core_sequence": 1795968000,
-  "previous_client_version": "0.2.42",
-  "previous_core_version": "0.8.27",
-  "previous_sequence": 1795959000
+  "client_version": "0.2.44",
+  "core_version": "0.8.29",
+  "sequence": 1795979000,
+  "client_sequence": 1795979000,
+  "core_sequence": 1795978000,
+  "previous_client_version": "0.2.43",
+  "previous_core_version": "0.8.28",
+  "previous_sequence": 1795969000
 }

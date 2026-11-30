@@ -144,7 +144,7 @@ func TestImportResponseBudget(t *testing.T) {
 	h := newHost(t)
 	var b strings.Builder
 	b.WriteString("proxies:\n")
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 800; i++ {
 		fmt.Fprintf(&b, " - {name: node%d, type: ss, server: 127.0.0.1, port: 1, cipher: aes-128-gcm, password: '%s'}\n", i, strings.Repeat("<", 4096))
 	}
 	params, _ := json.Marshal(map[string]any{"text": b.String()})

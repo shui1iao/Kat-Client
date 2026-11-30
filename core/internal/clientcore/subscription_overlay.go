@@ -1058,6 +1058,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 			}
 		}
 	}
+	h.externalizeInactiveSnapshots(base, subs)
 	dehydrateInactiveSubscriptions(subs)
 	root["kernel"] = rawJSON(kernel)
 	root["subscriptions"] = rawJSON(subs)

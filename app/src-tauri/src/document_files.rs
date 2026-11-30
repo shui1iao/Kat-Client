@@ -1,11 +1,11 @@
 //! Bounded native document import/export; no local snapshot collection.
 use crate::{document::DocumentFormat,error::{Error,Result},user_store::Store};
 use serde::Serialize;
-pub const LIMIT:usize=1024*1024;
+pub const LIMIT:usize=8*1024*1024;
 #[derive(Debug,Serialize)]pub struct ImportedDocument{pub text:String,pub filename:String,pub format:DocumentFormat}
 #[derive(Debug,Serialize)]pub struct Saved{pub saved:bool}
 #[derive(Debug,Serialize)]pub struct Opened{pub opened:bool}
-pub fn config_text(b:&[u8])->Result<String>{if b.len()>LIMIT{return Err(Error::new("FILE_LIMIT","Configuration exceeds 1 MiB"));}String::from_utf8(b.to_vec()).map_err(|_|Error::new("FILE_UTF8","Configuration must be UTF-8"))}
+pub fn config_text(b:&[u8])->Result<String>{if b.len()>LIMIT{return Err(Error::new("FILE_LIMIT","Configuration exceeds 8 MiB"));}String::from_utf8(b.to_vec()).map_err(|_|Error::new("FILE_UTF8","Configuration must be UTF-8"))}
 pub fn imported(selected:Option<(String,Vec<u8>)>)->Result<Option<ImportedDocument>>{
  selected.map(|(filename,b)|{let format=DocumentFormat::from_filename(&filename)?;Ok(ImportedDocument{format,text:config_text(&b)?,filename})}).transpose()
 }

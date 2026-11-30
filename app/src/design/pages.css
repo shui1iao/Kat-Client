@@ -3223,12 +3223,12 @@
 
 .cfg-editor-tb {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  min-height: 44px;
-  padding: 8px 10px 8px 16px;
+  gap: 10px;
+  height: 46px;
+  padding: 0 10px 0 16px;
   border-bottom: 1px solid var(--line);
   flex: none;
 }
@@ -3249,10 +3249,10 @@
 
 .cfg-editor-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .editor {
@@ -4872,7 +4872,10 @@
 }
 
 .sub-viewer-empty {
-  padding: 36px 16px;
+  height: min(58vh, 500px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   color: var(--text-3);
   font-size: var(--fs-body);

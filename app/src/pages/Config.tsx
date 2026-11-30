@@ -196,6 +196,11 @@ export function Config({ c }: { c: Client }) {
   };
 
   const locate = (path: readonly string[]) => {
+    if (!path.length) {
+      editorRef.current?.scrollToLine(0, viewMode === 'json');
+      setHl(0);
+      return;
+    }
     const offset = locatePath(activeText, activeFormat, path);
     const idx = offset < 0 ? -1 : activeText.slice(0, offset).split('\n').length - 1;
     if (idx < 0) return;
@@ -204,27 +209,19 @@ export function Config({ c }: { c: Client }) {
   };
 
   const errLine = viewMode === 'json' && !parsed.ok ? parsed.line : null;
-  const outlineDoc = viewMode === 'mihomo' ? mihomoDoc : v;
+  const outlineDoc = mihomoDoc;
+  const isMihomo = viewMode === 'mihomo';
   const sections: { key: string; path: readonly string[]; label: string; count?: number; icon: IconName }[] = outlineDoc
-    ? viewMode === 'mihomo'
-      ? [
-          { key: 'outbounds', path: ['proxies'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
-          { key: 'groups', path: ['proxy-groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
-          { key: 'rules', path: ['rules'], label: '分流规则', count: (outlineDoc.kernel.routing?.rules?.length ?? 0) + 1, icon: 'rules' },
-          ...(outlineDoc.kernel.rule_sets?.length
-            ? [{ key: 'rule_sets', path: ['rule-providers'] as const, label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'link' as IconName }]
-            : []),
-          ...(outlineDoc.kernel.dns?.servers?.length
-            ? [{ key: 'dns', path: ['dns'] as const, label: 'DNS 服务', count: outlineDoc.kernel.dns.servers.length, icon: 'route' as IconName }]
-            : []),
-        ]
-      : [
-          { key: 'client', path: ['client'], label: '系统设置', icon: 'settings' },
-          { key: 'outbounds', path: ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
-          { key: 'groups', path: ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
-          { key: 'rules', path: ['kernel', 'routing', 'rules'], label: '分流规则', count: outlineDoc.kernel.routing?.rules?.length ?? 0, icon: 'rules' },
-          { key: 'dns', path: ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'route' },
-        ]
+    ? [
+        { key: 'client', path: isMihomo ? [] : ['client'], label: '系统设置', icon: 'settings' },
+        { key: 'outbounds', path: isMihomo ? ['proxies'] : ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
+        { key: 'groups', path: isMihomo ? ['proxy-groups'] : ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
+        { key: 'rules', path: isMihomo ? ['rules'] : ['kernel', 'routing', 'rules'], label: '分流规则', count: outlineDoc.kernel.routing?.rules?.length ?? 0, icon: 'rules' },
+        ...(outlineDoc.kernel.rule_sets?.length
+          ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'link' as IconName }]
+          : []),
+        { key: 'dns', path: isMihomo ? ['dns'] : ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'route' },
+      ]
     : [];
 
   const fileLabel = c.doc.dirty
@@ -250,9 +247,7 @@ export function Config({ c }: { c: Client }) {
               tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
               label={c.doc.saved === null ? '未连接' : !parsed.ok ? '语法错误' : coreDirty ? '未保存' : '已保存'}
             />
-            <span className="num">
-              {lineCount} 行 · {viewMode === 'mihomo' ? 'Mihomo YAML' : 'JSON'}
-            </span>
+            <span className="num">{lineCount} 行</span>
           </div>
         </div>
         {outlineDoc && (
@@ -345,19 +340,15 @@ export function Config({ c }: { c: Client }) {
             {...tip(!parsed.ok ? `第 ${parsed.line + 1} 行：${parsed.error}` : undefined)}
           >
             {c.doc.saved === null ? (
-              <span>未连接配置文档</span>
-            ) : viewMode === 'mihomo' ? (
-              <span>
-                ● 当前生效配置（Mihomo 格式 · 仅含系统设置、节点、策略组与规则）{coreDirty ? ' · JSON 草稿未保存' : ''}
-              </span>
-            ) : parsed.ok ? (
-              <span>
-                ● JSON 语法有效（仅含核心配置，已精简订阅内部快照）
-                {legacyYAML ? ' · 保存后将转为标准 JSON' : coreDirty ? ' · 按 Ctrl+S 保存更改' : ''}
+              <span className="ell">未连接配置文档</span>
+            ) : !parsed.ok ? (
+              <span className="ell">
+                ● 第 {parsed.line + 1} 行语法错误：{parsed.error}
               </span>
             ) : (
               <span className="ell">
-                ● 第 {parsed.line + 1} 行语法错误：{parsed.error}
+                ● {isMihomo ? '当前生效配置（Mihomo 只读视图）' : '核心配置（JSON 可编辑）'}
+                {legacyYAML ? ' · 保存后转为 JSON' : coreDirty ? ' · 按 Ctrl+S 保存' : ''}
               </span>
             )}
           </div>
@@ -374,63 +365,45 @@ export function Config({ c }: { c: Client }) {
                 setHl(null);
               }}
             />
-            {viewMode === 'mihomo' ? (
-              <>
-                {mihomoText && <CopyButton text={mihomoText} label="复制 YAML" copiedLabel="已复制" />}
-                {coreDirty && (
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    {...tip('快捷键 Ctrl+S')}
-                    disabled={!canSave}
-                    onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
-                  >
-                    <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
-                  </button>
-                )}
-              </>
-            ) : (
-              <>
-                {coreDraft && <CopyButton text={coreDraft} label="复制 JSON" copiedLabel="已复制" />}
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={!parsed.ok || c.doc.saving}
-                  onClick={() => {
-                    if (!parsed.ok) return;
-                    try {
-                      onEditCore(formatCoreJSON(coreDraft));
-                    } catch (e) {
-                      setSaveError(errorText(e, coreDraft));
-                    }
-                  }}
-                >
-                  格式化
-                </button>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={c.doc.saving || filesBusy || !coreDirty}
-                  onClick={() => {
-                    c.doc.cancel();
-                    setCoreDraft(baseCoreJSON);
-                    setHl(null);
-                    setSaveError('');
-                  }}
-                >
-                  取消更改
-                </button>
-                <button
-                  type="button"
-                  className="btn sm primary"
-                  {...tip('快捷键 Ctrl+S')}
-                  disabled={!canSave}
-                  onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
-                >
-                  <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
-                </button>
-              </>
-            )}
+            <CopyButton text={activeText} label="复制" copiedLabel="已复制" />
+            <button
+              type="button"
+              className="btn sm"
+              {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
+              disabled={isMihomo || !parsed.ok || c.doc.saving}
+              onClick={() => {
+                if (isMihomo || !parsed.ok) return;
+                try {
+                  onEditCore(formatCoreJSON(coreDraft));
+                } catch (e) {
+                  setSaveError(errorText(e, coreDraft));
+                }
+              }}
+            >
+              格式化
+            </button>
+            <button
+              type="button"
+              className="btn sm"
+              disabled={c.doc.saving || filesBusy || !coreDirty}
+              onClick={() => {
+                c.doc.cancel();
+                setCoreDraft(baseCoreJSON);
+                setHl(null);
+                setSaveError('');
+              }}
+            >
+              取消更改
+            </button>
+            <button
+              type="button"
+              className="btn sm primary"
+              {...tip('快捷键 Ctrl+S')}
+              disabled={!canSave}
+              onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
+            >
+              <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
+            </button>
           </div>
         </header>
 

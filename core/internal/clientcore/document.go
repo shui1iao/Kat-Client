@@ -22,8 +22,8 @@ import (
 	"unicode/utf8"
 )
 
-const MaxFrame = 2 << 20
-const maxDocument = 1 << 20
+const MaxFrame = 16 << 20
+const maxDocument = 8 << 20
 const initialDocument = `{"schema_version":1,"client":{"mode":"rule","global_group":"","probe_url":"https://www.gstatic.com/generate_204","http_port":7890,"socks_port":7891,"ipv6":false,"sniff":{"enabled":true,"override_destination":true}},"kernel":{}}` + "\n"
 
 type Error struct {

@@ -1010,6 +1010,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			}
 		}
 	}
+	h.externalizeInactiveSnapshots(base, subs)
 	dehydrateInactiveSubscriptions(subs)
 	root["subscriptions"] = rawJSON(subs)
 	if migrating {
@@ -1572,8 +1573,8 @@ func (h *Host) readSubscription(raw json.RawMessage) (any, *Error) {
 		return nil, fail("invalid_params", "id", "Unknown subscription")
 	}
 	h.hydrateSubscription(target)
-	const maxRawViewerBytes = 1200 << 10
-	const maxSnapshotViewerBytes = 700 << 10
+	const maxRawViewerBytes = 4 << 20
+	const maxSnapshotViewerBytes = 4 << 20
 	reply := subscriptionReadReply{
 		ID:      target.ID,
 		Name:    target.Name,
@@ -1675,5 +1676,51 @@ func dehydrateInactiveSubscriptions(subs []fullSubscription) {
 		if !subActive(*s) && s.SnapshotFile != nil && s.SnapshotFile.Path != "" {
 			s.Snapshot = newFullSnapshot()
 		}
+	}
+}
+
+func (h *Host) externalizeInactiveSnapshots(base document, subs []fullSubscription) {
+	for i := range subs {
+		s := &subs[i]
+		if subActive(*s) || snapshotIsEmpty(s.Snapshot) || (s.SnapshotFile != nil && s.SnapshotFile.Path != "") {
+			continue
+		}
+		snapBytes, err := json.Marshal(s.Snapshot)
+		if err != nil || len(snapBytes) == 0 {
+			continue
+		}
+		snapSum := sha256.Sum256(snapBytes)
+		snapHex := hex.EncodeToString(snapSum[:])
+		dirName := "subscription-" + snapHex
+		dir := filepath.Join(h.workspace, dirName)
+		snapPath := filepath.Join(dir, "snapshot.json")
+		if existing, rerr := readPrivate(snapPath, 16<<20); rerr == nil {
+			esum := sha256.Sum256(existing)
+			if hex.EncodeToString(esum[:]) == snapHex {
+				s.SnapshotFile = &subscriptionLocal{Path: snapPath, SHA256: snapHex, Updated: s.Updated}
+				continue
+			}
+		}
+		if _, stErr := userio.Lstat(dir); stErr == nil {
+			unique := sha256.Sum256(append(snapSum[:], []byte(subscriptionID())...))
+			dir = filepath.Join(h.workspace, "subscription-"+hex.EncodeToString(unique[:]))
+			snapPath = filepath.Join(dir, "snapshot.json")
+		}
+		if err := userio.Mkdir(dir, 0700); err != nil {
+			continue
+		}
+		if err := secureWorkspace(dir); err != nil {
+			_ = userio.RemoveAll(dir)
+			continue
+		}
+		if err := exclusiveDocumentWrite(snapPath, snapBytes); err != nil {
+			_ = userio.RemoveAll(dir)
+			continue
+		}
+		if err := exclusiveDocumentWrite(filepath.Join(dir, acceptedResourceMarker), []byte("Kat accepted resources\n")); err != nil {
+			_ = userio.RemoveAll(dir)
+			continue
+		}
+		s.SnapshotFile = &subscriptionLocal{Path: snapPath, SHA256: snapHex, Updated: s.Updated}
 	}
 }

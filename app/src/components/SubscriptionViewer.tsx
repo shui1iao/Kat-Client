@@ -90,7 +90,7 @@ export function SubscriptionViewer({
           <CopyButton text={content} label="复制全文" copiedLabel="已复制" />
         ) : undefined
       }
-      footnote={metaParts.join(' · ')}
+      footnote={metaParts.length ? metaParts.join(' · ') : (s.active !== false ? '使用中' : '未启用')}
     >
       <div className="sub-viewer-bar">
         <SearchInput
@@ -117,22 +117,18 @@ export function SubscriptionViewer({
         )}
       </div>
 
-      {data && !data.has_raw && (
-        <div className="sub-viewer-banner warn" role="status">
-          <Icon name="info" size={14} />
-          <span>此订阅由旧版本导入，未留存原始订阅文件；当前展示已保存的解析快照，下次更新成功后将原样保留原始文件。</span>
-        </div>
-      )}
-
-      {data?.has_raw && (
-        <div className="sub-viewer-banner" role="status">
-          <Icon name="doc" size={14} />
-          <span>
-            原始订阅文件（原封不动 · 只读）；修改后当前生效的配置请在左侧「配置」页查看。
-            {data.raw_truncated ? `（文件较大，当前仅预览前 ${showBytes(content.length)} / 共 ${showBytes(data.raw_bytes)}）` : ''}
-          </span>
-        </div>
-      )}
+      <div className={'sub-viewer-banner' + (data && !data.has_raw ? ' warn' : '')} role="status">
+        <Icon name={data && !data.has_raw ? 'info' : 'doc'} size={14} />
+        <span>
+          {loading
+            ? '正在加载原始订阅文件…'
+            : data && !data.has_raw
+              ? '此订阅由旧版本导入，未留存原始订阅文件；当前展示已保存的解析快照，下次更新成功后将原样保留原始文件。'
+              : `原始订阅文件（原封不动 · 只读）；修改后当前生效的配置请在左侧「配置」页查看。${
+                  data?.raw_truncated ? `（文件较大，当前仅预览前 ${showBytes(content.length)} / 共 ${showBytes(data.raw_bytes)}）` : ''
+                }`}
+        </span>
+      </div>
 
       <LocalError text={error} />
 
