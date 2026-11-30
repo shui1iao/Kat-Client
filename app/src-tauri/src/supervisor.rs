@@ -23,7 +23,11 @@ fn update_error(code:&str,message:&str)->Error{Error::new(code,message)}
 fn update_in_progress()->Error{update_error("CORE_UPDATE_IN_PROGRESS","Core requests are paused for update")}
 // At most one original mutating request survives a transport deadline. This is
 // private bounded in-memory tracking, not a new IPC cancellation/transaction API.
-struct MutationFlight { terminal: AtomicBool }
+struct MutationFlight {
+    terminal: AtomicBool,
+    uncertain: AtomicBool,
+    done: tokio::sync::Notify,
+}
 pub fn mutation_uncertain()->Error{Error::new("CORE_MUTATION_UNCERTAIN","内核变更结果尚未确认，请等待状态核对，暂勿重复保存或切换网络")}
 fn tracked_mutation(method:&str)->bool{matches!(method,"document.apply"|"core.start"|"core.stop"|"network.tun.disable"|"network.tun.prepare"|"network.tun.commit"|"core.reload"|"network.egress.set"|"network.egress.pause")}
 impl Inner {
@@ -230,7 +234,28 @@ impl Supervisor {
         if self.0.mutation.lock().unwrap().is_some(){return Err(mutation_uncertain());}Ok(())
     }
     async fn stable_document(&self,params:Value,timeout:Duration)->Result<Value>{
-        let Some(flight)=self.0.mutation.lock().unwrap().clone()else{return self.request_raw("document.get",params,Some(timeout)).await;};
+        let deadline=tokio::time::Instant::now()+timeout;
+        let flight=loop{
+            let cur=self.0.mutation.lock().unwrap().clone();
+            let Some(flight)=cur else{
+                let rem=deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_millis(1));
+                return self.request_raw("document.get",params,Some(rem)).await;
+            };
+            // A normal in-flight mutation (e.g. startup core.start or TUN restore) has not timed out;
+            // wait cleanly for it to finish instead of surfacing a false CORE_MUTATION_UNCERTAIN error.
+            if !flight.uncertain.load(Ordering::Acquire) && !flight.terminal.load(Ordering::Acquire) {
+                let notified=flight.done.notified();
+                if flight.uncertain.load(Ordering::Acquire) || flight.terminal.load(Ordering::Acquire) {
+                    continue;
+                }
+                let rem=deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() || tokio::time::timeout(rem, notified).await.is_err() {
+                    return Err(mutation_uncertain());
+                }
+                continue;
+            }
+            break flight;
+        };
         if !flight.terminal.load(Ordering::Acquire){return Err(mutation_uncertain());}
         let _serial=self.0.reconcile.try_lock().map_err(|_|mutation_uncertain())?;
         {let pending=self.0.mutation.lock().unwrap();if pending.as_ref().is_none_or(|p|!Arc::ptr_eq(p,&flight)){return Err(mutation_uncertain());}}
@@ -241,7 +266,8 @@ impl Supervisor {
             let valid=status_local_ready(&status);
             if !valid{return Err(mutation_uncertain());}Ok(saved)
         };
-        let saved=tokio::time::timeout(timeout,reconcile).await.map_err(|_|mutation_uncertain())??;
+        let rem=deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_millis(1));
+        let saved=tokio::time::timeout(rem,reconcile).await.map_err(|_|mutation_uncertain())??;
         let mut pending=self.0.mutation.lock().unwrap();if pending.as_ref().is_some_and(|p|Arc::ptr_eq(p,&flight)){pending.take();}Ok(saved)
     }
     pub fn set_mutation_hard_timeout(&self, timeout: Duration) {
@@ -250,7 +276,7 @@ impl Supervisor {
     }
     async fn request_mutation(&self,method:&str,params:Value,timeout:Duration)->Result<Value>{
         self.ensure_mutation_settled().await?;
-        let flight=Arc::new(MutationFlight{terminal:AtomicBool::new(false)});
+        let flight=Arc::new(MutationFlight{terminal:AtomicBool::new(false),uncertain:AtomicBool::new(false),done:tokio::sync::Notify::new()});
         {let mut pending=self.0.mutation.lock().unwrap();if self.0.update.load(Ordering::Acquire){return Err(update_in_progress());}if pending.is_some(){return Err(mutation_uncertain());}*pending=Some(flight.clone());}
         let core=self.clone();let method=method.to_owned();let done=flight.clone();let(tx,rx)=oneshot::channel();
         let hard_timeout=Duration::from_millis(self.0.mutation_hard_timeout_ms.load(Ordering::Acquire).max(1)).max(timeout);
@@ -266,15 +292,29 @@ impl Supervisor {
                     if pending.as_ref().is_some_and(|p|Arc::ptr_eq(p,&done)){pending.take();}
                 }
                 done.terminal.store(true,Ordering::Release);
+                done.done.notify_waiters();
                 let _=tx.send(Err(stalled));
                 return;
             }
             done.terminal.store(true,Ordering::Release);
             let _=tx.send(result);
+            // Notify waiters only after rx has been signaled; for normal completion the caller
+            // clears self.0.mutation right below and also notifies waiters.
+            if done.uncertain.load(Ordering::Acquire) {
+                done.done.notify_waiters();
+            }
         });
         match tokio::time::timeout(timeout,rx).await{
-            Ok(Ok(result))=>{let mut pending=self.0.mutation.lock().unwrap();if pending.as_ref().is_some_and(|p|Arc::ptr_eq(p,&flight)){pending.take();}result},
-            Ok(Err(_))|Err(_)=>Err(mutation_uncertain()),
+            Ok(Ok(result))=>{
+                {let mut pending=self.0.mutation.lock().unwrap();if pending.as_ref().is_some_and(|p|Arc::ptr_eq(p,&flight)){pending.take();}}
+                flight.done.notify_waiters();
+                result
+            },
+            Ok(Err(_))|Err(_)=>{
+                flight.uncertain.store(true,Ordering::Release);
+                flight.done.notify_waiters();
+                Err(mutation_uncertain())
+            },
         }
     }
     async fn request_raw(&self, method:&str,params:Value,timeout:Option<Duration>)->Result<Value>{

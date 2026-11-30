@@ -378,17 +378,19 @@ pub fn check(app: tauri::AppHandle) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move || {
         let s = app.state::<State>();
         let current = crate::windows::update_install::current_versions();
-        let transport = tauri::async_runtime::block_on(
-            app.state::<Host>()
-                .network
-                .update_transport_snapshot(deadline),
-        );
+        let acquire_session = |dl: Instant| {
+            let t = tauri::async_runtime::block_on(
+                app.state::<Host>().network.update_transport_snapshot(dl),
+            );
+            let sess = t
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|tr| s.checker.for_transport(tr.clone(), dl).map_err(err));
+            (t, sess)
+        };
+        let (mut transport, mut session) = acquire_session(deadline);
         s.transport_wait
             .store(transport.is_err(), Ordering::SeqCst);
-        let session = transport
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|t| s.checker.for_transport(t.clone(), deadline).map_err(err));
         let mut results = Vec::new();
         for kind in [UpdateKind::Client, UpdateKind::Core] {
             let busy = {
@@ -406,22 +408,46 @@ pub fn check(app: tauri::AppHandle) -> Result<()> {
                 continue;
             }
             emit(&app);
-            let result = current.as_ref().map_err(Clone::clone).and_then(|c| {
+            let mut result = current.as_ref().map_err(Clone::clone).and_then(|c| {
                 session
                     .as_ref()
                     .map_err(Clone::clone)
                     .and_then(|checker| checker.check(kind, c).map_err(err))
             });
+            // If egress rotated while checking (e.g. startup/node switch), re-acquire latest snapshot once silently.
+            if result
+                .as_ref()
+                .err()
+                .is_some_and(|e| e.code == "UPDATE_TRANSPORT_CHANGED")
+            {
+                let (nt, ns) = acquire_session(deadline);
+                transport = nt;
+                session = ns;
+                s.transport_wait
+                    .store(transport.is_err(), Ordering::SeqCst);
+                result = current.as_ref().map_err(Clone::clone).and_then(|c| {
+                    session
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|checker| checker.check(kind, c).map_err(err))
+                });
+            }
             results.push((kind, result));
         }
         for (kind, result) in results {
             let mut items = s.items.lock().unwrap();
             let i = items.iter_mut().find(|i| i.row.kind == kind).unwrap();
-            let publication = session
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|checker| checker.publication_guard().map_err(err));
-            let result = publication.as_ref().map_err(Clone::clone).and_then(|_| result);
+            // A signed manifest verified by Ed25519 remains valid even if the user switched nodes
+            // while checking; only surface transport_changed when the check itself failed.
+            let result = if result.is_ok() {
+                result
+            } else {
+                let publication = session
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|checker| checker.publication_guard().map_err(err));
+                publication.as_ref().map_err(Clone::clone).and_then(|_| result)
+            };
             let mut notify = None;
             match result {
                 Ok(CheckOutcome::Available { offer, message }) => {
@@ -477,7 +503,6 @@ pub fn check(app: tauri::AppHandle) -> Result<()> {
                     i.row.downloaded = false;
                 }
             }
-            drop(publication);
             drop(items);
             if let Some(digest) = notify {
                 let mut saved = s.saved.lock().unwrap();
@@ -519,19 +544,12 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
             .offer
             .clone()
             .ok_or_else(|| Error::new("UPDATE_STALE", "缺少已校验更新信息"))?;
-        let transport = i.transport.clone();
-        if let Some(ref t) = transport {
-            t.ensure_current().map_err(err)?;
-        }
         i.cancel.store(false, Ordering::SeqCst);
         i.row.phase = "downloading".into();
-        i.row.message = match &transport {
-            Some(t) => format!("下载中（{}）", t.description()),
-            None => "准备下载中…".into(),
-        };
+        i.row.message = "准备下载中…".into();
         i.row.received = 0;
         i.row.total = Some(offer.manifest().asset.bytes);
-        (i.row.kind, offer, transport, i.cancel.clone())
+        (i.row.kind, offer, None::<UpdateTransport>, i.cancel.clone())
     };
     emit(&app);
     let deadline = Instant::now() + Duration::from_secs(600);
@@ -545,16 +563,9 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
                     .network
                     .update_transport_snapshot(deadline),
             )?;
-            if let Some(ref orig) = offered_transport {
-                orig.ensure_current().map_err(err)?;
-                if !transport.same_snapshot(orig) {
-                    return Err(Error::new(
-                        "UPDATE_STALE",
-                        "更新出口已变化，请重新检查；未自动切换出口",
-                    ));
-                }
-            } else {
-                active_transport = Some(transport.clone());
+            let _ = &offered_transport;
+            active_transport = Some(transport.clone());
+            {
                 let mut items = state.items.lock().unwrap();
                 if let Some(i) = items
                     .iter_mut()
@@ -563,9 +574,8 @@ pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
                     i.transport = Some(transport.clone());
                     i.row.message = format!("下载中（{}）", transport.description());
                 }
-                drop(items);
-                emit(&app);
             }
+            emit(&app);
             let checker = state
                 .checker
                 .for_transport(transport, deadline)

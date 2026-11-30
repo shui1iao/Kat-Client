@@ -122,10 +122,11 @@ async fn terminal_reply(s:&Supervisor){tokio::time::timeout(T,async{while s.pend
  let s=mutation_peer().await;let control=Arc::new(tokio::sync::Mutex::new(()));let lock=accepted_control(&control,"core.start").await;
  let c=s.clone();let mutation=tokio::spawn(async move{c.request("document.apply",json!({"text":"normal-startup"}),T).await});
  tokio::time::timeout(T,async{while s.pending()==0{tokio::task::yield_now().await;}}).await.unwrap();
- // This exact old unguarded admission caused the startup banner despite a normal bounded operation.
- assert_eq!(s.request_public("document.get",Value::Null,T).await.unwrap_err().code,"CORE_MUTATION_UNCERTAIN");
+ // A normal in-flight mutation (not timed out) must wait cleanly on document.get without surfacing a false CORE_MUTATION_UNCERTAIN.
+ let c_wait=s.clone();let unguarded_read=tokio::spawn(async move{c_wait.request_public("document.get",Value::Null,T).await});
  let c=s.clone();let gate=control.clone();let read=tokio::spawn(async move{let _control=accepted_control(&gate,"document.get").await;c.request_public("document.get",Value::Null,T).await});
  tokio::task::yield_now().await;assert!(!read.is_finished());mutation.await.unwrap().unwrap();drop(lock);
+ assert_eq!(unguarded_read.await.unwrap().unwrap()["text"],"normal-startup");
  assert_eq!(read.await.unwrap().unwrap()["text"],"normal-startup");
  // A real deadline still rejects even after Host.control is released; no acknowledgement bypass.
  let lock=accepted_control(&control,"document.apply").await;
