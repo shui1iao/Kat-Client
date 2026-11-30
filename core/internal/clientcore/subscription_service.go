@@ -815,6 +815,8 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			Interval int64
 		}{rs.URL, updated, int64(rs.Interval.Value() / time.Second)}
 	}
+	sharedDBBytes := map[string][]byte{}
+	sharedDBPaths := map[string]string{}
 	for _, res := range []struct {
 		key, url, file string
 		needed         bool
@@ -822,36 +824,26 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		if !res.needed {
 			continue
 		}
+		// 1. Prefer already-present valid global shared database in workspace/databases/.
+		if sp, _, _, exists := h.statSharedDB(res.key); exists {
+			if content, rerr := readSubscriptionResource(sp, 64<<20); rerr == nil && validateSubscriptionDB(res.key, content) == nil {
+				sharedDBPaths[res.key] = sp
+				continue
+			}
+		}
+		// 2. Else if kernel already references an existing local DB, validate & migrate it into shared databases/.
 		var content []byte
 		var err error
-		ownedDB := false
-		if old != nil {
-			var prior json.RawMessage
-			if res.key == "geoip" {
-				prior = old.Snapshot.GeoIP
-			} else {
-				prior = old.Snapshot.ASN
-			}
-			ownedDB = len(prior) > 0 && sameJSON(prior, kernelRaw[res.key]) && old.Resources[res.url].Path != ""
-		}
-		if b := kernelRaw[res.key]; b != nil && !ownedDB {
+		source, stage := "download", "connect"
+		if kb := kernelRaw[res.key]; kb != nil {
 			var g route.GeoIPOptions
-			if json.Unmarshal(b, &g) != nil {
+			if json.Unmarshal(kb, &g) != nil {
 				return nil, resourceError(ctx, res.key, 0, "local", "local_read", "invalid_format", nil)
 			}
+			source, stage = "local", "local_read"
 			content, err = readSubscriptionResource(g.Path, 64<<20)
 		} else {
-			var updated int64
-			content, updated, err = h.subscriptionResource(ctx, old, res.url, 7*24*time.Hour, policy, 64<<20)
-			localSources[res.file] = struct {
-				URL      string
-				Updated  int64
-				Interval int64
-			}{res.url, updated, int64(7 * 24 * time.Hour / time.Second)}
-		}
-		source, stage := "download", "connect"
-		if kernelRaw[res.key] != nil && !ownedDB {
-			source, stage = "local", "local_read"
+			content, _, err = h.subscriptionResource(ctx, old, res.url, 7*24*time.Hour, policy, 64<<20)
 		}
 		if err != nil {
 			return nil, resourceError(ctx, res.key, 0, source, stage, "unknown", err)
@@ -859,13 +851,11 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		if validateSubscriptionDB(res.key, content) != nil {
 			return nil, resourceError(ctx, res.key, 0, source, "format_check", "db_incompatible", nil)
 		}
-		if kernelRaw[res.key] == nil || ownedDB {
-			total += len(content)
-			if total > 96<<20 {
-				return nil, resourceError(ctx, res.key, 0, "download", "body_read", "total_size_limit", nil)
-			}
-			data[res.file] = content
+		total += len(content)
+		if total > 96<<20 {
+			return nil, resourceError(ctx, res.key, 0, "download", "body_read", "total_size_limit", nil)
 		}
+		sharedDBBytes[res.key] = content
 	}
 	for i, rs := range f.RuleSets {
 		if _, err := route.ValidateSubscriptionSetWithDependencies(rs, data[fmt.Sprintf("set-%d", i)], route.SubscriptionSetDependencies{GeoIP: f.NeedsGeoIP || kernelRaw["geoip"] != nil, ASN: f.NeedsASN || kernelRaw["asn"] != nil, Geosite: kernelRaw["geosite"] != nil}); err != nil {
@@ -931,14 +921,16 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		f.RuleSets[i].URL = ""
 		f.RuleSets[i].Interval = 0
 	}
-	for key, file := range map[string]string{"geoip": "country.mmdb", "asn": "asn.mmdb"} {
-		if data[file] != nil {
-			b := rawJSON(route.GeoIPOptions{Path: filepath.Join(dir, file)})
-			if key == "geoip" {
-				sub.Snapshot.GeoIP = b
-			} else {
-				sub.Snapshot.ASN = b
-			}
+	for key, content := range sharedDBBytes {
+		sp, serr := h.saveSharedDB(key, content)
+		if serr != nil {
+			return nil, resourceError(ctx, key, 0, "cache", "stage_write", "file_io", serr)
+		}
+		sharedDBPaths[key] = sp
+	}
+	for key, sp := range sharedDBPaths {
+		if len(kernelRaw[key]) == 0 || h.resourceDir(func() string { var g route.GeoIPOptions; _ = json.Unmarshal(kernelRaw[key], &g); return g.Path }()) != "" {
+			kernelRaw[key] = rawJSON(route.GeoIPOptions{Path: sp})
 		}
 	}
 	for _, o := range f.Outbounds {

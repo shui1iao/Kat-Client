@@ -4882,3 +4882,58 @@
   border: 1px dashed var(--line);
   border-radius: var(--r-sm);
 }
+
+/* Routing Databases Card (Settings) */
+.routing-db-card .sub-help {
+  margin: 0 0 10px;
+}
+
+.db-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.db-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.db-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.db-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.db-file {
+  font-size: var(--fs-data);
+  color: var(--text-3);
+}
+
+.db-desc {
+  margin: 0;
+  font-size: var(--fs-data);
+  color: var(--text-2);
+}
+
+.db-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: var(--fs-data);
+  color: var(--text-3);
+}

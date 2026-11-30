@@ -9,6 +9,7 @@ import { desktopExtras } from '../client/settings';
 import { NetworkSettings, TunExcludeSettings } from '../components/NetworkSettings';
 import { HotkeySettings } from '../components/HotkeySettings';
 import { SniffSettingsCard } from '../components/DnsTools';
+import { RoutingDatabases } from '../components/RoutingDatabases';
 import { Diagnostics } from '../components/Diagnostics';
 import { Card, Empty, Segmented, SettingSwitch, StableText } from '../components/ui';
 import { KState } from '../components/labels';
@@ -18,12 +19,13 @@ import { stateLabel } from '../client/types';
 import type { Client } from '../client/useClient';
 import type { Theme } from '../lib/theme';
 
-export type SettingsSection = 'general' | 'network' | 'dns' | 'kernel' | 'updates';
+export type SettingsSection = 'general' | 'network' | 'dns' | 'databases' | 'kernel' | 'updates';
 
 const SECTIONS: { value: SettingsSection; label: string }[] = [
   { value: 'general', label: '常规' },
   { value: 'network', label: '网络与测速' },
   { value: 'dns', label: '域名嗅探' },
+  { value: 'databases', label: '路由数据库' },
   { value: 'kernel', label: '内核与服务' },
   { value: 'updates', label: '更新与诊断' },
 ];
@@ -333,6 +335,11 @@ export function Settings({
           {/* 3. 域名嗅探 */}
           <div className="settings-group" data-sec-id="dns">
             <SniffSettingsCard c={c} />
+          </div>
+
+          {/* 4. 路由数据库 */}
+          <div className="settings-group" data-sec-id="databases">
+            <RoutingDatabases c={c} />
           </div>
 
           {/* 4. 内核与服务 */}

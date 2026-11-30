@@ -31,6 +31,31 @@ func (h *Host) listResources(raw json.RawMessage) (any, *Error) {
 			items = append(items, route.ResourceView{Kind: "asn", Name: "asn", State: "pending"})
 		}
 	}
+	hasKind := map[string]bool{}
+	for idx := range items {
+		if items[idx].Kind == "geoip" || items[idx].Kind == "asn" {
+			hasKind[items[idx].Kind] = true
+			if items[idx].State == "pending" {
+				if _, sz, mod, ok := h.statSharedDB(items[idx].Kind); ok {
+					items[idx].State = "ok"
+					szCopy, modCopy := sz, mod
+					items[idx].SizeBytes = &szCopy
+					items[idx].UpdatedAt = &modCopy
+				}
+			}
+		}
+	}
+	for _, dbKind := range []string{"geoip", "asn"} {
+		if hasKind[dbKind] {
+			continue
+		}
+		if _, sz, mod, ok := h.statSharedDB(dbKind); ok {
+			szCopy, modCopy := sz, mod
+			items = append(items, route.ResourceView{Kind: dbKind, Name: dbKind, State: "ok", SizeBytes: &szCopy, UpdatedAt: &modCopy})
+		} else {
+			items = append(items, route.ResourceView{Kind: dbKind, Name: dbKind, State: "missing"})
+		}
+	}
 	return map[string]any{"items": items}, nil
 }
 func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *Error) {
@@ -43,6 +68,26 @@ func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *
 	}
 	if p.Name == "" || p.Kind != "rule_set" && p.Kind != "geoip" && p.Kind != "asn" {
 		return nil, fail("invalid_params", "params", "Expected configured resource kind and name")
+	}
+	if (p.Kind == "geoip" || p.Kind == "asn") && p.Name == p.Kind {
+		// Use global shared database downloader when DB is absent or managed inside
+		// workspace databases/ or subscription-*; preserve explicit user custom local/URL paths.
+		h.mu.Lock()
+		useShared := true
+		if root, rerr := sourceJSON(h.doc); rerr == nil {
+			var opt route.GeoIPOptions
+			if json.Unmarshal(rawObject(root["kernel"])[p.Kind], &opt) == nil {
+				if opt.URL != "" {
+					useShared = false
+				} else if opt.Path != "" && opt.Path != h.sharedDBPath(p.Kind) && h.resourceDir(opt.Path) == "" {
+					useShared = false
+				}
+			}
+		}
+		h.mu.Unlock()
+		if useShared {
+			return h.refreshSharedDatabase(ctx, p.Kind)
+		}
 	}
 	h.mu.Lock()
 	s := h.server

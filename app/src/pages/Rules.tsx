@@ -142,7 +142,7 @@ export function Rules({
       void core<unknown>('resources.list')
         .then(normalizeResources)
         .then((r) => {
-          if (active()) setResItems(r.items);
+          if (active()) setResItems(r.items.filter((x) => x.kind === 'rule_set'));
         })
         .catch((e) => {
           if (active()) setResErrors([resourceRefreshError(e, false)]);
@@ -196,7 +196,7 @@ export function Rules({
           }
           try {
             const r = normalizeResources(await core<unknown>('resources.list'));
-            if (active()) setResItems(r.items);
+            if (active()) setResItems(r.items.filter((x) => x.kind === 'rule_set'));
           } catch (e) {
             messages.push(resourceRefreshError(e, false));
           }
@@ -356,7 +356,7 @@ export function Rules({
             onChange={switchView}
             options={[
               { value: 'rules', label: `规则 ${rules.length + 1}` },
-              { value: 'resources', label: `外部资源 ${resItems ? resItems.length : 0}` },
+              { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
             ]}
           />
 

@@ -87,7 +87,7 @@ export function Nodes({ c }: { c: Client }) {
   }, [rows]);
 
   const subSourceNames = useMemo(
-    () => [...new Set([...subs.map((s) => s.name), ...sourceCounts.keys()])],
+    () => [...new Set([...subs.filter((s) => s.active !== false).map((s) => s.name), ...sourceCounts.keys()])],
     [subs, sourceCounts],
   );
   const sourceOptions = [

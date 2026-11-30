@@ -568,11 +568,7 @@ func detachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, pr
 		routing["final"] = rawJSON(prior)
 	}
 	kernel["routing"] = rawJSON(routing)
-	for k, b := range map[string]json.RawMessage{"geoip": snap.GeoIP, "asn": snap.ASN} {
-		if len(b) > 0 {
-			delete(kernel, k)
-		}
-	}
+	// Shared GeoIP/ASN databases belong to the workspace, not one subscription.
 	return pos, nil
 }
 func attachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, position int) {
@@ -607,7 +603,7 @@ func attachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, po
 	}
 	kernel["routing"] = rawJSON(routing)
 	for k, b := range map[string]json.RawMessage{"geoip": snap.GeoIP, "asn": snap.ASN} {
-		if len(b) > 0 {
+		if len(b) > 0 && len(kernel[k]) == 0 {
 			kernel[k] = b
 		}
 	}
@@ -1117,6 +1113,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 			}
 		}
 	}
+	h.ensureKernelSharedDBs(kernel, subs)
 	h.externalizeInactiveSnapshots(base, subs)
 	dehydrateInactiveSubscriptions(subs)
 	root["kernel"] = rawJSON(kernel)
