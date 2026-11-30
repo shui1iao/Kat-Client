@@ -38,7 +38,6 @@ export function Nodes({ c }: { c: Client }) {
   const [quickURL, setQuickURL] = useState('');
   const [showQuickURL, setShowQuickURL] = useState(true);
   const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('');
 
   const quickImport = async () => {
     const url = quickURL.trim();
@@ -74,35 +73,7 @@ export function Nodes({ c }: { c: Client }) {
   const nodeScrollRef = useRef<HTMLDivElement>(null);
   const runtimeByName = useMemo(() => new Map((c.status?.nodes ?? []).map((x) => [x.name, x])), [c.status?.nodes]);
   const rows = useMemo(() => nodeRows(source, c.status?.nodes), [source, c.status?.nodes]);
-  const { manualCount, sourceCounts, existingNames } = useMemo(() => {
-    let mc = 0;
-    const counts = new Map<string, number>();
-    const names = new Set<string>();
-    for (const r of rows) {
-      names.add(r.name);
-      if (r.manual) mc += 1;
-      if (r.source && r.source !== '手动') counts.set(r.source, (counts.get(r.source) ?? 0) + 1);
-    }
-    return { manualCount: mc, sourceCounts: counts, existingNames: names };
-  }, [rows]);
-
-  const subSourceNames = useMemo(
-    () => [...new Set([...subs.filter((s) => s.active !== false).map((s) => s.name), ...sourceCounts.keys()])],
-    [subs, sourceCounts],
-  );
-  const sourceOptions = [
-    ...subSourceNames.map((sName) => ({
-      value: 'sub:' + sName,
-      name: sName,
-      count: sourceCounts.get(sName) ?? 0,
-    })),
-    ...(manualCount > 0 || subSourceNames.length === 0
-      ? [{ value: 'manual', name: '手动', count: manualCount }]
-      : []),
-  ];
-  const activeFilter = sourceOptions.some((o) => o.value === sourceFilter)
-    ? sourceFilter
-    : (sourceOptions[0]?.value ?? 'manual');
+  const existingNames = useMemo(() => new Set(rows.map((r) => r.name)), [rows]);
 
   const protectedNames = useMemo(() => {
     const set = new Set<string>();
@@ -128,8 +99,6 @@ export function Nodes({ c }: { c: Client }) {
         protectedNames,
       })
     ) return false;
-    if (activeFilter === 'manual' && !n.manual) return false;
-    if (activeFilter.startsWith('sub:') && n.source !== activeFilter.slice(4)) return false;
     if (!needle) return true;
     const label = c.label(n.name).toLowerCase();
     const proto = protocolInfo(n.type).label.toLowerCase();
@@ -320,28 +289,6 @@ export function Nodes({ c }: { c: Client }) {
             添加节点
           </button>
         </div>
-
-        {sourceOptions.length > 0 && (
-          <div className="node-source-bar" role="tablist" aria-label="节点来源分类">
-            {sourceOptions.map((opt) => {
-              const on = opt.value === activeFilter;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={on}
-                  className={'node-source-tab' + (on ? ' on' : '')}
-                  {...tip(opt.name, true)}
-                  onClick={() => setSourceFilter(opt.value)}
-                >
-                  <span className="node-source-tab-name">{opt.name}</span>
-                  <span className="node-source-tab-count num">{opt.count}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
 
         <div className="node-table-scroll" ref={nodeScrollRef}>
           <div className="live-node-head">

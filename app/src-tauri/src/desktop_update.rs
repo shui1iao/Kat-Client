@@ -987,19 +987,32 @@ pub async fn complete_pending(app: &tauri::AppHandle) -> Result<()> {
         ));
     }
     let h = app.state::<Host>();
-    let _health_control = tokio::time::timeout(Duration::from_secs(5), h.control.lock())
+    let _health_control = tokio::time::timeout(Duration::from_secs(20), h.control.lock())
         .await
         .map_err(|_| Error::new("UPDATE_BUSY", "网络操作进行中，请稍后重试确认"))?;
     let health = async {
         let h = app.state::<Host>();
         let core = h.core.as_ref().ok_or_else(|| h.core_error.clone())?;
+        // Allow freshly restarted core brief warm-up retries before judging EOF/health failure.
+        let mut hello_res = Err(Error::new("UPDATE_HEALTH", "更新后内核尚未就绪"));
+        for attempt in 0..6 {
+            if !matches!(*core.life().borrow(), crate::supervisor::Life::Exited(_)) {
+                hello_res = crate::lifecycle::trace("finalize.hello", core.hello()).await;
+                if hello_res.is_ok() {
+                    break;
+                }
+            }
+            if attempt < 5 {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
         if matches!(*core.life().borrow(), crate::supervisor::Life::Exited(_)) {
             return Err(Error::new(
                 "UPDATE_HEALTH",
                 "更新后内核连接已断开（EOF），不能视为健康",
             ));
         }
-        let hello = crate::lifecycle::trace("finalize.hello", core.hello()).await?;
+        let hello = hello_res?;
         let current = crate::lifecycle::trace("finalize.identity", async {
             crate::windows::update_install::current_versions()
         })
@@ -1054,6 +1067,26 @@ pub async fn complete_pending(app: &tauri::AppHandle) -> Result<()> {
     super::refresh_shell_icons();
     let s = app.state::<State>();
     *s.error.lock().unwrap() = String::new();
+    if let Ok(v) = crate::windows::update_install::current_versions() {
+        let mut items = s.items.lock().unwrap();
+        for item in items.iter_mut() {
+            let cur_ver = if item.row.kind == UpdateKind::Client {
+                v.app_version.clone()
+            } else {
+                v.core_version.clone()
+            };
+            item.row.current = cur_ver.clone();
+            if item.row.latest.as_deref() == Some(cur_ver.as_str()) {
+                item.row.phase = "current".into();
+                item.row.message = "已是最新版本".into();
+                item.row.offer = None;
+                item.row.downloaded = false;
+                item.offer = None;
+            }
+        }
+        drop(items);
+        let _ = persist(app);
+    }
     emit(app);
     Ok(())
 }

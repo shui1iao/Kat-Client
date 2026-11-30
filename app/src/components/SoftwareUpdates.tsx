@@ -141,7 +141,10 @@ export function useSoftwareUpdates(c: Client) {
   const refresh = useCallback(async () => {
     try {
       const next = normalizeUpdateState(await host<unknown>('update_state'));
-      if (alive.current) setData(next);
+      if (alive.current) {
+        setData(next);
+        if (!next.error && !next.confirmation?.pending) setError('');
+      }
     } catch (e) {
       if (alive.current) setError(errorText(e));
     }
@@ -332,7 +335,7 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
   return (
     <>
       {d?.confirmation?.pending && noticePos && createPortal(
-        <div className="toast show update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
+        <div className="toast update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
           <Icon name="info" size={16} />
           <span>
             {d.confirmation.message || '需要管理员确认才能完成更新'}
@@ -346,7 +349,7 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
       )}
 
       {d?.notice && firstOfferRow && noticePos && createPortal(
-        <div className="toast show update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
+        <div className="toast update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
           <Icon name="info" size={16} />
           <span>
             发现新版本 <b>{label(firstOfferRow.kind)} {firstOfferRow.latest}</b>

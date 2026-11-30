@@ -950,9 +950,11 @@
   gap: 10px;
   min-width: 0;
   margin: 0 0 12px;
-  padding: 7px 8px 7px 14px;
+  padding: 8px 10px 8px 14px;
+  border: 1px solid color-mix(in srgb, var(--bad) 22%, transparent);
   border-radius: var(--r-ctl);
-  background: var(--bad-soft);
+  background: color-mix(in srgb, var(--bad) 8%, var(--card));
+  box-shadow: var(--shadow-card);
   font-size: var(--fs-body);
 }
 .workspace.is-capped .core-fault {

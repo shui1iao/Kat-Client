@@ -1,13 +1,27 @@
+import { useEffect, useState } from 'react';
 import { tip } from './Tooltip';
 import type { Client } from '../client/useClient';
 
 /**
  * Shown on every page while the core cannot be reached (IPC failure, invalid
- * status reply). A core that is merely stopped never shows this banner.
- * The reason is the already-sanitised client error text.
+ * status reply). A core that is merely stopped, starting, or restarting never
+ * shows this banner.
  */
 export function CoreFaultBanner({ c }: { c: Client }) {
-  if (!c.coreUnreachable) return null;
+  const [startupGrace, setStartupGrace] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setStartupGrace(false), 3500);
+    return () => window.clearTimeout(t);
+  }, []);
+
+  const starting =
+    c.kernelRestarting ||
+    c.appRestarting ||
+    c.busy.has('core') ||
+    c.busy.has('connect') ||
+    c.status?.runtime.state === 'starting';
+
+  if (startupGrace || starting || !c.coreUnreachable) return null;
   const reason = c.statusError || c.error || '内核没有响应状态请求';
   const retrying = c.busy.has('connect');
   return (

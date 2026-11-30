@@ -776,12 +776,13 @@ select.inp.sm.conn-proc-select {
 }
 
 .form-error {
-  padding: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--bad) 22%, transparent);
   border-radius: var(--r-ctl);
-  background: var(--bad-soft);
+  background: color-mix(in srgb, var(--bad) 8%, var(--card));
   color: var(--bad);
   font-size: var(--fs-meta);
-  line-height: 1.45;
+  line-height: 1.5;
 }
 
 .form-error.is-inset {
@@ -1360,8 +1361,33 @@ input[type="checkbox"]:disabled {
   animation: kat-fade-out 90ms var(--ease) forwards;
 }
 
+.toast {
+  position: fixed;
+  z-index: 1150;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pop);
+  background: var(--pop);
+  backdrop-filter: blur(20px) saturate(200%);
+  box-shadow: var(--shadow-pop);
+  color: var(--text);
+  font-size: var(--fs-data);
+  line-height: 1.4;
+  pointer-events: none;
+  animation: kat-pop-in 150ms var(--ease);
+}
+
 .toast.update-notice {
   pointer-events: auto;
+}
+
+.toast.update-notice > svg {
+  flex: none;
+  color: var(--accent);
 }
 
 /* ---------- Rendering fault fallback (page-scoped, shell stays alive) ---------- */

@@ -229,7 +229,18 @@ export function Diagnostics({
               </div>
             </div>
           )}
-          {(data.errors ?? []).length > 0 && <LocalError text={(data.errors ?? []).map((code) => errorText(code)).join(' ')} spaced raw />}
+          {(data.errors ?? []).length > 0 && (
+            <div className="diag-err-strip" role="status">
+              <span className="diag-err-title">历史异常记录</span>
+              <div className="diag-err-tags">
+                {(data.errors ?? []).map((code) => (
+                  <span key={code} className="diag-err-chip" {...tip(code, true)}>
+                    {errorText(code)}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {showEvents && (
             <div className="events-table">
               <div className="safe-log-list">
