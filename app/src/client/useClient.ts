@@ -64,6 +64,43 @@ function mainWindowHidden(): boolean {
 }
 /** Hidden windows keep a slow status heartbeat (tray snapshot, auto-recovery) instead of the 2 s poll. */
 export const HIDDEN_POLL_MS = 10000;
+/** Independent ~2 s cadence for runtime.memory_bytes display (with 200 ms jitter tolerance for the 2 s poll). */
+export const MEMORY_DISPLAY_INTERVAL_MS = 1800;
+export interface MemoryDisplayState {
+  value: number | null;
+  at: number;
+  pid: number | null;
+}
+export function nextMemoryDisplay(
+  prev: MemoryDisplayState,
+  status: CoreStatus,
+  now: number,
+  intervalMs = MEMORY_DISPLAY_INTERVAL_MS,
+): { state: MemoryDisplayState; status: CoreStatus } {
+  if (status.runtime.state !== 'running') {
+    return { state: { value: null, at: 0, pid: null }, status };
+  }
+  const raw = status.runtime.memory_bytes;
+  const valid = typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? raw : null;
+  const pid = status.runtime.pid ?? null;
+  if (valid === null) {
+    return { state: { value: null, at: 0, pid }, status };
+  }
+  const pidChanged = prev.pid !== null && pid !== null && prev.pid !== pid;
+  if (prev.value === null || pidChanged || now < prev.at || now - prev.at >= intervalMs) {
+    return { state: { value: valid, at: now, pid }, status };
+  }
+  if (prev.value === raw) {
+    return { state: prev, status };
+  }
+  return {
+    state: prev,
+    status: {
+      ...status,
+      runtime: { ...status.runtime, memory_bytes: prev.value },
+    },
+  };
+}
 function watchMainWindowHidden(subscribe: typeof listen = listen, root?: { dataset?: DOMStringMap | Record<string, string | undefined> } | null) {
   applyMainWindowHidden(false, root);
   let live = true, stop: (() => void) | undefined;
@@ -196,15 +233,21 @@ export function useClient() {
   const reviewRef=useRef(subscriptionReviews);reviewRef.current=subscriptionReviews;
 
   const statusRequest = useRef(0), networkRequest = useRef(0);
+  const memoryDisplay = useRef<MemoryDisplayState>({ value: null, at: 0, pid: null });
   const reconciliation = useRef<Promise<void> | null>(null);
   const active = (life: number) => mounted.current && lifetime.current === life;
   const observeUncertain = (e: unknown, revision = doc.revision) => { if (isMutationUncertain(e)) doc.markUncertain(revision); };
+  function stabilizeMemory(s: CoreStatus): CoreStatus {
+    const next = nextMemoryDisplay(memoryDisplay.current, s, Date.now());
+    memoryDisplay.current = next.state;
+    return next.status;
+  }
   async function refreshStatus() {
     const request=++statusRequest.current, life=lifetime.current;let s:CoreStatus;
     try {
       s=normalizeStatus(await core<unknown>('status'));
       if(s.runtime.state==='running'){
-        if(!coreReachable.current&&active(life)&&request===statusRequest.current){coreReachable.current=true;setStatus(s);}
+        if(!coreReachable.current&&active(life)&&request===statusRequest.current){coreReachable.current=true;setStatus(stabilizeMemory(s));}
         try { s=withConnectionSnapshot(s,normalizeConnections(await core<ConnectionsReply>('connections.list',{closed_limit:1}))); }
         catch(e) {
           if(active(life)&&request===statusRequest.current)observeUncertain(e);
@@ -214,13 +257,14 @@ export function useClient() {
           s=normalizeStatus(await core<unknown>('status'));
         }
       }
-    } catch(e) { if(active(life)&&request===statusRequest.current){observeUncertain(e);coreReachable.current=false;setStatus(null);const text=errorText(e);setStatusError(old=>old===text?old:text);}throw e; }
+    } catch(e) { if(active(life)&&request===statusRequest.current){observeUncertain(e);coreReachable.current=false;memoryDisplay.current={value:null,at:0,pid:null};setStatus(null);const text=errorText(e);setStatusError(old=>old===text?old:text);}throw e; }
     if(!active(life)||request!==statusRequest.current)return s;
     const next={at:Date.now(),items:s.runtime.state==='running'?s.connections.items:[]};
     const nextRates=connectionRates(lastConnections.current,next);
     setConnectionSpeeds(old=>Object.keys(old).length===0&&Object.keys(nextRates).length===0?old:nextRates);lastConnections.current=next;
     const reconnected = !coreReachable.current;
     coreReachable.current=true;
+    s=stabilizeMemory(s);
     setStatus(s);
     setStatusError(old=>old?'':old);
     if (s.runtime.state === 'running' && s.traffic?.down_rate != null && s.traffic?.up_rate != null) {

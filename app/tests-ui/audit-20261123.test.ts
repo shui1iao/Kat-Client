@@ -18,7 +18,10 @@ import { byteAxis } from "../src/charts/scale.ts";
 import {
   HIDDEN_POLL_MS,
   MAIN_WINDOW_SHOWN_EVENT,
+  MEMORY_DISPLAY_INTERVAL_MS,
   applyMainWindowHidden,
+  nextMemoryDisplay,
+  type MemoryDisplayState,
 } from "../src/client/useClient.ts";
 import { errorText } from "../src/lib/errors.ts";
 
@@ -146,4 +149,68 @@ test("captureCloseTargets freezes connection_instance and deduplicated member_id
 
   const connSrc = fs.readFileSync("src/pages/Connections.tsx", "utf8");
   assert.match(connSrc, /connections\.close.*connection_instance:\s*target\.connection_instance/);
+});
+
+test("nextMemoryDisplay keeps memory_bytes on an independent ~2s cadence without delaying probe/status updates", () => {
+  const mkStatus = (
+    state: "running" | "stopped" | "starting" | "error",
+    memoryBytes: number | null,
+    pid: number | null = 1001,
+    probeDone = 0,
+  ) =>
+    normalizeStatus({
+      runtime: { state, core_version: "0.8.34", uptime_ms: 5000, pid, memory_bytes: memoryBytes },
+      probe_round: { id: "r1", done: probeDone, total: 10, names: ["A"] },
+      mode: "rule",
+      groups: [],
+      nodes: [{ name: "A", type: "ss", probe_ms: 42 + probeDone }],
+      traffic: {},
+      connections: {},
+      providers: [],
+    });
+
+  let state: MemoryDisplayState = { value: null, at: 0, pid: null };
+
+  // First running reading displays immediately
+  let r = nextMemoryDisplay(state, mkStatus("running", 24_000_000, 1001, 1), 10_000);
+  state = r.state;
+  assert.equal(r.status.runtime.memory_bytes, 24_000_000);
+  assert.equal(r.status.probe_round?.done, 1);
+
+  // Rapid 250ms probe polls keep memory stable while preserving fresh probe progress & latency
+  for (let i = 1; i <= 7; i++) {
+    const t = 10_000 + i * 250; // 10250..11750 (< 10000 + 1800)
+    r = nextMemoryDisplay(state, mkStatus("running", 24_000_000 + i * 900_000, 1001, 1 + i), t);
+    state = r.state;
+    assert.equal(r.status.runtime.memory_bytes, 24_000_000, `t=${t} should keep throttled memory`);
+    assert.equal(r.status.probe_round?.done, 1 + i, "probe progress must still update immediately");
+    assert.equal(r.status.nodes[0]?.probe_ms, 42 + 1 + i, "node latency must still update immediately");
+  }
+
+  // At ~2s (including slight timer jitter >= MEMORY_DISPLAY_INTERVAL_MS), memory refreshes once
+  r = nextMemoryDisplay(state, mkStatus("running", 29_500_000, 1001, 9), 10_000 + MEMORY_DISPLAY_INTERVAL_MS);
+  state = r.state;
+  assert.equal(r.status.runtime.memory_bytes, 29_500_000);
+
+  // PID change (core restart) updates immediately without waiting 2s
+  r = nextMemoryDisplay(state, mkStatus("running", 18_200_000, 2002, 0), 10_000 + MEMORY_DISPLAY_INTERVAL_MS + 200);
+  state = r.state;
+  assert.equal(r.status.runtime.memory_bytes, 18_200_000);
+  assert.equal(state.pid, 2002);
+
+  // Clock moved backwards recovers immediately instead of stalling
+  r = nextMemoryDisplay(state, mkStatus("running", 19_000_000, 2002, 0), 5_000);
+  state = r.state;
+  assert.equal(r.status.runtime.memory_bytes, 19_000_000);
+
+  // Non-running state clears cached memory immediately
+  r = nextMemoryDisplay(state, mkStatus("stopped", null, null, 0), 5_100);
+  state = r.state;
+  assert.equal(state.value, null);
+  assert.equal(r.status.runtime.memory_bytes, null);
+
+  // Next running reading after stop displays immediately
+  r = nextMemoryDisplay(state, mkStatus("running", 21_000_000, 3003, 0), 5_300);
+  state = r.state;
+  assert.equal(r.status.runtime.memory_bytes, 21_000_000);
 });
