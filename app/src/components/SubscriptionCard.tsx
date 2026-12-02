@@ -174,7 +174,7 @@ export function SubscriptionCard({
       </footer>
 
       {invalid && (
-        <Modal title="失效的本地修改" close={() => setInvalid(false)}>
+        <Modal className="overlay-list-modal" title="失效的本地修改" close={() => setInvalid(false)}>
           <p className="sub-help">远端对象或引用已移除；这些修改已跳过，不影响订阅更新。</p>
           <ul className="sub-invalid-list">
             {invalids.map((entry) => (

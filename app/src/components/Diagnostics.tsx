@@ -171,120 +171,120 @@ export function Diagnostics({
         </div>
       )}
 
-      {data ? (
-        <>
-          {showSummary && (
-            <div className="diagnostic-summary">
-              <div>
-                <span>客户端</span>
-                <b>{data.app_version || '—'}</b>
-              </div>
-              <div>
-                <span>平台</span>
-                <b>{data.platform || '—'}</b>
-              </div>
-              <div>
-                <span>内核</span>
-                <b>{data.core?.core_version ?? '—'}</b>
-              </div>
-              <div>
-                <span>状态</span>
-                <b>{data.core ? stateLabel(data.core.state) : '未连接'}</b>
-              </div>
-              <div>
-                <span>运行时长</span>
-                <b>{showUptime(data.core?.uptime_ms)}</b>
-              </div>
-              <div>
-                <span>构建</span>
-                <b>{data.core?.build_commit ?? '—'}</b>
-              </div>
-              <div>
-                <span>系统代理 / TUN</span>
-                <b>
-                  {data.network
-                    ? stateLabel(data.network.system_proxy?.state) + ' / ' + stateLabel(data.network.tun?.state)
-                    : '—'}
-                </b>
-              </div>
-              <div>
-                <span>服务</span>
-                <b>{stateLabel(data.network?.service?.state)}</b>
-              </div>
-              {(['http', 'socks'] as const).map((k) => (
-                <div key={k}>
-                  <span>{k.toUpperCase()}</span>
-                  <b>
-                    {data.local?.[k] && formatHostPort(data.local[k].host, data.local[k].port)
-                      ? `${formatHostPort(data.local[k].host, data.local[k].port)} · ${data.local[k].ready ? '就绪' : '未就绪'}`
-                      : '—'}
-                  </b>
-                </div>
-              ))}
-              <div>
-                <span>节点 / 组 / 规则 / 订阅</span>
-                <b>
-                  {data.counts
-                    ? [data.counts.nodes, data.counts.groups, data.counts.rules, data.counts.providers].join(' / ')
-                    : '—'}
-                </b>
-              </div>
+      {showSummary && (
+        <div className="diagnostic-summary">
+          <div>
+            <span>客户端</span>
+            <b>{data?.app_version || '—'}</b>
+          </div>
+          <div>
+            <span>平台</span>
+            <b>{data?.platform || '—'}</b>
+          </div>
+          <div>
+            <span>内核</span>
+            <b>{data?.core?.core_version ?? '—'}</b>
+          </div>
+          <div>
+            <span>状态</span>
+            <b>{data ? (data.core ? stateLabel(data.core.state) : '未连接') : c.hasHost ? '—' : '未连接'}</b>
+          </div>
+          <div>
+            <span>运行时长</span>
+            <b>{data ? showUptime(data.core?.uptime_ms) : '—'}</b>
+          </div>
+          <div>
+            <span>构建</span>
+            <b>{data?.core?.build_commit ?? '—'}</b>
+          </div>
+          <div>
+            <span>系统代理 / TUN</span>
+            <b>
+              {data?.network
+                ? stateLabel(data.network.system_proxy?.state) + ' / ' + stateLabel(data.network.tun?.state)
+                : '—'}
+            </b>
+          </div>
+          <div>
+            <span>服务</span>
+            <b>{data ? stateLabel(data.network?.service?.state) : '—'}</b>
+          </div>
+          {(['http', 'socks'] as const).map((k) => (
+            <div key={k}>
+              <span>{k.toUpperCase()}</span>
+              <b>
+                {data?.local?.[k] && formatHostPort(data.local[k].host, data.local[k].port)
+                  ? `${formatHostPort(data.local[k].host, data.local[k].port)} · ${data.local[k].ready ? '就绪' : '未就绪'}`
+                  : '—'}
+              </b>
             </div>
-          )}
-          {(data.errors ?? []).length > 0 && (
-            <div className="diag-err-strip" role="status">
-              <span className="diag-err-title">历史异常记录</span>
-              <div className="diag-err-tags">
-                {(data.errors ?? []).map((code) => (
-                  <span key={code} className="diag-err-chip" {...tip(code, true)}>
-                    {errorText(code)}
-                  </span>
-                ))}
+          ))}
+          <div>
+            <span>节点 / 组 / 规则 / 订阅</span>
+            <b>
+              {data?.counts
+                ? [data.counts.nodes, data.counts.groups, data.counts.rules, data.counts.providers].join(' / ')
+                : '—'}
+            </b>
+          </div>
+        </div>
+      )}
+
+      {data && (data.errors ?? []).length > 0 && (
+        <div className="diag-err-strip" role="status">
+          <span className="diag-err-title">历史异常记录</span>
+          <div className="diag-err-tags">
+            {(data.errors ?? []).map((code) => (
+              <span key={code} className="diag-err-chip" {...tip(code, true)}>
+                {errorText(code)}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showEvents && (
+        data ? (
+          <div className="events-table">
+            <div className="safe-log-list">
+              <div className="safe-log-head">
+                <span>时间</span>
+                <span>级别</span>
+                <span>来源</span>
+                <span>事件</span>
+                <span>代码</span>
               </div>
+              {events.length ? (
+                events.map((e) => (
+                  <div className="safe-log" key={e.source + (e.meta?.instance ?? 0) + e.event + e.seq}>
+                    <time className="num" {...tip(shanghai(e.time), true)}>
+                      {shanghai(e.time)}
+                    </time>
+                    <span>
+                      <KTag
+                        label={e.level}
+                        className={'log-level is-' + e.level}
+                        color={e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'}
+                      />
+                    </span>
+                    <span {...tip(e.source, true)}>{e.source}</span>
+                    <b className="event-text" {...tip((e.group ? c.label(e.group) + ' · ' : '') + e.event, true)}>
+                      {e.group && <span>{c.label(e.group)} · </span>}
+                      {e.event}
+                    </b>
+                    <code {...tip([e.code, tunDiagnosticText(e)].filter(Boolean).join(' · '), true)}>
+                      {[e.code, tunDiagnosticText(e)].filter(Boolean).join(' · ')}
+                    </code>
+                  </div>
+                ))
+              ) : (
+                <Empty>暂无诊断事件</Empty>
+              )}
             </div>
-          )}
-          {showEvents && (
-            <div className="events-table">
-              <div className="safe-log-list">
-                <div className="safe-log-head">
-                  <span>时间</span>
-                  <span>级别</span>
-                  <span>来源</span>
-                  <span>事件</span>
-                  <span>代码</span>
-                </div>
-                {events.length ? (
-                  events.map((e) => (
-                    <div className="safe-log" key={e.source + (e.meta?.instance ?? 0) + e.event + e.seq}>
-                      <time className="num" {...tip(shanghai(e.time), true)}>
-                        {shanghai(e.time)}
-                      </time>
-                      <span>
-                        <KTag
-                          label={e.level}
-                          className={'log-level is-' + e.level}
-                          color={e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'}
-                        />
-                      </span>
-                      <span {...tip(e.source, true)}>{e.source}</span>
-                      <b className="event-text" {...tip((e.group ? c.label(e.group) + ' · ' : '') + e.event, true)}>
-                        {e.group && <span>{c.label(e.group)} · </span>}
-                        {e.event}
-                      </b>
-                      <code {...tip([e.code, tunDiagnosticText(e)].filter(Boolean).join(' · '), true)}>
-                        {[e.code, tunDiagnosticText(e)].filter(Boolean).join(' · ')}
-                      </code>
-                    </div>
-                  ))
-                ) : (
-                  <Empty>暂无诊断事件</Empty>
-                )}
-              </div>
-            </div>
-          )}
-        </>
-      ) : (
-        !error && <Empty>{c.hasHost ? '无诊断数据' : '未连接'}</Empty>
+          </div>
+        ) : (
+          !error && <Empty>{c.hasHost ? (c.busy.has('diagnostics') ? '加载中…' : '无诊断数据') : '未连接'}</Empty>
+        )
       )}
     </Card>
   );

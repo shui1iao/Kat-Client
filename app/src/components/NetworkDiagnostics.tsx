@@ -246,7 +246,7 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
       </Card>
 
       {adding && (
-        <Modal title="添加连通性网址" close={() => setAdding(false)} save={() => void add()} busy={c.busy.has('preferences')}>
+        <Modal className="url-add-modal" title="添加连通性网址" close={() => setAdding(false)} save={() => void add()} busy={c.busy.has('preferences')}>
           <Field label="HTTPS 网址">
             <input
               className="inp"

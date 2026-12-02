@@ -1265,10 +1265,55 @@
   .pc-health { display: none; }
 }
 
-/* GroupEditor Modal Extras */
+/* GroupEditor Modal Extras (fixed-geometry secondary editor) */
 .modal.policy-editor-v2 {
   width: min(var(--w-modal-lg), calc(100vw - 48px));
+  height: min(680px, calc(100vh - 48px));
   max-height: calc(100vh - 48px);
+}
+
+/* Fixed-geometry secondary modals (zero jump across mode/type/async/validation changes) */
+.modal.node-editor-modal {
+  width: min(var(--w-modal-lg), calc(100vw - 48px));
+  height: min(560px, calc(100vh - 48px));
+}
+
+.modal.rule-editor-modal {
+  width: min(var(--w-modal), calc(100vw - 48px));
+  height: min(440px, calc(100vh - 48px));
+}
+
+.modal.final-editor-modal {
+  min-height: 204px;
+}
+
+.modal.subscription-modal {
+  width: min(var(--w-modal), calc(100vw - 48px));
+  height: min(560px, calc(100vh - 48px));
+}
+
+.modal.overlay-list-modal {
+  width: min(var(--w-modal), calc(100vw - 48px));
+  height: min(420px, calc(100vh - 48px));
+}
+
+.modal.overlay-list-modal > .form {
+  overflow: hidden;
+}
+
+.modal.overlay-list-modal .sub-invalid-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.modal.url-add-modal {
+  min-height: 224px;
+}
+
+.modal.operation-error {
+  min-height: 210px;
 }
 
 .policy-editor-v2 > .form {
@@ -1523,6 +1568,7 @@
 .policy-editor-v2 textarea.inp.raw-object {
   min-height: 320px;
   width: 100%;
+  flex: 1 1 auto;
 }
 
 /* Elevated control surfaces inside inset trays (.pe-details / .pe-members) */
@@ -1871,9 +1917,9 @@
   gap: 8px;
 }
 
-/* Shared Snug / Scrollable Table Card */
+/* Shared Fixed-Fill Scrollable Table Card (matches .dns-table-card, zero jump across tabs/loading/filter) */
 .table-card {
-  flex: 0 1 auto;
+  flex: 1;
   max-height: 100%;
   min-height: 0;
   display: flex;
@@ -2068,11 +2114,11 @@
 @keyframes rule-judge-in {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.985);
+    transform: translateY(-6px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -2440,15 +2486,13 @@
    5. CONNECTIONS (Connections.tsx) — Single-Column Full-Width + Inline Detail
    ========================================================================== */
 .conn-single {
-  flex: 0 1 auto;
+  flex: 1;
+  height: 100%;
+  padding-bottom: 14px;
   max-height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.conn-single > .card {
-  max-height: calc(100vh - 76px);
 }
 
 .conn-table-wrap {
@@ -2952,7 +2996,7 @@
 }
 
 .events-card {
-  flex: 0 1 auto;
+  flex: 1;
   max-height: 100%;
   min-height: 0;
 }
@@ -3845,11 +3889,9 @@
   flex-direction: column;
 }
 
-/* Unified DNS Query Popover (shares .rule-judge-pop geometry, glass & motion) */
+/* Unified DNS Query Popover (fixed-geometry card matching .rule-judge-pop) */
 .dns-query-pop {
-  height: auto;
-  min-height: 0;
-  max-height: 320px;
+  height: 280px;
   overflow: hidden;
 }
 
@@ -3860,17 +3902,27 @@
 }
 
 .dns-pop-res {
+  flex: 1 1 auto;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-height: 0;
 }
 
+.dns-pop-res > .rule-judge-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .dns-pop-records {
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 148px;
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -3946,19 +3998,21 @@
   color: var(--accent-text);
 }
 
-/* Unified Frosted Glass Popover for +N DNS records (shares ToolPopover) */
+/* Unified Frosted Glass Popover for +N DNS records (fixed-geometry ToolPopover) */
 .dns-addr-pop {
   z-index: 945;
-  height: auto;
+  height: 236px;
   border-radius: var(--r-pop);
   backdrop-filter: blur(20px) saturate(200%);
+  overflow: hidden;
 }
 
 .dns-addr-pop-list {
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 224px;
   overflow-y: auto;
   scrollbar-gutter: stable;
   padding-block: 4px;
@@ -4196,9 +4250,27 @@
   color: var(--text-3);
 }
 
-/* Sparkle Classic Modal Sheet */
-.sparkle-update-modal .modal {
+/* Sparkle Classic Modal Sheet (fixed-geometry update dialog) */
+.modal.sparkle-update-modal {
   width: min(var(--w-modal), calc(100vw - 48px));
+  height: min(500px, calc(100vh - 48px));
+}
+
+.modal.sparkle-update-modal > .form {
+  overflow: hidden;
+}
+
+.modal.software-update-confirm {
+  width: min(var(--w-modal), calc(100vw - 48px));
+  min-height: 240px;
+}
+
+.modal.software-update-confirm.has-notes {
+  height: min(420px, calc(100vh - 48px));
+}
+
+.modal.software-update-confirm.has-notes > .form {
+  overflow: hidden;
 }
 
 .sparkle-hero {
@@ -4244,15 +4316,18 @@
 }
 
 .sparkle-notes-box {
+  flex: 1 1 0;
+  min-height: 80px;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--r-pop);
   background: var(--card-2);
-  max-height: 260px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .sparkle-notes-box.is-compact {
-  max-height: 170px;
+  flex: 1 1 0;
+  min-height: 80px;
 }
 
 .sparkle-notes-content {
@@ -4817,11 +4892,17 @@
   color: var(--text-3);
 }
 
-/* Subscription File Viewer Modal (reuses .editor & SearchInput) */
-.sub-viewer-modal .form {
+/* Subscription File Viewer Modal (fixed-geometry code viewer) */
+.modal.sub-viewer-modal {
+  width: min(var(--w-modal-lg), calc(100vw - 48px));
+  height: min(660px, calc(100vh - 48px));
+}
+
+.sub-viewer-modal > .form {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow: hidden;
 }
 
 .sub-viewer-bar {
@@ -4846,13 +4927,14 @@
 }
 
 .sub-viewer-banner {
+  flex: none;
   display: flex;
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-ctl);
   border: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--card-2);
   color: var(--text-2);
   font-size: var(--fs-data);
   line-height: 1.45;
@@ -4869,13 +4951,15 @@
 }
 
 .sub-viewer-editor {
-  height: min(58vh, 500px);
+  flex: 1 1 0;
+  min-height: 0;
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-ctl);
 }
 
 .sub-viewer-empty {
-  height: min(58vh, 500px);
+  flex: 1 1 0;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4883,7 +4967,7 @@
   color: var(--text-3);
   font-size: var(--fs-body);
   border: 1px dashed var(--line);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-ctl);
 }
 
 /* Routing Databases Card (Settings) */
@@ -4904,8 +4988,8 @@
   gap: 12px;
   padding: 12px 14px;
   border: 1px solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--surface-2);
+  border-radius: var(--r-ctl);
+  background: var(--card-2);
 }
 
 .db-info {
@@ -4962,7 +5046,7 @@
   padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: var(--r-ctl);
-  background: var(--surface-2);
+  background: var(--card-2);
 }
 
 .diag-err-title {

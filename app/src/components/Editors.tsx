@@ -186,7 +186,7 @@ export function Modal({
   );
 }
 
-export function Field({ label, children }: { label: string; children: ReactNode }) {
+export function Field({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
   const id = useId();
   const error = useContext(FieldErrorsContext)[label];
   const child = Children.map(children, (child) => {
@@ -210,7 +210,7 @@ export function Field({ label, children }: { label: string; children: ReactNode 
     return child;
   });
   return (
-    <div className="editor-field">
+    <div className={'editor-field' + (className ? ' ' + className : '')}>
       <label htmlFor={id}>{label}</label>
       {child}
       {error && (
@@ -353,7 +353,7 @@ export function RawJsonField({
   onChange: (next: string) => void;
 }) {
   return (
-    <Field label={label}>
+    <Field label={label} className="raw-object-field">
       <textarea className="inp raw-object" value={value} onChange={(e) => onChange(e.target.value)} />
     </Field>
   );

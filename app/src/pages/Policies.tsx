@@ -514,7 +514,13 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
   };
   const owner = subscriptionGroup(c.source, previous ?? undefined);
   const locallyModified = !!(previous && owner?.overlay?.groups?.[previous]);
-  const [preview, setPreview] = useState<string[]>([]);
+  const [preview, setPreview] = useState<string[]>(() => {
+    if (!previous || (!value.include_group && !value.filter)) return [];
+    const manual = new Set(value.members ?? []);
+    return (c.status?.groups.find((s) => s.name === previous)?.members ?? [])
+      .map((m) => m.name)
+      .filter((n) => !manual.has(n));
+  });
   const [previewErrors, setPreviewErrors] = useState<Record<string, string>>({});
   const [validating, setValidating] = useState(false);
   const previewCall = (params: Record<string, unknown>) => core<GroupPreviewReply>('group.filter_preview', params);
@@ -901,7 +907,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                     </div>
                   );
                 })}
-                {!effective.length && <Empty>尚无成员，请选择来源或添加手动成员</Empty>}
+                {!effective.length && <Empty>{previewBusy ? '正在匹配动态成员…' : '尚无成员，请选择来源或添加手动成员'}</Empty>}
               </div>
               {weighted(g.type) && missing.length > 0 && (
                 <details className="pe-details pe-missing">

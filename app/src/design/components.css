@@ -851,6 +851,7 @@ textarea.inp {
 
 .modal.modal-sm {
   width: min(var(--w-modal-sm), calc(100vw - 48px));
+  min-height: 164px;
 }
 
 .modal.wide {
@@ -986,11 +987,22 @@ textarea.inp {
   gap: 12px;
 }
 
+.modal .editor-field.raw-object-field {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 textarea.inp.raw-object {
   font-family: var(--mono);
   font-size: var(--fs-meta);
   min-height: 220px;
   white-space: pre;
+}
+
+.modal .editor-field.raw-object-field > textarea.inp.raw-object {
+  flex: 1 1 auto;
+  height: 100%;
+  resize: none;
 }
 
 .secret-area.concealed {
@@ -1168,15 +1180,27 @@ input[type="checkbox"]:disabled {
   transform: rotate(180deg);
 }
 
+.subscription-diagnostic pre {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 /* ---------- SelectPopover, Tooltips & Toast ---------- */
 @keyframes kat-pop-in {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(-4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translateY(0);
   }
 }
 
@@ -1342,10 +1366,10 @@ input[type="checkbox"]:disabled {
   to { background-color: transparent; }
 }
 @keyframes kat-modal-out {
-  to { opacity: 0; translate: 0 4px; scale: 0.985; }
+  to { opacity: 0; translate: 0 4px; }
 }
 @keyframes kat-pop-out {
-  to { opacity: 0; translate: 0 -3px; scale: 0.985; }
+  to { opacity: 0; translate: 0 -3px; }
 }
 @keyframes kat-toast-out {
   to { opacity: 0; translate: 0 -6px; }

@@ -744,7 +744,7 @@ export function Rules({
       </ToolPopover>
 
       {showOverlay && overlayOwner && (
-        <Modal title="订阅规则的本地修改" close={() => setShowOverlay(false)}>
+        <Modal className="overlay-list-modal" title="订阅规则的本地修改" close={() => setShowOverlay(false)}>
           <ul className="sub-invalid-list">
             {overlayOwner.overlay?.rules?.map((p, i) => (
               <li key={i}>
@@ -918,6 +918,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
 
   return (
     <Modal
+      className="rule-editor-modal"
       fieldErrors={fieldErrors}
       title={draft.index === null ? '新增规则' : '编辑规则'}
       close={close}
@@ -1037,6 +1038,8 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
   const [error, setError] = useState('');
   return (
     <Modal
+      size="sm"
+      className="final-editor-modal"
       title="最终路由"
       close={close}
       busy={c.doc.saving || c.busy.has('save')}

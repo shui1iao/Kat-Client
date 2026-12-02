@@ -452,7 +452,7 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
       {(p || confirm) && (
         <Modal
           readOnly
-          className="software-update-confirm"
+          className={'software-update-confirm' + (confirm?.notes ? ' has-notes' : '')}
           title={p?.kind.startsWith('rollback') ? '恢复上次版本' : `更新${label(p?.kind ?? confirm!.kind)}`}
           closeLabel="取消"
           close={() => {

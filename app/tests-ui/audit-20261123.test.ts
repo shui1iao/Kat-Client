@@ -214,3 +214,41 @@ test("nextMemoryDisplay keeps memory_bytes on an independent ~2s cadence without
   state = r.state;
   assert.equal(r.status.runtime.memory_bytes, 21_000_000);
 });
+
+test("fixed-geometry secondary modals, popovers, table cards and zero scale/undefined-var regressions", () => {
+  const tokens = fs.readFileSync(new URL("../src/design/tokens.css", import.meta.url), "utf8");
+  const comps = fs.readFileSync(new URL("../src/design/components.css", import.meta.url), "utf8");
+  const pages = fs.readFileSync(new URL("../src/design/pages.css", import.meta.url), "utf8");
+  const diag = fs.readFileSync(new URL("../src/components/Diagnostics.tsx", import.meta.url), "utf8");
+
+  // No scale() grow-from-small animation on modals or popovers
+  assert.doesNotMatch(tokens, /@keyframes kat-modal-in\s*\{[^}]*scale\(/s);
+  assert.doesNotMatch(comps, /@keyframes kat-pop-in\s*\{[^}]*scale\(/s);
+  assert.doesNotMatch(pages, /@keyframes rule-judge-in\s*\{[^}]*scale\(/s);
+
+  // All major secondary dialogs and popovers have fixed dimensions
+  for (const sel of [
+    /\.modal\.policy-editor-v2\s*\{[^}]*height:/s,
+    /\.modal\.node-editor-modal\s*\{[^}]*height:/s,
+    /\.modal\.rule-editor-modal\s*\{[^}]*height:/s,
+    /\.modal\.subscription-modal\s*\{[^}]*height:/s,
+    /\.modal\.sub-viewer-modal\s*\{[^}]*height:/s,
+    /\.modal\.overlay-list-modal\s*\{[^}]*height:/s,
+    /\.modal\.sparkle-update-modal\s*\{[^}]*height:/s,
+    /\.dns-query-pop\s*\{[^}]*height:\s*280px/s,
+    /\.dns-addr-pop\s*\{[^}]*height:\s*236px/s,
+  ]) {
+    assert.match(pages, sel, `missing fixed geometry rule ${sel}`);
+  }
+
+  // Table cards and Connections root fill workspace steadily
+  assert.match(pages, /\.table-card\s*\{[^}]*flex:\s*1;/s);
+  assert.match(pages, /\.events-card\s*\{[^}]*flex:\s*1;/s);
+  assert.match(pages, /\.conn-single\s*\{[^}]*flex:\s*1;/s);
+
+  // Zero undefined legacy CSS variables (--r-sm, --surface-2)
+  assert.doesNotMatch(pages, /var\(--(?:r-sm|surface-2)\)/);
+
+  // Diagnostics summary renders unconditionally before async data arrives
+  assert.match(diag, /\{showSummary && \(\s*<div className="diagnostic-summary">/s);
+});

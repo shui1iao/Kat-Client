@@ -2455,10 +2455,13 @@ mod win_imp {
         fn prepare_present(&mut self, reposition: bool) -> PresentPlan {
             let limit = limit_for_work(self.work, self.scale);
             let max_h_logical = (f64::from(limit.height) / self.scale) as f32;
-            let min_h = if self.path.is_empty() {
-                0.0
+            let (min_h, max_h) = if self.path.is_empty() {
+                (0.0, max_h_logical)
+            } else if self.root_height > 0.0 {
+                let locked = self.root_height.min(max_h_logical);
+                (locked, locked)
             } else {
-                self.root_height
+                (0.0, max_h_logical)
             };
             let mut layout = Layout::compute(
                 &self.nodes,
@@ -2469,7 +2472,7 @@ mod win_imp {
                 self.hovered,
                 self.scroll_y,
                 min_h,
-                max_h_logical,
+                max_h,
             );
             if self.hovered.is_some_and(|idx| idx >= layout.items.len()) {
                 self.hovered = None;
@@ -2482,7 +2485,7 @@ mod win_imp {
                     None,
                     layout.scroll_y,
                     min_h,
-                    max_h_logical,
+                    max_h,
                 );
             }
             self.scroll_y = layout.scroll_y;
@@ -3844,5 +3847,37 @@ mod tests {
         std::fs::write(out_dir.join("native-tray-light-main.png"), light_main).unwrap();
         std::fs::write(out_dir.join("native-tray-dark-group.png"), dark_group).unwrap();
         std::fs::write(out_dir.join("native-tray-dark-copy.png"), dark_copy).unwrap();
+    }
+
+    #[test]
+    fn submenu_height_stays_locked_to_root_height() {
+        let mut snap = sample_snapshot();
+        snap.groups[0].members = (0..24)
+            .map(|i| Member {
+                name: format!("node-{i:02}"),
+                label: format!("节点 #{i:02}"),
+                probe_ms: Some(25 + i as u32),
+                probe_error: false,
+            })
+            .collect();
+        snap.groups[0].current = Some("node-00".into());
+        let nodes = snap.menu();
+        let root = Layout::compute(&nodes, &[], Theme::Dark, false, None, None, 0.0, 0.0, 560.0);
+        let sub_path = vec!["groups".to_owned(), "k3-group-0".to_owned()];
+        let locked = root.height.min(560.0);
+        let sub = Layout::compute(
+            &nodes,
+            &sub_path,
+            Theme::Dark,
+            false,
+            None,
+            None,
+            0.0,
+            locked,
+            locked,
+        );
+        assert_eq!(sub.width, root.width);
+        assert_eq!(sub.height, locked);
+        assert!(sub.max_scroll > 0.0);
     }
 }

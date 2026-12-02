@@ -541,6 +541,7 @@ function NodeEditor({
 
   return (
     <Modal
+      className="node-editor-modal"
       fieldErrors={fieldErrors}
       title={previous ? '编辑节点' : '添加节点'}
       close={close}

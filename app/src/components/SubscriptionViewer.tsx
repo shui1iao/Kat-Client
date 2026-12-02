@@ -85,11 +85,7 @@ export function SubscriptionViewer({
       title={`订阅文件 · ${s.name}`}
       close={close}
       closeLabel="关闭"
-      headerExtra={
-        content ? (
-          <CopyButton text={content} label="复制全文" copiedLabel="已复制" />
-        ) : undefined
-      }
+      headerExtra={<CopyButton text={content} label="复制全文" copiedLabel="已复制" disabled={!content} />}
       footnote={metaParts.length ? metaParts.join(' · ') : (s.active !== false ? '使用中' : '未启用')}
     >
       <div className="sub-viewer-bar">
@@ -134,9 +130,11 @@ export function SubscriptionViewer({
 
       {loading ? (
         <div className="sub-viewer-empty">正在读取订阅文件…</div>
-      ) : !error && !content ? (
+      ) : error ? (
+        <div className="sub-viewer-empty">无法读取订阅文件</div>
+      ) : !content ? (
         <div className="sub-viewer-empty">暂无可显示的订阅内容</div>
-      ) : !error ? (
+      ) : (
         <CodeWorkbench
           ref={editorRef}
           className="sub-viewer-editor"
@@ -146,7 +144,7 @@ export function SubscriptionViewer({
           highlightLine={activeLine}
           ariaLabel="订阅文件内容"
         />
-      ) : null}
+      )}
     </Modal>
   );
 }

@@ -580,13 +580,12 @@ function DnsRecordRow({ type, addr }: { type: string; addr: string }) {
 }
 
 function DnsAddrPopover({ pop, close }: { pop: AddrPopState; close: () => void }) {
-  const estHeight = Math.min(284, 56 + pop.addrs.length * 32);
   return (
     <ToolPopover
       open
       anchorEl={pop.anchor}
-      width={316}
-      estHeight={estHeight}
+      width={320}
+      estHeight={236}
       closeOnScroll
       title={pop.domain}
       ariaLabel={`${pop.domain} 全部解析结果`}
