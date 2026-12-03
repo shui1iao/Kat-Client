@@ -47,3 +47,27 @@ contrast.addEventListener('change', () => {
   requested = undefined;
   void pump();
 });
+
+// Called after React commits either the application or the outer error boundary.
+// Hidden WebViews need not deliver animation frames. Apply the host's answer to
+// the DOM before acknowledging it; an IPC enqueue alone is not a material result.
+export async function firstContentCommitted() {
+  if (!hasHost()) return;
+  for (;;) {
+    const theme = desired ?? 'dark';
+    let surface: Snapshot | null = null;
+    try {
+      if (!contrast.matches && await listening) {
+        surface = await host<Snapshot | null>('window_action', { action: `first-backdrop-${theme}` });
+      }
+    } catch { /* A rendered, theme-matched opaque surface is the fallback. */ }
+    if (desired && desired !== theme) continue;
+    const verified = !!surface && surface.theme === theme && surface.enabled === true &&
+      typeof surface.focused === 'boolean' && !contrast.matches;
+    if (verified) accept(surface!); else opaque();
+    // Flush CSS layout on the committed subtree; no claim that DWM has presented it yet.
+    document.getElementById('root')?.getBoundingClientRect();
+    await host('window_action', { action: verified ? 'ready' : `ready-solid-${theme}` });
+    return;
+  }
+}

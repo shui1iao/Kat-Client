@@ -31,7 +31,7 @@ pub(crate) fn take_hidden_change(last_hidden: &mut Option<bool>, hidden: bool) -
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-struct Snapshot { enabled: bool, focused: bool, theme: &'static str, reason: &'static str }
+pub(crate) struct Snapshot { enabled: bool, focused: bool, theme: &'static str, reason: &'static str }
 
 #[derive(Default)]
 struct State { dark: bool, ready: bool, hidden: bool, pending_force: bool, #[cfg(all(windows,feature="desktop"))] applied_dark: Option<bool>, last: Option<Snapshot> }
@@ -138,13 +138,17 @@ mod native {
         let m = Margins { cx_left_width: v, cx_right_width: v, cy_top_height: v, cy_bottom_height: v };
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &m) >= 0 }
     }
-    fn opaque(dark: bool) -> Color { if dark { Color(22,31,48,255) } else { Color(245,246,248,255) } }
+    fn opaque(dark: bool) -> Color { if dark { Color(27,29,34,255) } else { Color(242,244,247,255) } }
 
     fn refresh(window: &WebviewWindow, force: bool) {
         let hidden = main_window_hidden(window.is_visible().ok(), window.is_minimized().ok());
+        refresh_with_hidden(window, hidden, force);
+    }
+
+    fn refresh_with_hidden(window: &WebviewWindow, hidden: bool, force: bool) -> Option<Snapshot> {
         let controller = window.state::<Controller>();
         let mut state = controller.0.lock().unwrap();
-        let Some(force) = state.begin_refresh(hidden, force) else { return; };
+        let force = state.begin_refresh(hidden, force)?;
         let theme = if state.dark { "dark" } else { "light" };
         let hwnd = window.hwnd().ok().map(|h| h.0);
         let current = hwnd.and_then(backdrop);
@@ -195,18 +199,33 @@ mod native {
             // no eval, user scripts, paths, window labels, or additional IPC ACL.
             let _ = window.emit_to("main", "native-backdrop", snapshot);
         }
+        Some(snapshot)
     }
 
     pub fn request(window: &WebviewWindow, dark: bool) -> tauri::Result<()> {
         let w = window.clone();
         window.run_on_main_thread(move || {
-            { let c = w.state::<Controller>(); let mut s = c.0.lock().unwrap(); s.request_theme(dark); }
+            { let Some(c) = w.try_state::<Controller>() else { return; }; let mut s = c.0.lock().unwrap(); s.request_theme(dark); }
             refresh(&w, true);
         })
     }
+    pub fn prepare_first(window: &WebviewWindow, dark: bool) -> Option<Snapshot> {
+        window.try_state::<Controller>()?.0.lock().unwrap().request_theme(dark);
+        refresh_with_hidden(window, false, true)
+    }
+    pub fn solid_first(window: &WebviewWindow, dark: bool) -> tauri::Result<()> {
+        {
+            let controller = window.state::<Controller>();
+            let mut state = controller.0.lock().unwrap();
+            state.request_theme(dark);
+            // The WebView is now opaque. Do not reuse a previous transparent result.
+            state.applied_dark = None;
+        }
+        window.set_background_color(Some(opaque(dark)))
+    }
     pub fn sync_visibility(window: &WebviewWindow, hidden: bool) {
         if hidden {
-            window.state::<Controller>().0.lock().unwrap().hidden = true;
+            if let Some(c) = window.try_state::<Controller>() { c.0.lock().unwrap().hidden = true; }
             return;
         }
         let w = window.clone();
@@ -242,7 +261,7 @@ mod native {
     }
 }
 #[cfg(all(windows, feature = "desktop"))]
-pub use native::{install, request, sync_visibility};
+pub use native::{install, prepare_first, solid_first, request, sync_visibility};
 
 #[cfg(test)]
 mod tests {

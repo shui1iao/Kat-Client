@@ -19,6 +19,9 @@ use std::{
 };
 use tauri::{tray::TrayIconBuilder, Emitter, Manager};
 
+#[derive(Clone, Copy)]
+enum FirstSurface { Verified, Solid(bool) }
+
 pub(super) struct Host {
     pub(super) tray_state: std::sync::Mutex<crate::tray_controls::MenuState>,
     tray: std::sync::Mutex<Option<tauri::tray::TrayIcon>>,
@@ -32,6 +35,9 @@ pub(super) struct Host {
     settings_lock: std::sync::Mutex<()>,
     window_memory: std::sync::Mutex<crate::window_geometry::Persistence>,
     pending_maximize: AtomicBool,
+    pending_reveal: AtomicBool,
+    first_surface: std::sync::Mutex<Option<FirstSurface>>,
+    retry_first_load: AtomicBool,
     control: tokio::sync::Mutex<()>,
     store: crate::user_store::Store,
     main_hidden: std::sync::Mutex<Option<bool>>,
@@ -955,6 +961,26 @@ pub(super) async fn save_window_async(app: &tauri::AppHandle) {
     }
 }
 
+fn set_webview_memory_low(w: &tauri::WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    let _ = w.with_webview(move |wv| unsafe {
+        if let Ok(core) = wv.controller().CoreWebView2() {
+            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+                let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+}
+
 fn sync_main_window_visibility(app: &tauri::AppHandle, force: bool) {
     let Some(w) = app.get_webview_window("main") else {
         return;
@@ -969,9 +995,59 @@ fn sync_main_window_visibility(app: &tauri::AppHandle, force: bool) {
         crate::acrylic::take_hidden_change(&mut last, hidden)
     };
     if let Some(hidden) = changed {
+        set_webview_memory_low(&w, hidden);
         crate::acrylic::sync_visibility(&w, hidden);
         let _ = app.emit_to("main", crate::acrylic::MAIN_WINDOW_HIDDEN_EVENT, hidden);
     }
+}
+
+fn present_main_window_on_ui_thread(app: &tauri::AppHandle) {
+    let Some(w) = app.get_webview_window("main") else {
+        return;
+    };
+    let state = app.state::<Host>();
+    if state.tray_hidden.load(Ordering::SeqCst) { return; }
+    set_webview_memory_low(&w, false);
+    if w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+    }
+    if state.pending_maximize.swap(false, Ordering::SeqCst) {
+        let _ = w.maximize();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    sync_main_window_visibility(app, true);
+}
+
+// Called on the UI thread. Both orders are possible: document commit before
+// native geometry restoration, or after it. Neither alone may show the window.
+fn finish_first_show(app: &tauri::AppHandle) {
+    let state = app.state::<Host>();
+    if state.creating_main.load(Ordering::SeqCst) || !state.pending_reveal.load(Ordering::SeqCst)
+        || state.tray_hidden.load(Ordering::SeqCst) { return; }
+    let Some(surface) = state.first_surface.lock().unwrap().take() else { return; };
+    if let FirstSurface::Solid(dark) = surface {
+        let Some(w) = app.get_webview_window("main") else { return; };
+        if crate::acrylic::solid_first(&w, dark).is_err() { return; }
+    }
+    state.pending_reveal.store(false, Ordering::SeqCst);
+    state.retry_first_load.store(false, Ordering::SeqCst);
+    present_main_window_on_ui_thread(app);
+}
+
+// A broken bundle must remain recoverable. The watchdog never shows the empty
+// WebView; another explicit tray click retries navigation instead.
+fn watch_first_load(app: &tauri::AppHandle) {
+    let a = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let st = a.state::<Host>();
+        if st.pending_reveal.load(Ordering::SeqCst) && !st.tray_hidden.load(Ordering::SeqCst)
+            && !st.lifecycle.quitting.load(Ordering::SeqCst) {
+            st.retry_first_load.store(true, Ordering::SeqCst);
+            crate::windows::installed_handoff::message("Kat 主界面尚未就绪。若仍未打开，可再点托盘图标重新加载界面。代理连接不受影响。");
+        }
+    });
 }
 
 fn queue_window_save(app: &tauri::AppHandle) {
@@ -1096,16 +1172,19 @@ pub(super) fn show_main(app: &tauri::AppHandle) {
     crate::tray_native::hide(app);
     let state = app.state::<Host>();
     state.tray_hidden.store(false, Ordering::SeqCst);
-    if let Some(w) = app.get_webview_window("main") {
-        if w.is_minimized().unwrap_or(false) {
-            let _ = w.unminimize();
+    if app.get_webview_window("main").is_some() {
+        if state.pending_reveal.load(Ordering::SeqCst) {
+            if state.retry_first_load.swap(false, Ordering::SeqCst) {
+                if let Some(w) = app.get_webview_window("main") { let _ = w.reload(); }
+                watch_first_load(app);
+            } else {
+                let a = app.clone();
+                let _ = app.run_on_main_thread(move || finish_first_show(&a));
+            }
+            return;
         }
-        if state.pending_maximize.swap(false, Ordering::SeqCst) {
-            let _ = w.maximize();
-        }
-        let _ = w.show();
-        let _ = w.set_focus();
-        sync_main_window_visibility(app, false);
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || present_main_window_on_ui_thread(&a));
         return;
     }
     if state
@@ -1115,6 +1194,7 @@ pub(super) fn show_main(app: &tauri::AppHandle) {
     {
         return;
     }
+    state.pending_reveal.store(true, Ordering::SeqCst);
     let a = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let built_ok = build_main_window(&a).is_ok();
@@ -1123,15 +1203,10 @@ pub(super) fn show_main(app: &tauri::AppHandle) {
             let st = a2.state::<Host>();
             st.creating_main.store(false, Ordering::SeqCst);
             if built_ok {
-                if let Some(w) = a2.get_webview_window("main") {
-                    if st.pending_maximize.swap(false, Ordering::SeqCst) {
-                        let _ = w.maximize();
-                    }
-                    let _ = w.show();
-                    let _ = w.set_focus();
-                    sync_main_window_visibility(&a2, true);
-                }
+                finish_first_show(&a2);
+                watch_first_load(&a2);
             } else {
+                st.pending_reveal.store(false, Ordering::SeqCst);
                 st.record::<()>(
                     crate::safe_log::HostEvent::Tray,
                     &Err(Error::new("WINDOW_FAILED", "无法重新创建主窗口")),
@@ -1508,20 +1583,12 @@ fn minimize_reachable(app: &tauri::AppHandle) {
     }
 }
 
-fn destroy_main_to_tray(app: &tauri::AppHandle, w: &tauri::WebviewWindow) -> tauri::Result<()> {
+fn hide_main_window_to_tray(app: &tauri::AppHandle, w: &tauri::WebviewWindow) -> tauri::Result<()> {
     let state = app.state::<Host>();
+    w.hide()?;
     state.tray_hidden.store(true, Ordering::SeqCst);
-    {
-        let mut ts = state.tray_state.lock().unwrap();
-        ts.listener_ready = false;
-        if !ts.headless_busy() {
-            ts.pending = None;
-        }
-    }
-    *state.main_hidden.lock().unwrap() = None;
-    crate::windows::identity::set_uac_owner(0);
     crate::tray_native::hide(app);
-    w.destroy()
+    Ok(())
 }
 
 fn hide_main_to_tray(app: &tauri::AppHandle) {
@@ -1536,7 +1603,7 @@ fn close_to_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .ok_or(tauri::Error::WindowNotFound)?;
     crate::tray_lifecycle::hide_or_minimize(
         ensure_tray(app),
-        || destroy_main_to_tray(app, &w),
+        || hide_main_window_to_tray(app, &w),
         || w.show().and_then(|_| w.minimize()),
     )
 }
@@ -1674,7 +1741,7 @@ fn quit(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn window_action(app: tauri::AppHandle, action: String) -> Result<()> {
+fn window_action(app: tauri::AppHandle, action: String) -> Result<Option<crate::acrylic::Snapshot>> {
     let w = app
         .get_webview_window("main")
         .ok_or_else(|| Error::new("WINDOW_MISSING", "主窗口当前不可用"))?;
@@ -1692,7 +1759,7 @@ fn window_action(app: tauri::AppHandle, action: String) -> Result<()> {
                     "light"
                 });
             crate::tray_native::refresh_if_visible(&app);
-            return Ok(());
+            return Ok(None);
         }
         "drag" => w.start_dragging(),
         "minimize" => w.minimize(),
@@ -1706,31 +1773,47 @@ fn window_action(app: tauri::AppHandle, action: String) -> Result<()> {
         "close" => {
             if !app.state::<Host>().lifecycle.admit_close_window() {
                 show_main(&app);
-                return Ok(());
+                return Ok(None);
             }
             save_window_now(&app);
             if app.state::<Host>().settings.lock().unwrap().close_action
                 == crate::preferences::CloseAction::Quit
             {
                 quit(app.clone());
-                return Ok(());
+                return Ok(None);
             } else {
                 close_to_tray(&app)
             }
         }
+        "first-backdrop-light" | "first-backdrop-dark" => {
+            let state = app.state::<Host>();
+            if state.creating_main.load(Ordering::SeqCst) || !state.pending_reveal.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            return Ok(crate::acrylic::prepare_first(&w, action.ends_with("-dark")));
+        }
+        "ready" | "ready-solid-light" | "ready-solid-dark" => {
+            let state = app.state::<Host>();
+            if state.pending_reveal.load(Ordering::SeqCst) {
+                *state.first_surface.lock().unwrap() = Some(if action == "ready" { FirstSurface::Verified }
+                    else { FirstSurface::Solid(action.ends_with("-dark")) });
+                finish_first_show(&app);
+            }
+            return Ok(None);
+        }
         "show" => {
             show_main(&app);
-            return Ok(());
+            return Ok(None);
         }
         "quit" => {
             quit(app);
-            return Ok(());
+            return Ok(None);
         }
-        "restart-app" => return restart_app(app),
+        "restart-app" => return restart_app(app).map(|_| None),
         _ => return Err(Error::new("ACTION_DENIED", "不支持的窗口操作")),
     };
     sync_main_window_visibility(&app, false);
-    result.map_err(|_| Error::new("WINDOW_FAILED", "窗口操作执行失败"))
+    result.map(|_| None).map_err(|_| Error::new("WINDOW_FAILED", "窗口操作执行失败"))
 }
 
 pub fn run() {
@@ -1939,6 +2022,9 @@ pub fn run() {
                 settings_lock: std::sync::Mutex::new(()),
                 window_memory: std::sync::Mutex::new(crate::window_geometry::Persistence::default()),
                 pending_maximize: AtomicBool::new(false),
+                pending_reveal: AtomicBool::new(false),
+                first_surface: std::sync::Mutex::new(None),
+                retry_first_load: AtomicBool::new(false),
                 control: tokio::sync::Mutex::new(()),
                 store,
                 main_hidden: std::sync::Mutex::new(None),
@@ -2094,8 +2180,14 @@ pub fn run() {
                         || app.state::<Host>().core.is_none(),
                 );
             if should_show {
+                app.state::<Host>()
+                    .pending_reveal
+                    .store(true, Ordering::SeqCst);
+                app.state::<Host>().creating_main.store(true, Ordering::SeqCst);
                 let _window = build_main_window(app.handle())?;
-                show_main(app.handle());
+                app.state::<Host>().creating_main.store(false, Ordering::SeqCst);
+                finish_first_show(app.handle());
+                watch_first_load(app.handle());
             } else {
                 app.state::<Host>()
                     .tray_hidden

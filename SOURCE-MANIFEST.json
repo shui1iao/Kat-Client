@@ -3,7 +3,7 @@
     {
       "path": "BUILDING.md",
       "bytes": 317,
-      "sha256": "f8214bb81f76e816149dc47e25786da99afb6b91f181218b1c925a6f9ed9c59b"
+      "sha256": "4f819498deeeebc3824f85e9dbdfb2d59217bbc212c595dbd36ae8317d072444"
     },
     {
       "path": "README.md",
@@ -12,8 +12,8 @@
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 1253,
-      "sha256": "34b883c1188cd3c30cfcca52e89dac3b800e523c112d787505a3089263abb974"
+      "bytes": 459,
+      "sha256": "91e77c538db697446f11d9e6bf5da4a886f442499e4c5becda5cd478e4302fae"
     },
     {
       "path": "RIGHTS.md",
@@ -22,8 +22,8 @@
     },
     {
       "path": "VALIDATION.md",
-      "bytes": 1126,
-      "sha256": "6033a33b07548cdc16d306a4ab4046f7ad9087c40c85e2b7a1257960222d48c9"
+      "bytes": 633,
+      "sha256": "6b4625d900127da75132164d982d2cdafbd54743bd6de1bfdbd0fe0d3d0eb7de"
     },
     {
       "path": "app/build.mjs",
@@ -43,7 +43,7 @@
     {
       "path": "app/package.json",
       "bytes": 647,
-      "sha256": "b83933520d06fee65670ed7544f38fe242c20d15adeeffc01c2e3cd10425892e"
+      "sha256": "2561a44166bc6faa1d780f9afc4ee1d97310c336b9b2af48a23effab1c0f7124"
     },
     {
       "path": "app/public/fonts/NOTICE.txt",
@@ -67,13 +67,13 @@
     },
     {
       "path": "app/src-tauri/Cargo.lock",
-      "bytes": 116752,
-      "sha256": "2e8cd57bf589b1e986823cceb900034ca0919168bf5436d850b422a6dcae1b2a"
+      "bytes": 116786,
+      "sha256": "153c5cdc80b699de378291115e3920d8e12a3061b21e032a69f7118f9b96d381"
     },
     {
       "path": "app/src-tauri/Cargo.toml",
-      "bytes": 2753,
-      "sha256": "a7b8aa1dcbfd45d4922e63a498feb2ce9f5e7985bd72e9f9f5dc811826826f0e"
+      "bytes": 2905,
+      "sha256": "0cc77a33dd720ab4ec263d66a0481e7a6ea65d5af7647951a0389549ee7bde17"
     },
     {
       "path": "app/src-tauri/build.rs",
@@ -3957,8 +3957,8 @@
     },
     {
       "path": "app/src-tauri/src/acrylic.rs",
-      "bytes": 15847,
-      "sha256": "76df0e9fca27f5bdf2f7c32b9c376eb0612ff17001b8df6df7c209ec90a38efc"
+      "bytes": 16764,
+      "sha256": "4a9a7fc5c8d9b4fffbafa4bc07577188ebaddea3ad0a56728c5114b857555059"
     },
     {
       "path": "app/src-tauri/src/apply_policy.rs",
@@ -4022,8 +4022,8 @@
     },
     {
       "path": "app/src-tauri/src/desktop.rs",
-      "bytes": 80856,
-      "sha256": "5858a1f311aec868fb4e53b6152679435da22da307e4d72d77b48721754fda35"
+      "bytes": 85181,
+      "sha256": "976ac8cec2d527dc0dc62c4ea5b122782af1101584effb846ab3d5388ca35375"
     },
     {
       "path": "app/src-tauri/src/desktop_update.rs",
@@ -4433,7 +4433,7 @@
     {
       "path": "app/src-tauri/tauri.conf.json",
       "bytes": 862,
-      "sha256": "7dd6bd3faa5434f4a763d338bf2e1d23e288c948028c6b7801e14a5687b5dcb8"
+      "sha256": "44cb3136503b335590541f6edd69d9c3fddf14020b37e9d2f0a6e86cb08d0b5a"
     },
     {
       "path": "app/src-tauri/tests/command_acl.rs",
@@ -4463,7 +4463,7 @@
     {
       "path": "app/src-tauri/tests/r1_r2_regression.rs",
       "bytes": 31126,
-      "sha256": "b963d03b4d074e51cab6e807ed062278b07eb1befe37aebb95da111022b40850"
+      "sha256": "6a8661414af40110bf4bb8a9796352809380c0f22e908776b00b6662a5f98220"
     },
     {
       "path": "app/src-tauri/tests/real_core.rs",
@@ -5172,8 +5172,8 @@
     },
     {
       "path": "app/src/lib/nativeBackdrop.ts",
-      "bytes": 1915,
-      "sha256": "05ebc0ba7ea0026315b2394e3bc3fcf338c09d8d8c1bdab422c10cd7c7a9da57"
+      "bytes": 3091,
+      "sha256": "13bc82e716e7fcec6c6b3283bd10010c432e128e49d7ea6da2369955d4099091"
     },
     {
       "path": "app/src/lib/netAddr.ts",
@@ -5202,8 +5202,8 @@
     },
     {
       "path": "app/src/main.tsx",
-      "bytes": 361,
-      "sha256": "4cb6cdd12ca54aca454bebf93fd0a31fe6eb9c3d49916cd7d09ba30a23ba6b03"
+      "bytes": 598,
+      "sha256": "8a22fe8358a71d03a1a99244686120e1260ab4818613b760faee76a573c10f18"
     },
     {
       "path": "app/src/pages/Config.tsx",
@@ -8723,7 +8723,7 @@
     {
       "path": "release-config.json",
       "bytes": 262,
-      "sha256": "8a30429094ab688c65ca870ec60a03d577ba014cf15088a78732c6a5330f0310"
+      "sha256": "ffd4fa12df66e6d23bec932adf0c5c865f31bcd68ce4af911102a8eca8b608b7"
     },
     {
       "path": "ui-evidence/dns-cache-browser-results.json",
