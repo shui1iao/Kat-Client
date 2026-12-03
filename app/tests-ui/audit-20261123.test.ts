@@ -251,4 +251,7 @@ test("fixed-geometry secondary modals, popovers, table cards and zero scale/unde
 
   // Diagnostics summary renders unconditionally before async data arrives
   assert.match(diag, /\{showSummary && \(\s*<div className="diagnostic-summary">/s);
+
+  // PolicyEditor weight column keeps sr-only label hidden for both <label> and <span>
+  assert.match(pages, /\.policy-editor-v2 :is\(\.pe-member-row, \.pe-missing-row\) > \.editor-field > :is\(label, span\)/);
 });

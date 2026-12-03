@@ -1458,7 +1458,7 @@
 .pe-member-head,
 .pe-member-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 64px 92px;
+  grid-template-columns: minmax(160px, 1.8fr) minmax(90px, 0.9fr) minmax(92px, 0.8fr);
   align-items: center;
   gap: 10px;
   padding: 6px 12px;
@@ -1466,7 +1466,26 @@
 }
 
 .pe-members.weighted :is(.pe-member-head, .pe-member-row) {
-  grid-template-columns: minmax(0, 1fr) 60px 88px 92px;
+  grid-template-columns: minmax(140px, 1.55fr) minmax(80px, 0.8fr) minmax(96px, 0.9fr) minmax(92px, 0.75fr);
+}
+
+.pe-members.weighted .pe-member-head > span:nth-child(3) {
+  width: 84px;
+  text-align: center;
+}
+
+@container policy-editor (max-width: 520px) {
+  .pe-member-head,
+  .pe-member-row {
+    grid-template-columns: minmax(0, 1fr) 56px 84px;
+  }
+  .pe-members.weighted :is(.pe-member-head, .pe-member-row) {
+    grid-template-columns: minmax(0, 1fr) 52px 76px 84px;
+  }
+  .pe-members.weighted .pe-member-head > span:nth-child(3),
+  .policy-editor-v2 .weight-inp {
+    width: 76px;
+  }
 }
 
 .pe-member-head {
@@ -1504,7 +1523,7 @@
   min-width: 0;
 }
 
-.policy-editor-v2 :is(.pe-member-row, .pe-missing-row) > .editor-field > span {
+.policy-editor-v2 :is(.pe-member-row, .pe-missing-row) > .editor-field > :is(label, span) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1517,7 +1536,7 @@
 }
 
 .policy-editor-v2 .weight-inp {
-  width: 100%;
+  width: 84px;
   height: 28px;
   padding: 0 8px;
   text-align: center;
