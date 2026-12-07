@@ -2057,7 +2057,7 @@
   padding: 12px 14px 13px;
   border-radius: var(--r-pop);
   background: var(--pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   animation: rule-judge-in 160ms var(--ease);
 }
@@ -3898,7 +3898,7 @@
   z-index: 945;
   height: 236px;
   border-radius: var(--r-pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   overflow: hidden;
 }
 
@@ -4991,34 +4991,38 @@
 
 .reader-head {
   display: flex;
-  align-items: center;
-  gap: 14px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
   flex: none;
 }
 
 .reader-total {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr;
   align-items: baseline;
-  gap: 6px;
-  flex: none;
+  column-gap: 8px;
+  row-gap: 6px;
+  min-width: 0;
 }
 
 .reader-total b {
-  font-size: var(--fs-kpi);
-  font-weight: 600;
+  font-size: var(--fs-readout);
+  font-weight: 650;
+  letter-spacing: -0.03em;
   line-height: 1;
   color: var(--text);
 }
 
-.reader-total span,
-.reader-meta {
-  font-size: var(--fs-meta);
-  color: var(--text-3);
+.reader-total > span {
+  font-size: var(--fs-body);
+  color: var(--text-2);
 }
 
 .reader-meta {
-  flex: 1;
-  min-width: 0;
+  grid-column: 1 / -1;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -5029,14 +5033,77 @@
   width: 260px;
 }
 
-.reader-kinds {
-  align-self: flex-start;
+/* Composition: one proportional bar, its legend doubles as the type filter. */
+.reader-mix {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   flex: none;
 }
 
-.reader-kinds .num {
-  margin-left: 4px;
-  opacity: 0.7;
+.reader-mix-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+
+.reader-mix-bar i {
+  min-width: 3px;
+  transition: opacity var(--t) var(--ease);
+}
+
+.reader-mix-bar i.is-dim {
+  opacity: 0.22;
+}
+
+.reader-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.reader-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-ctl);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.reader-kind:hover {
+  background: var(--hover);
+}
+
+.reader-kind.is-on {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.reader-kind i,
+.reader-group i {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-bar);
+  flex: none;
+}
+
+.reader-kind b {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.reader-kind small {
+  color: var(--text-2);
+}
+
+.reader-kind.is-on :is(b, small) {
+  color: inherit;
 }
 
 .resource-content-list {
@@ -5046,8 +5113,9 @@
   scrollbar-gutter: stable;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: 28px;
+  column-gap: 20px;
   align-content: start;
+  border-top: 1px solid var(--line);
 }
 
 .resource-content-list > .empty,
@@ -5059,32 +5127,42 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 16px 0 6px;
-  border-bottom: 1px solid var(--line-2);
+  padding: 14px 10px 6px;
   font-size: var(--fs-meta);
   color: var(--text-3);
 }
 
-.reader-group:first-child {
-  padding-top: 4px;
+.reader-group-name {
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.02em;
 }
 
 .resource-content-row {
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 30px;
-  border-bottom: 1px solid var(--line);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-inner);
+}
+
+.resource-content-row:hover {
+  background: var(--hover);
 }
 
 .resource-content-value {
   min-width: 0;
-  font-family: var(--mono);
-  font-size: var(--fs-data);
+  font-size: var(--fs-body);
   color: var(--text);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.rv-dim {
+  color: var(--text-2);
 }
 
 .resource-content-value mark {

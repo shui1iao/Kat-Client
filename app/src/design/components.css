@@ -5,7 +5,7 @@
 /* ---------- Cards ---------- */
 .card {
   position: relative;
-  background: var(--card-tint), var(--card);
+  background: var(--card);
   border: var(--card-border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-card);
@@ -820,10 +820,21 @@ textarea.inp {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  background: var(--mask);
   display: grid;
   place-items: center;
   padding: 24px;
+}
+
+/* A filter on the dialog's ancestor would stop its own backdrop at that
+   ancestor. Keep the full-window mask behind the dialog, not around it. */
+.modal-mask::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--mask);
+  backdrop-filter: var(--blur-mask);
   animation: kat-mask-in 140ms var(--ease);
 }
 
@@ -835,7 +846,7 @@ textarea.inp {
   width: min(var(--w-modal), calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   background: var(--modal-bg);
-  backdrop-filter: blur(28px) saturate(200%);
+  backdrop-filter: var(--blur-modal);
   border-radius: var(--r-modal);
   box-shadow: var(--shadow-modal);
   display: flex;
@@ -1206,7 +1217,7 @@ input[type="checkbox"]:disabled {
   padding: 5px;
   border-radius: var(--r-pop);
   background: var(--pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   overflow-y: auto;
   display: flex;
@@ -1280,7 +1291,7 @@ input[type="checkbox"]:disabled {
   padding: 5px 10px;
   border-radius: var(--r-tray);
   background: var(--pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
   font-size: var(--fs-meta);
@@ -1298,7 +1309,7 @@ input[type="checkbox"]:disabled {
   padding: 8px 11px;
   border-radius: var(--r-tray);
   background: var(--pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
   font-size: var(--fs-micro);
@@ -1373,7 +1384,7 @@ input[type="checkbox"]:disabled {
 .kat-leaving {
   pointer-events: none !important;
 }
-.modal-mask.kat-leaving {
+.modal-mask.kat-leaving::before {
   animation: kat-mask-out 150ms var(--ease) forwards;
 }
 .modal-mask.kat-leaving > .modal {
@@ -1401,7 +1412,7 @@ input[type="checkbox"]:disabled {
   border: 1px solid var(--line);
   border-radius: var(--r-pop);
   background: var(--pop);
-  backdrop-filter: blur(20px) saturate(200%);
+  backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
   font-size: var(--fs-data);
@@ -1506,7 +1517,7 @@ input[type="checkbox"]:disabled {
   /* High contrast suppresses gradients and shadows. Keep a system-color cue
      on the current control without replacing its keyboard focus outline. */
   :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn.is-open,
-      .global-group-pill.is-open, .btn.is-on, .btn.is-active, .kat-select[data-open],
+      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open],
       .ntile.sel, .check-chip.on, .vsec.is-active, .conn-item-row.is-selected,
       .conn-log-row.is-selected, .live-rule-row.is-hit) {
     border: 1px solid Highlight;

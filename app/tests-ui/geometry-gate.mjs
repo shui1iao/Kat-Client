@@ -116,9 +116,9 @@ try {
             if (prm.name === 'Failed') throw { code: 'resource_read_failed', message: '' };
             if (prm.name === 'Pending') return new Promise(resolve => { window.finishReader = () => resolve(sample([])); });
             if (prm.name === 'Domain') return sample(['+.example.org', '.example.org', '*.example.org'], 'domain');
-            if (prm.name === 'Mixed') return sample(['DOMAIN,aa.example','DOMAIN-SUFFIX,example.net','DOMAIN-KEYWORD,xyz','PROCESS-NAME,İApp.exe','IP-CIDR,10.0.0.0/8']);
+            if (prm.name === 'Mixed') return sample(['DOMAIN,aa.example','DOMAIN-SUFFIX,example.net','DOMAIN-KEYWORD,xyz','PROCESS-NAME,İApp.exe','IP-CIDR,10.0.0.0/8','GEOIP,cn']);
             return { name: prm.name, format: prm.name === 'Binary' ? 'mrs' : 'yaml', behavior: 'classical', total: prm.name === 'Binary' ? 252 : prm.name === 'Truncated' ? 25000 : 13000,
-              items: prm.name === 'Binary' ? null : prm.name === 'Truncated' ? ['DOMAIN,first.example', 'DOMAIN,last.example'] : Array.from({ length: 13000 }, (_, i) => `DOMAIN-SUFFIX,domain${i}.example`),
+              items: prm.name === 'Binary' ? null : prm.name === 'Truncated' ? ['DOMAIN,first.example', 'DOMAIN-SUFFIX,last.example'] : Array.from({ length: 13000 }, (_, i) => `DOMAIN-SUFFIX,domain${i}.example`),
               updated_at: new Date(now).toISOString(), binary: prm.name === 'Binary', truncated: prm.name === 'Truncated' };
           }
           if (m === "diagnostics.network") return { at: new Date(now - 600e3).toISOString(), items: [{ name: "Google", url: "https://www.google.com", result: "ok", chain: ["Final"], http_status: 204, duration_ms: 98 }] };
@@ -213,12 +213,13 @@ try {
               await dialog.getByRole('textbox', { name: '搜索规则集内容' }).fill('DOMAIN12999.EXAMPLE');
               await p.waitForFunction(() => document.querySelectorAll('.resource-content-row').length === 1);
               assert.equal(await dialog.locator('.resource-content-value').textContent(), 'domain12999.example');
-              assert.equal(await dialog.locator('.ktag').textContent(), 'DOMAIN-SUFFIX');
+              assert.equal(await dialog.locator('.reader-group-name').textContent(), 'DOMAIN-SUFFIX');
             } else if (name === 'Binary') {
-              await dialog.getByText('二进制格式规则集，无法逐条查看，共 252 条', { exact: true }).waitFor();
+              await dialog.getByText('二进制格式规则集，无法逐条查看，共 252 条索引条目', { exact: true }).waitFor();
               assert.equal(await dialog.locator('.resource-content-row').count(), 0);
             } else {
               await dialog.getByText(/内容已截断/).waitFor();
+              assert.deepEqual(await dialog.locator('.reader-kind small').allTextContents(), ['50%', '50%']);
               assert.equal(await dialog.locator('.resource-content-row').count(), 2);
             }
             const geometry = await dialog.evaluate((el) => {
@@ -243,9 +244,19 @@ try {
             const mixed = await openReader('Mixed');
             const search = mixed.getByRole('textbox');
             assert(await search.evaluate(e => e === document.activeElement));
-            await mixed.getByRole('tab', { name: /其它/ }).click();
-            assert.equal(await mixed.locator('.reader-group .ktag').textContent(), 'IP-CIDR');
-            await mixed.getByRole('tab', { name: /全部/ }).click();
+            const other = mixed.getByRole('button', { name: /其它/ });
+            const all = mixed.getByRole('button', { name: /全部/ });
+            assert.equal(await other.locator('small').textContent(), '33%');
+            await other.press('Space');
+            assert.equal(await other.getAttribute('aria-pressed'), 'true');
+            assert.equal(await all.getAttribute('aria-pressed'), 'false');
+            assert.deepEqual(await mixed.locator('.reader-group-name').allTextContents(), ['IP-CIDR', 'GEOIP']);
+            await search.fill('10.0.0.0/8');
+            assert.equal(await mixed.locator('mark').textContent(), '10.0.0.0/8');
+            await search.fill('App');
+            await mixed.getByText('没有匹配的条目').waitFor();
+            await all.press('Enter');
+            assert.equal(await all.getAttribute('aria-pressed'), 'true');
             await search.fill('APP');
             assert.equal(await mixed.locator('mark').textContent(), 'App');
             await search.fill('nonmatching text');

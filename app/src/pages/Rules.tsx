@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
@@ -16,7 +17,7 @@ import { editRule, MATCH_FIELDS, simpleMatch, supportsNoResolve, targetOf, valid
 import { core } from '../client/ipc';
 import { normalizeResourceRead, normalizeResources, normalizeTargetPreview } from '../client/normalize';
 import { errorText, resourceRefreshError, resourceStateReason } from '../lib/errors';
-import { countStr, shortDateTimeStr, showBytes } from '../client/display';
+import { countStr, SERIES_COLORS, shortDateTimeStr, showBytes } from '../client/display';
 import { updateResources } from '../client/resources';
 import type { Client } from '../client/useClient';
 import type { DocumentReply, ResourceItem, ResourceReadReply, SourceObject } from '../client/types';
@@ -1105,36 +1106,19 @@ function ruleSetEntry(line: string, reply: ResourceReadReply) {
   }
   const comma = line.indexOf(',');
   if (comma > 0 && /^[a-z][a-z0-9-]*$/i.test(line.slice(0, comma).trim())) {
-    return { type: line.slice(0, comma).trim().toUpperCase(), value: line.slice(comma + 1).trim() };
+    return { type: line.slice(0, comma).trim().toUpperCase(), value: line.slice(comma + 1) };
   }
   return { type: 'RULE', value: line };
 }
 
-// Search uses literal text, not user-supplied patterns. Recover original offsets
-// for Unicode lowercasing that expands code points (e.g. İ). Keep long JSON rows
-// intact, but bound their mark nodes independently of the number of row matches.
-function Highlight({ text, keyword }: { text: string; keyword: string }) {
-  if (!keyword) return <>{text}</>;
-  const lower = text.toLowerCase();
-  const out: ReactNode[] = [];
-  let src = 0, folded = 0, from = 0;
-  const offset = (n: number) => {
-    if (lower.length === text.length) return n;
-    while (folded < n && src < text.length) {
-      const cp = String.fromCodePoint(text.codePointAt(src)!);
-      folded += cp.toLowerCase().length;
-      src += cp.length;
-    }
-    return src;
-  };
-  for (let at = lower.indexOf(keyword), i = 0; at >= 0 && i < 16; at = lower.indexOf(keyword, at + keyword.length), i++) {
-    const start = offset(at), end = offset(at + keyword.length);
-    if (start > from) out.push(text.slice(from, start));
-    if (end > start) out.push(<mark key={start}>{text.slice(start, end)}</mark>);
-    from = end;
-  }
-  out.push(text.slice(from));
-  return <>{out}</>;
+function RuleValue({ type, value, keyword }: { type: string; value: string; keyword: string }) {
+  return (
+    <span className="resource-content-value" {...tip(value, true)}>
+      {ruleValueParts(type, value, keyword).map(({ text, tone }, i) =>
+        tone === 'match' ? <mark key={i}>{text}</mark> : tone === 'dim' ? <span key={i} className="rv-dim">{text}</span> : text,
+      )}
+    </span>
+  );
 }
 
 const READER_ROWS = 500;
@@ -1190,13 +1174,18 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
     return { groups, matched };
   }, [buckets, keyword, kind]);
   const remaining = Math.max(0, matched - READER_ROWS);
+  const loaded = reply?.items.length ?? 0;
   const tailCount = buckets.slice(READER_KINDS).reduce((sum, [, rows]) => sum + rows.length, 0);
-  const filterOptions = [
-    { value: 'all', label: <>全部 <span className="num">{countStr(reply?.items.length ?? 0)}</span></> },
-    ...buckets.slice(0, READER_KINDS).map(([t, rows]) => ({ value: t, label: <>{t} <span className="num">{countStr(rows.length)}</span></> })),
-    ...(tailCount ? [{ value: '__other', label: <>其它 <span className="num">{countStr(tailCount)}</span></> }] : []),
+  // Composition: the largest types plus one shared tail, each with a stable series colour.
+  const kinds = [
+    ...buckets.slice(0, READER_KINDS).map(([t, rows], i) => ({ value: t, label: t, count: rows.length, color: SERIES_COLORS[i] })),
+    ...(tailCount ? [{ value: '__other', label: '其它', count: tailCount, color: 'var(--text-3)' }] : []),
   ];
-
+  const colorOf = (type: string) => kinds.find((k) => k.value === type)?.color ?? 'var(--text-3)';
+  const share = (n: number) => {
+    const pct = loaded ? 100 * n / loaded : 0;
+    return pct > 0 && pct < 1 ? '<1%' : pct > 99 && pct < 100 ? '>99%' : `${Math.round(pct)}%`;
+  };
   return (
     <Modal
       title={name}
@@ -1209,7 +1198,7 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
       footerLeft={
         <small className="muted num" role="status">
           {remaining > 0 ? `显示前 ${READER_ROWS} 条，还有 ${remaining} 条，输入关键词筛选` : reply && !reply.binary ? `匹配 ${countStr(matched)} 条` : ''}
-          {reply?.truncated && ` · 内容已截断：本机共 ${countStr(reply.total)} 条，仅载入前 ${countStr(reply.items.length)} 条供搜索`}
+          {reply?.truncated && !reply.binary && ` · 内容已截断：本机共 ${countStr(reply.total)} 条源条目，仅载入前 ${countStr(reply.items.length)} 条供搜索`}
         </small>
       }
     >
@@ -1217,35 +1206,56 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
         <div className="reader-total">
           <b className="num">{reply ? countStr(reply.total) : '—'}</b>
           <span>{reply?.binary ? '条索引条目' : '条源条目'}</span>
+          <small className="reader-meta">
+            {reply
+              ? [reply.format.toUpperCase(), reply.behavior, '本机加载 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
+              : error ? '' : '读取本机已加载内容…'}
+          </small>
         </div>
-        <span className="reader-meta">
-          {reply
-            ? [reply.format.toUpperCase(), reply.behavior, '本机加载 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
-            : error ? '' : '读取本机已加载内容…'}
-        </span>
         <SearchInput value={query} onChange={setQuery} placeholder="搜索规则条目" ariaLabel="搜索规则集内容" />
       </div>
-      {filterOptions.length > 2 && (
-        <Segmented size="sm" value={kind} options={filterOptions} onChange={setKind} ariaLabel="按规则类型筛选" className="reader-kinds" />
+      {kinds.length > 1 && (
+        <div className="reader-mix">
+          <div className="reader-mix-bar" aria-hidden="true">
+            {kinds.map((k) => (
+              <i key={k.value} className={kind !== 'all' && kind !== k.value ? 'is-dim' : ''} style={{ flexGrow: k.count, background: k.color }} />
+            ))}
+          </div>
+          <div className="reader-kinds" role="group" aria-label="按规则类型筛选（占比按已载入源条目计算）">
+            {[{ value: 'all', label: '全部', count: loaded, color: '' }, ...kinds].map((k) => (
+              <button
+                key={k.value}
+                type="button"
+                className={'reader-kind' + (kind === k.value ? ' is-on' : '')}
+                aria-pressed={kind === k.value}
+                onClick={() => setKind(k.value)}
+              >
+                {k.color && <i style={{ background: k.color }} />}
+                <span>{k.label}</span>
+                <b className="num">{countStr(k.count)}</b>
+                {k.color && <small className="num">{share(k.count)}</small>}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <LocalError text={error} />
       <div className="resource-content-list" role="region" tabIndex={0} aria-label="规则集条目" aria-busy={!reply && !error}>
         {!reply && !error && <Empty>加载中…</Empty>}
         {reply?.binary ? (
-          <Empty>二进制格式规则集，无法逐条查看，共 {countStr(reply.total)} 条</Empty>
+          <Empty>二进制格式规则集，无法逐条查看，共 {countStr(reply.total)} 条索引条目</Empty>
         ) : reply && (
           <>
             {groups.map((g) => (
               <Fragment key={g.type}>
                 <div className="reader-group">
-                  <RuleTag type={g.type} size="xs" />
+                  <i style={{ background: colorOf(g.type) }} />
+                  <span className="reader-group-name">{g.type}</span>
                   <span className="num">{countStr(g.total)}</span>
                 </div>
                 {g.items.map((value, i) => (
                   <div className="resource-content-row" key={i}>
-                    <span className="resource-content-value" {...tip(value, true)}>
-                      <Highlight text={value} keyword={keyword} />
-                    </span>
+                    <RuleValue type={g.type} value={value} keyword={keyword} />
                   </div>
                 ))}
               </Fragment>

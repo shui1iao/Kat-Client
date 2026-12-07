@@ -8,7 +8,7 @@ import { Card, Empty, Segmented, useSize } from '../components/ui';
 import { SpeedChart } from '../charts/SpeedChart';
 import { WeekBars, type Bar } from '../charts/WeekBars';
 import { DomainRankList, TrafficDistribution, type DomainRankItem } from '../charts/TrafficDistribution';
-import { countStr, dateStr, showBytes, showRate, trafficSlices } from '../client/display';
+import { countStr, dateStr, showBytes, showRate, trafficSlices, SERIES_COLORS } from '../client/display';
 import type { Client } from '../client/useClient';
 
 export type ConnTab = 'active' | 'closed';
@@ -217,7 +217,6 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
   if ((t?.direct_up || t?.direct_down) && !rawGroups.some((g) => g.name === 'direct' || g.name === 'Direct')) {
     rawGroups.push({ name: 'direct', up: t?.direct_up ?? 0, down: t?.direct_down ?? 0 });
   }
-  const groupPalette = ['var(--proxy)', 'var(--down)', '#20A4B8', '#E06C96', '#4E9B85', '#6875DF'];
   let paletteIdx = 0;
   const distribution = trafficSlices(rawGroups).map((sl) => {
     const lower = sl.label.toLowerCase();
@@ -232,7 +231,7 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
       ...sl,
       iconUrl: meta?.icon,
       groupType: meta?.type ?? 'select',
-      color: groupPalette[paletteIdx++ % groupPalette.length],
+      color: SERIES_COLORS[paletteIdx++ % SERIES_COLORS.length],
     };
   });
   const distTotal = distribution.reduce((sum, d) => sum + d.value, 0);

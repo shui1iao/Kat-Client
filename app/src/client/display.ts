@@ -8,10 +8,11 @@ export const showUptime = (ms: number | null | undefined) =>
     ? '—'
     : `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
+export const SERIES_COLORS = ['var(--proxy)', 'var(--down)', '#20A4B8', '#E06C96', '#4E9B85', '#6875DF'] as const;
+
 // Only actual cumulative per-group counters define distribution slices. Missing
 // or unknown counters are not inferred from daily totals or connection counts.
 export function trafficSlices(groups: CoreStatus['traffic']['groups']) {
-  const colors = ['var(--proxy)', 'var(--down)', '#20A4B8', '#E06C96', '#4E9B85', '#6875DF'];
   return (groups ?? [])
     .filter(
       (g) =>
@@ -32,7 +33,7 @@ export function trafficSlices(groups: CoreStatus['traffic']['groups']) {
       value: g.up! + g.down!,
       up: g.up!,
       down: g.down!,
-      color: colors[i % colors.length],
+      color: SERIES_COLORS[i % SERIES_COLORS.length],
     }));
 }
 
