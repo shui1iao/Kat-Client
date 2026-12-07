@@ -1,10 +1,12 @@
-# Kat Windows Client Core v0.8.34
+# Kat Windows Client Core v0.8.35
 
-Windows Client Core 独立发布版（`core_sequence 1796038000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.50，Linux Server 保持最新 v0.8.4）。
+Windows Client Core 独立发布版（`core_sequence 1796108000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.57，Linux Server 保持最新 v0.8.4）。
 
 ## 主要更新
-- **订阅与外部规则集瞬态网关故障自动重试**：
-  - 在 `subscription_fetch.go` 的 `fetchFull` 下载层对上游临时 `HTTP 502 / 503 / 504`（如 GitHub CDN / Varnish `retry-after: 0` 瞬态 503）执行最多 2 次短间隔自动重试（350 ms / 900 ms，严格遵循上下文取消，4xx 错误不重试），并补充单元测试 `TestFetchFullRetriesTransient503AndNot404`。
+- 新增只读 IPC 接口 `resources.read`（`{"kind":"rule_set","name":...}`）：返回规则集加载时保留的不可变快照（格式、类型、总条数、条目、更新时间），不触发下载、不重新读取磁盘；单次最多 2 万条或 4 MiB，超出时 `truncated: true` 并给出完整总数；二进制 mrs/srs 规则集只返回条数。
+- 快照与实际用于匹配的索引来自同一份源：从缓存恢复时核对完整 SHA-256，摘要缺失或不符即重新解析。
+- 内核未运行、规则集不存在、尚未加载成功分别返回 `core_not_running`、`unsupported`、`resource_read_failed`。
+- 路由与规则匹配逻辑未变。
 
 ## 说明
 - 本次未变更 Linux Server（保持 latest `v0.8.4`）与 Kat-Manager（保持 latest `v0.1.4`）。

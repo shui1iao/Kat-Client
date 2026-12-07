@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/shui1iao/Kat/internal/kernel"
 	"github.com/shui1iao/Kat/internal/route"
 	"time"
 )
@@ -58,6 +59,35 @@ func (h *Host) listResources(raw json.RawMessage) (any, *Error) {
 	}
 	return map[string]any{"items": items}, nil
 }
+func (h *Host) readResource(raw json.RawMessage) (any, *Error) {
+	var p struct {
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+	}
+	if e := decodeParams(raw, &p); e != nil {
+		return nil, e
+	}
+	if p.Kind != "rule_set" || p.Name == "" {
+		return nil, fail("invalid_params", "params", "Expected rule_set kind and name")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.server == nil {
+		return nil, fail("core_not_running", "runtime", "Core is stopped")
+	}
+	out, err := h.server.ReadResource(p.Name)
+	if errors.Is(err, kernel.ErrCoreNotRunning) {
+		return nil, fail("core_not_running", "runtime", "Core is stopped")
+	}
+	if errors.Is(err, route.ErrResourceUnsupported) {
+		return nil, fail("unsupported", "params", "No configured rule set")
+	}
+	if err != nil {
+		return nil, fail("resource_read_failed", "params", "Rule set has no loaded content")
+	}
+	return out, nil
+}
+
 func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *Error) {
 	var p struct {
 		Kind string `json:"kind"`

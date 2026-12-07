@@ -2379,7 +2379,7 @@
 
 .res-row {
   display: grid;
-  grid-template-columns: 80px minmax(120px, 1.35fr) 84px 96px 96px 132px 56px;
+  grid-template-columns: 80px minmax(120px, 1.35fr) 84px 96px 96px 132px 62px;
   align-items: center;
   gap: 12px;
   height: 40px;
@@ -4974,4 +4974,127 @@
   color: var(--bad);
   font-size: var(--fs-meta);
   line-height: 1.4;
+}
+
+
+/* Read-only loaded rule-set content: shared Modal/SearchInput/Segmented/RuleTag primitives.
+   Wider than other dialogs so two columns of full-length domains fit without wasted gutters. */
+.modal.wide.resource-reader {
+  width: min(880px, calc(100vw - 48px));
+  height: min(640px, calc(100vh - 48px));
+}
+
+.resource-reader > .form {
+  overflow: hidden;
+  gap: 10px;
+}
+
+.reader-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex: none;
+}
+
+.reader-total {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+}
+
+.reader-total b {
+  font-size: var(--fs-kpi);
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text);
+}
+
+.reader-total span,
+.reader-meta {
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+
+.reader-meta {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reader-head .search {
+  flex: none;
+  width: 260px;
+}
+
+.reader-kinds {
+  align-self: flex-start;
+  flex: none;
+}
+
+.reader-kinds .num {
+  margin-left: 4px;
+  opacity: 0.7;
+}
+
+.resource-content-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
+  align-content: start;
+}
+
+.resource-content-list > .empty,
+.reader-group {
+  grid-column: 1 / -1;
+}
+
+.reader-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0 6px;
+  border-bottom: 1px solid var(--line-2);
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+
+.reader-group:first-child {
+  padding-top: 4px;
+}
+
+.resource-content-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 30px;
+  border-bottom: 1px solid var(--line);
+}
+
+.resource-content-value {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: var(--fs-data);
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.resource-content-value mark {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-radius: 3px;
+}
+
+@media (max-width: 900px) {
+  .resource-content-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

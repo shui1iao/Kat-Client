@@ -28,8 +28,8 @@
     radial-gradient(900px 700px at 70% 125%, rgba(40, 190, 255, 0.08), transparent 60%);
   --card: #151A27;
   --card-solid: #151A27;
-  /* Every card carries the same faint accent light from its top-left corner. */
-  --card-tint: linear-gradient(140deg, rgba(79, 124, 255, 0.11) 0%, rgba(79, 124, 255, 0.03) 38%, rgba(79, 124, 255, 0) 62%);
+  /* Every card is one top-left to bottom-right tonal gradient (no flat white/flat fill). */
+  --card-tint: linear-gradient(160deg, #1D2846 0%, #182036 55%, #151B2C 100%);
   /* Interaction overlays shared by tinted and gradient surfaces (no filters, text untouched). */
   --lift: linear-gradient(rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.07));
   --sink: linear-gradient(rgba(0, 0, 0, 0.10), rgba(0, 0, 0, 0.10));
@@ -67,8 +67,8 @@
   --text-3: #6F7891;
   --down: #3CC8FF;
   --up: #FFAE3C;
-  --proxy: #8C7BFF;
-  --direct: #2ED3A7;
+  --proxy: #4F7BFF;
+  --direct: #9CC3FF;
   --ok: #3DDC84;
   --ok-soft: rgba(61, 220, 132, 0.14);
   --warn: #FFC53D;
@@ -106,7 +106,7 @@
     radial-gradient(900px 700px at 70% 125%, rgba(30, 170, 255, 0.08), transparent 60%);
   --card: #FFFFFF;
   --card-solid: #FFFFFF;
-  --card-tint: linear-gradient(140deg, rgba(45, 98, 240, 0.07) 0%, rgba(45, 98, 240, 0.02) 38%, rgba(45, 98, 240, 0) 62%);
+  --card-tint: linear-gradient(160deg, #F2F6FF 0%, #F9FBFF 100%);
   --lift: linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08));
   --sink: linear-gradient(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.08));
   --card-2: rgba(24, 36, 92, 0.045);
@@ -142,8 +142,8 @@
   --text-3: #687290;
   --down: #1694E8;
   --up: #E8850A;
-  --proxy: #6C4CF6;
-  --direct: #0A9C7C;
+  --proxy: #2A4FD0;
+  --direct: #4C8BD9;
   --ok: #17A34A;
   --ok-soft: rgba(23, 163, 74, 0.10);
   --warn: #A86E00;

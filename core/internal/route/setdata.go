@@ -38,6 +38,7 @@ type setData struct {
 	// entries/skipped are reported in rule_set_loaded.
 	entries, skipped int
 	mmapBacked       bool
+	content          *ruleSetContent // immutable, bounded source rows from the loaded bytes
 }
 
 func (d *setData) hasIP() bool {

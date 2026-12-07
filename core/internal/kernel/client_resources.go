@@ -14,6 +14,18 @@ func (s *Server) ResourceViews() []route.ResourceView {
 	defer g.unref()
 	return g.rt.engine.Resources()
 }
+func (s *Server) ReadResource(name string) (route.ResourceContent, error) {
+	if s.ctx.Err() != nil {
+		return route.ResourceContent{}, ErrCoreNotRunning
+	}
+	g := s.current()
+	if !g.tryRef() {
+		return route.ResourceContent{}, ErrCoreNotRunning
+	}
+	defer g.unref()
+	return g.rt.engine.ReadResource(name)
+}
+
 func (s *Server) RefreshResource(ctx context.Context, kind, name string) error {
 	return s.RefreshResourceWithReader(ctx, kind, name, nil, 0)
 }

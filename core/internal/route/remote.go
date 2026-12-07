@@ -28,6 +28,8 @@ type source struct {
 	metadata   ResourceView
 	inheritErr error
 	value      any    // immutable parsed value, retained by resource-only generations
+	format     string // rule-set presentation metadata
+	behavior   string
 	kind       string // "rule_set" | "geoip" | "geosite" | "asn"
 	name       string // rule set name ("" for geoip)
 	path       string
@@ -148,7 +150,7 @@ type preloadedSource struct {
 
 func preloadLocal(s *source) preloadedSource {
 	if fi, err := userio.Stat(s.path); err == nil && fi.Mode().IsRegular() && fi.Size() <= int64(s.maxBytes) {
-		if v, key, size, ok := cacheGetStat(s.path, s, fi); ok {
+		if v, key, size, ok := cacheGetStat(s.path, s, fi); ok && hasResourceContent(s, v) {
 			return preloadedSource{size: size, fi: fi, key: key, val: v}
 		}
 		if v, fastHash, ok := tryLoadMmapIndex(s, fi); ok {
@@ -162,7 +164,7 @@ func preloadLocal(s *source) preloadedSource {
 	}
 	key := cacheKey(s, b)
 	v := cacheGet(s.path, key)
-	if v == nil {
+	if v == nil || !hasResourceContent(s, v) {
 		v, err = s.parse(b)
 		if err != nil {
 			return preloadedSource{b: b, size: len(b), fi: fi, key: key, parseErr: err}

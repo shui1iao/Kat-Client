@@ -123,8 +123,13 @@ func sweepStaleKidx(baseIdxPath, keepPath string) {
 func promoteToMmap(s *source, fi os.FileInfo, b []byte, val any) (any, string) {
 	if fi != nil && fi.Mode().IsRegular() && s.path != "" {
 		fh := computeSourceFastHashFromBytes(b)
-		if saveMmapIndex(s, fi, fh, val) {
-			if mv, _, ok := tryLoadMmapIndex(s, fi); ok {
+		var digest [sha256.Size]byte
+		var content *ruleSetContent
+		if d, ok := val.(*setData); ok {
+			digest, content = sha256.Sum256(b), d.content
+		}
+		if saveMmapIndex(s, fi, fh, val, digest) {
+			if mv, loadedHash, ok := loadMmapIndex(s, fi, content, digest); ok && loadedHash == fh {
 				return mv, s.kind + "|" + s.stamp + "|kidx|" + hex.EncodeToString(fh[:8])
 			}
 		}
@@ -669,7 +674,7 @@ func readSetDataBody(mr *kidxMetaReader, flat []byte, depth int) (*setData, bool
 
 // saveMmapIndex atomically writes a read-only zero-heap binary index file.
 // Errors are non-fatal (the caller still has the valid in-memory object).
-func saveMmapIndex(s *source, fi os.FileInfo, fastHash [32]byte, val any) bool {
+func saveMmapIndex(s *source, fi os.FileInfo, fastHash [32]byte, val any, digest [sha256.Size]byte) bool {
 	if fi == nil || !kidxLittleEndian() || kidxStructTag() == 0 {
 		return false
 	}
@@ -713,6 +718,10 @@ func saveMmapIndex(s *source, fi os.FileInfo, fastHash [32]byte, val any) bool {
 		if !writeSetDataBody(&mw, &fb, x) {
 			return false
 		}
+		// Optional trailer: old readers ignore it. Text views rehydrated
+		// from disk require an exact match with the indexed source, not
+		// just the sampled fingerprint used to locate a candidate index.
+		mw.buf = append(mw.buf, digest[:]...)
 		entries = int32(x.entries)
 		skipped = int32(x.skipped)
 		if x.mono {
@@ -838,6 +847,10 @@ func saveMmapIndex(s *source, fi os.FileInfo, fastHash [32]byte, val any) bool {
 // tryLoadMmapIndex validates version, source stat, and fast content hash, then
 // maps the zero-heap binary index directly into read-only virtual memory.
 func tryLoadMmapIndex(s *source, fi os.FileInfo) (any, [32]byte, bool) {
+	return loadMmapIndex(s, fi, nil, [sha256.Size]byte{})
+}
+
+func loadMmapIndex(s *source, fi os.FileInfo, content *ruleSetContent, digest [sha256.Size]byte) (any, [32]byte, bool) {
 	var zero [32]byte
 	if fi == nil || !kidxLittleEndian() || kidxStructTag() == 0 {
 		return nil, zero, false
@@ -953,6 +966,25 @@ func tryLoadMmapIndex(s *source, fi os.FileInfo) (any, [32]byte, bool) {
 		sd, ok := readSetDataBody(mr, flat, 0)
 		if !ok {
 			return fail()
+		}
+		if s.format == FormatMRS || s.format == FormatSRS {
+			sd.content = &ruleSetContent{}
+		} else if s.format != "" {
+			// Legacy indexes without a digest fall back to parse+promote.
+			if len(mr.b)-mr.off < sha256.Size {
+				return fail()
+			}
+			want := mr.b[mr.off : mr.off+sha256.Size]
+			if content == nil {
+				b, loadedFI, err := readLimited(s.path, s.maxBytes)
+				if err != nil || loadedFI.Size() != fi.Size() || !loadedFI.ModTime().Equal(fi.ModTime()) || sha256.Sum256(b) != [sha256.Size]byte(want) {
+					return fail()
+				}
+				content = snapshotRuleSet(s.format, b)
+			} else if digest != [sha256.Size]byte(want) {
+				return fail()
+			}
+			sd.content = content
 		}
 		sd.mmapBacked = true
 		runtime.AddCleanup(sd, cleanupMmapRegion, reg)

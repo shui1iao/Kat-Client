@@ -181,24 +181,24 @@ export function WeekBars({
             <>
               <div>
                 <i style={{ background: 'var(--proxy)' }} />
-                <span style={{ color: 'var(--proxy)' }}>代理</span>
+                <span>代理</span>
                 <b>{showBytes(active.proxy ?? 0)}</b>
               </div>
               <div>
                 <i style={{ background: 'var(--direct)' }} />
-                <span style={{ color: 'var(--direct)' }}>直连</span>
+                <span>直连</span>
                 <b>{showBytes(active.direct ?? 0)}</b>
               </div>
             </>
           )}
           <div>
             <i style={{ background: 'var(--down)' }} />
-            <span style={{ color: 'var(--down)' }}>下载</span>
+            <span>下载</span>
             <b>{showBytes(active.down)}</b>
           </div>
           <div>
             <i style={{ background: 'var(--up)' }} />
-            <span style={{ color: 'var(--up)' }}>上传</span>
+            <span>上传</span>
             <b>{showBytes(active.up)}</b>
           </div>
           <div className="chart-tip-total">

@@ -1,7 +1,7 @@
 import type {
   ConnLogsReply, ConnectionsReply, CoreStatus, DesktopPreferences, DesktopSettingsReply,
   DiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
-  LogEntry, NetworkStatus, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState,
+  LogEntry, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState,
 } from './types';
 
 // Go encodes an empty nil slice as JSON `null`, and a missing optional field as
@@ -308,6 +308,18 @@ export const normalizeDNSLogs = (raw: unknown): DNSLogsReply => logReply(raw, (e
 
 export function normalizeResources(raw: unknown): ResourcesReply {
   return { items: objects<ResourcesReply['items'][number]>(isObj(raw) ? raw.items : undefined) };
+}
+
+export function normalizeResourceRead(raw: unknown): ResourceReadReply {
+  const r = isObj(raw) ? raw : {};
+  const binary = r.binary === true;
+  return {
+    name: str(r.name), format: str(r.format), behavior: str(r.behavior),
+    total: typeof r.total === 'number' && Number.isSafeInteger(r.total) && r.total >= 0 ? r.total : null,
+    items: binary ? [] : strList(r.items),
+    updated_at: typeof r.updated_at === 'string' ? r.updated_at : null,
+    binary, truncated: r.truncated === true,
+  };
 }
 
 export function normalizeDNSQuery(raw: unknown): DNSQueryReply {

@@ -47,6 +47,10 @@ export interface ConnLogsReply { instance:number; entries:ConnLogEntry[]; next_s
 export interface DNSQueryReply { name:string; addresses:{addr:string;type:string}[]; server:string; duration_ms:number; cached:boolean }
 export interface ResourceItem { kind:'rule_set'|'geoip'|'asn'; name:string; updated_at:string|null; size_bytes:number|null; entries:number|null; state:'ok'|'error'|'pending'|'missing'; code?:string }
 export interface ResourcesReply { items:ResourceItem[] }
+export interface ResourceReadReply {
+ name:string; format:string; behavior:string; total:number|null; items:string[];
+ updated_at:string|null; binary:boolean; truncated:boolean;
+}
 interface ProbeProgress {id?:string;done:number;total:number;names:string[]}
 interface GroupProbeProgress extends ProbeProgress {id:string}
 interface ProbeOutcome {id:string;failed:number;error?:string}
@@ -130,7 +134,7 @@ export interface DNSCacheListReply {
   capacity: number;
   entries: DNSCacheItem[];
 }
-export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.read' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.refresh' | 'traffic.speed_history';
+export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.read' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.read' | 'resources.refresh' | 'traffic.speed_history';
 export interface SpeedSample { at: number; down: number; up: number }
 export interface SpeedHistoryReply { fine: SpeedSample[]; coarse: SpeedSample[] }
 export type HostCommand = 'lan_addresses' | 'update_recover' | 'update_state' | 'update_check' | 'update_download' | 'update_install' | 'update_cancel' | 'update_settings' | 'update_handoff_reply' | 'update_dismiss' | 'tray_sync' | 'core_restart' | 'network_status' | 'system_proxy_set' | 'tun_set' | 'network_service_install' | 'network_service_uninstall' | 'window_action' | 'desktop_settings_get' | 'desktop_settings_set' | 'document_import' | 'document_export' | 'workspace_open' | 'diagnostics_get' | 'diagnostics_export';

@@ -242,9 +242,16 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 		format, behavior := so.Format, so.Behavior
 		rs.src = &source{
 			kind: "rule_set", name: so.Name, path: so.Path, url: so.URL, via: so.Via,
+			format: format, behavior: behavior,
 			maxBytes: so.MaxBytes, interval: so.Interval.Value(),
 			stamp: "rule_set|" + format + "|" + behavior + "|" + env.String(),
-			parse: func(b []byte) (any, error) { return parseRuleSetAs(format, behavior, b, setEntryLimit, env) },
+			parse: func(b []byte) (any, error) {
+				d, err := parseRuleSetAs(format, behavior, b, setEntryLimit, env)
+				if err == nil {
+					d.content = snapshotRuleSet(format, b)
+				}
+				return d, err
+			},
 			check: func(v any) error {
 				n := v.(*setData).entries
 				for _, other := range e.sets {

@@ -95,6 +95,8 @@ func (h *Host) Request(ctx context.Context, method string, params json.RawMessag
 		return h.queryDNS(ctx, params)
 	case "resources.list":
 		return h.listResources(params)
+	case "resources.read":
+		return h.readResource(params)
 	case "resources.refresh":
 		return h.refreshResource(ctx, params)
 	case "traffic.speed_history":

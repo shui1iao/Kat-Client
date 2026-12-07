@@ -95,7 +95,9 @@ mod tests {
   let valid_params=crate::document::validation_params(&serde_json::json!({"text":"client: {}\n","format":"yaml"})).unwrap();
   assert_eq!(valid_params["format"],"yaml");
   assert!(crate::document::validation_params(&serde_json::json!({"text":"client: {}\n","format":"toml"})).is_err());
-  assert_eq!(crate::protocol::PUBLIC_METHODS.len(),36);
+  // The protocol tests pin the full allowlist size; this gate checks document wiring.
+  assert!(crate::protocol::PUBLIC_METHODS.contains(&"document.validate"));
+  assert!(crate::protocol::PUBLIC_METHODS.contains(&"document.apply"));
   assert!(crate::protocol::PUBLIC_METHODS.contains(&"dns.cache.clear"));
   assert!(crate::protocol::PUBLIC_METHODS.contains(&"diagnostics.network"));
   assert!(crate::protocol::PUBLIC_METHODS.contains(&"icon.cached"));

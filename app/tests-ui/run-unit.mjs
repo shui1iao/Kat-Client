@@ -21,6 +21,7 @@ const suite = [
   "tests-ui/r10.test.ts",
   "tests-ui/r2-display.test.ts",
   "tests-ui/rules.test.ts",
+  "tests-ui/resources-read.test.ts",
   "tests-ui/selection.test.ts",
   "tests-ui/settings.test.ts",
   "tests-ui/sidebar.test.ts",

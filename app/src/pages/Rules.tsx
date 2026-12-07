@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
@@ -7,7 +7,6 @@ import { Checkbox, Empty, MoveButtons, SearchInput, Segmented, Select, StableTex
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
 import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
-import { useEffect, useRef, useState } from 'react';
 import { KState, KTag, PolicyPill, RuleTag } from '../components/labels';
 import { Icon } from '../components/Icon';
 import { tip } from '../components/Tooltip';
@@ -15,12 +14,12 @@ import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../compon
 import { names } from '../client/operations';
 import { editRule, MATCH_FIELDS, simpleMatch, supportsNoResolve, targetOf, validateRuleValue } from '../client/rules';
 import { core } from '../client/ipc';
-import { normalizeResources, normalizeTargetPreview } from '../client/normalize';
+import { normalizeResourceRead, normalizeResources, normalizeTargetPreview } from '../client/normalize';
 import { errorText, resourceRefreshError, resourceStateReason } from '../lib/errors';
 import { countStr, shortDateTimeStr, showBytes } from '../client/display';
 import { updateResources } from '../client/resources';
 import type { Client } from '../client/useClient';
-import type { DocumentReply, ResourceItem, SourceObject } from '../client/types';
+import type { DocumentReply, ResourceItem, ResourceReadReply, SourceObject } from '../client/types';
 
 // Placeholder examples for the single-field rule editor (purely a typing hint).
 const RULE_EXAMPLE: Record<string, string> = {
@@ -108,6 +107,7 @@ export function Rules({
   const [resErrors, setResErrors] = useState<string[]>([]);
   const [resLoading, setResLoading] = useState(false);
   const [resUpdating, setResUpdating] = useState(false);
+  const [readName, setReadName] = useState<string | null>(null);
   const resGen = useRef(0);
   const resLocked = useRef(false);
 
@@ -168,6 +168,10 @@ export function Rules({
     c.doc.installing ||
     c.doc.uncertain ||
     c.kernelRestarting;
+
+  useEffect(() => {
+    if (resUnavailable) setReadName(null);
+  }, [resUnavailable]);
 
   const refreshResources = async (selected: ResourceItem[]) => {
     if (resUnavailable || resBusy || resLocked.current || !selected.length) return;
@@ -605,6 +609,16 @@ export function Rules({
                       <button
                         type="button"
                         className="ib"
+                        {...tip('查看 ' + x.name)}
+                        disabled={resUnavailable || resBusy}
+                        onClick={() => setReadName(x.name)}
+                        aria-label={'查看 ' + x.name}
+                      >
+                        <Icon name="eye" size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ib"
                         {...tip('更新 ' + x.name)}
                         disabled={resUnavailable || resBusy}
                         onClick={() => void refreshResources([x])}
@@ -782,6 +796,7 @@ export function Rules({
           </ul>
         </Modal>
       )}
+      {readName !== null && <RuleSetViewer key={readName} name={readName} close={() => setReadName(null)} />}
       {draft && <RuleEditor c={c} draft={draft} close={() => setDraft(null)} />}
       {editingFinal && <FinalEditor c={c} current={final} close={() => setEditingFinal(false)} />}
     </div>
@@ -1071,6 +1086,174 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
         />
       </Field>
       <LocalError text={error} />
+    </Modal>
+  );
+}
+
+
+// Display-only split of one loaded rule line into its type badge and payload.
+function ruleSetEntry(line: string, reply: ResourceReadReply) {
+  if (reply.format === 'sing-box-json') return { type: 'JSON', value: line };
+  const behavior = reply.behavior || reply.format;
+  if (behavior === 'ipcidr') return { type: line.includes(':') ? 'IP-CIDR6' : 'IP-CIDR', value: line };
+  if (behavior === 'domain' || behavior === 'surge-domain-set') {
+    // Keep the original expression: mihomo's .host excludes the apex, +.host includes it.
+    const mihomo = reply.format === 'yaml' || reply.format === 'mihomo-text';
+    const type = line.startsWith('.') && mihomo ? 'SUBDOMAIN' : /^(\+\.|\.)/.test(line) ? 'DOMAIN-SUFFIX'
+      : line.includes('*') ? 'DOMAIN-WILDCARD' : 'DOMAIN';
+    return { type, value: line };
+  }
+  const comma = line.indexOf(',');
+  if (comma > 0 && /^[a-z][a-z0-9-]*$/i.test(line.slice(0, comma).trim())) {
+    return { type: line.slice(0, comma).trim().toUpperCase(), value: line.slice(comma + 1).trim() };
+  }
+  return { type: 'RULE', value: line };
+}
+
+// Search uses literal text, not user-supplied patterns. Recover original offsets
+// for Unicode lowercasing that expands code points (e.g. İ). Keep long JSON rows
+// intact, but bound their mark nodes independently of the number of row matches.
+function Highlight({ text, keyword }: { text: string; keyword: string }) {
+  if (!keyword) return <>{text}</>;
+  const lower = text.toLowerCase();
+  const out: ReactNode[] = [];
+  let src = 0, folded = 0, from = 0;
+  const offset = (n: number) => {
+    if (lower.length === text.length) return n;
+    while (folded < n && src < text.length) {
+      const cp = String.fromCodePoint(text.codePointAt(src)!);
+      folded += cp.toLowerCase().length;
+      src += cp.length;
+    }
+    return src;
+  };
+  for (let at = lower.indexOf(keyword), i = 0; at >= 0 && i < 16; at = lower.indexOf(keyword, at + keyword.length), i++) {
+    const start = offset(at), end = offset(at + keyword.length);
+    if (start > from) out.push(text.slice(from, start));
+    if (end > start) out.push(<mark key={start}>{text.slice(start, end)}</mark>);
+    from = end;
+  }
+  out.push(text.slice(from));
+  return <>{out}</>;
+}
+
+const READER_ROWS = 500;
+const READER_KINDS = 4;
+
+function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
+  const [reply, setReply] = useState<ResourceReadReply | null>(null);
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('all');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    void core<unknown>('resources.read', { kind: 'rule_set', name })
+      .then(normalizeResourceRead)
+      .then((r) => { if (active) setReply(r); })
+      .catch((e) => {
+        if (active) setError(e?.code === 'unsupported' ? '规则集不存在或已移除' :
+          e?.code === 'core_not_running' ? '内核未运行' :
+          e?.code === 'resource_read_failed' ? '规则集尚未加载成功，暂无可查看的本地内容' : errorText(e));
+      });
+    return () => { active = false; };
+  }, [name]);
+
+  // Group and rank once per snapshot, not once per keystroke. Scan all matching
+  // rows for accurate totals; only retain the visible prefix for rendering.
+  const buckets = useMemo(() => {
+    const map = new Map<string, { line: string; value: string }[]>();
+    if (!reply) return [];
+    for (const line of reply.items) {
+      const { type, value } = ruleSetEntry(line, reply);
+      let rows = map.get(type);
+      if (!rows) map.set(type, rows = []);
+      rows.push({ line: line.toLowerCase(), value });
+    }
+    return [...map].sort((a, b) => b[1].length - a[1].length);
+  }, [reply]);
+  const keyword = query.trim().toLowerCase();
+  const { groups, matched } = useMemo(() => {
+    const groups: { type: string; total: number; items: string[] }[] = [];
+    let matched = 0;
+    for (const [i, [type, rows]] of buckets.entries()) {
+      if (kind !== 'all' && (kind === '__other' ? i < READER_KINDS : type !== kind)) continue;
+      let total = 0;
+      const items: string[] = [];
+      for (const row of rows) {
+        if (keyword && !row.line.includes(keyword)) continue;
+        if (matched++ < READER_ROWS) items.push(row.value);
+        total++;
+      }
+      if (items.length) groups.push({ type, total, items });
+    }
+    return { groups, matched };
+  }, [buckets, keyword, kind]);
+  const remaining = Math.max(0, matched - READER_ROWS);
+  const tailCount = buckets.slice(READER_KINDS).reduce((sum, [, rows]) => sum + rows.length, 0);
+  const filterOptions = [
+    { value: 'all', label: <>全部 <span className="num">{countStr(reply?.items.length ?? 0)}</span></> },
+    ...buckets.slice(0, READER_KINDS).map(([t, rows]) => ({ value: t, label: <>{t} <span className="num">{countStr(rows.length)}</span></> })),
+    ...(tailCount ? [{ value: '__other', label: <>其它 <span className="num">{countStr(tailCount)}</span></> }] : []),
+  ];
+
+  return (
+    <Modal
+      title={name}
+      close={close}
+      wide
+      readOnly
+      noFieldset
+      closeLabel="关闭"
+      className="resource-reader"
+      footerLeft={
+        <small className="muted num" role="status">
+          {remaining > 0 ? `显示前 ${READER_ROWS} 条，还有 ${remaining} 条，输入关键词筛选` : reply && !reply.binary ? `匹配 ${countStr(matched)} 条` : ''}
+          {reply?.truncated && ` · 内容已截断：本机共 ${countStr(reply.total)} 条，仅载入前 ${countStr(reply.items.length)} 条供搜索`}
+        </small>
+      }
+    >
+      <div className="reader-head">
+        <div className="reader-total">
+          <b className="num">{reply ? countStr(reply.total) : '—'}</b>
+          <span>{reply?.binary ? '条索引条目' : '条源条目'}</span>
+        </div>
+        <span className="reader-meta">
+          {reply
+            ? [reply.format.toUpperCase(), reply.behavior, '本机加载 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
+            : error ? '' : '读取本机已加载内容…'}
+        </span>
+        <SearchInput value={query} onChange={setQuery} placeholder="搜索规则条目" ariaLabel="搜索规则集内容" />
+      </div>
+      {filterOptions.length > 2 && (
+        <Segmented size="sm" value={kind} options={filterOptions} onChange={setKind} ariaLabel="按规则类型筛选" className="reader-kinds" />
+      )}
+      <LocalError text={error} />
+      <div className="resource-content-list" role="region" tabIndex={0} aria-label="规则集条目" aria-busy={!reply && !error}>
+        {!reply && !error && <Empty>加载中…</Empty>}
+        {reply?.binary ? (
+          <Empty>二进制格式规则集，无法逐条查看，共 {countStr(reply.total)} 条</Empty>
+        ) : reply && (
+          <>
+            {groups.map((g) => (
+              <Fragment key={g.type}>
+                <div className="reader-group">
+                  <RuleTag type={g.type} size="xs" />
+                  <span className="num">{countStr(g.total)}</span>
+                </div>
+                {g.items.map((value, i) => (
+                  <div className="resource-content-row" key={i}>
+                    <span className="resource-content-value" {...tip(value, true)}>
+                      <Highlight text={value} keyword={keyword} />
+                    </span>
+                  </div>
+                ))}
+              </Fragment>
+            ))}
+            {!matched && <Empty>{keyword || kind !== 'all' ? '没有匹配的条目' : '没有可查看的条目'}</Empty>}
+          </>
+        )}
+      </div>
     </Modal>
   );
 }

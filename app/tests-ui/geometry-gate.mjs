@@ -109,7 +109,18 @@ try {
             { name: "api.github.com", qtype: "A", addresses: ["140.82.114.6", "140.82.114.5", "140.82.114.4"], server: "1.1.1.1", ttl_sec: 120 },
           ]};
           if (m === "dns.query") return { name: prm.name, addresses: [{ addr: "140.82.114.6", type: "A" }], server: "1.1.1.1", duration_ms: 12, cached: false };
-          if (m === "resources.list") return { items: [{ kind: "geoip", name: "geoip.mmdb", updated_at: new Date(now - 86400e3).toISOString(), size_bytes: 5.2e6, entries: 252, state: "ok" }] };
+          if (m === "resources.list") return { items: ['AI', 'Binary', 'Truncated', 'Mixed', 'Domain', 'Pending', 'Failed'].map((name) => ({ kind: "rule_set", name, updated_at: new Date(now - 86400e3).toISOString(), size_bytes: 5.2e6, entries: name === 'Binary' ? 252 : 13000, state: "ok" })) };
+          if (m === "resources.read") {
+            if (prm.kind !== 'rule_set' || typeof prm.name !== 'string') throw new Error('bad resources.read params');
+            const sample = (items, behavior = 'classical') => ({ name: prm.name, format: 'yaml', behavior, items, total: items.length });
+            if (prm.name === 'Failed') throw { code: 'resource_read_failed', message: '' };
+            if (prm.name === 'Pending') return new Promise(resolve => { window.finishReader = () => resolve(sample([])); });
+            if (prm.name === 'Domain') return sample(['+.example.org', '.example.org', '*.example.org'], 'domain');
+            if (prm.name === 'Mixed') return sample(['DOMAIN,aa.example','DOMAIN-SUFFIX,example.net','DOMAIN-KEYWORD,xyz','PROCESS-NAME,İApp.exe','IP-CIDR,10.0.0.0/8']);
+            return { name: prm.name, format: prm.name === 'Binary' ? 'mrs' : 'yaml', behavior: 'classical', total: prm.name === 'Binary' ? 252 : prm.name === 'Truncated' ? 25000 : 13000,
+              items: prm.name === 'Binary' ? null : prm.name === 'Truncated' ? ['DOMAIN,first.example', 'DOMAIN,last.example'] : Array.from({ length: 13000 }, (_, i) => `DOMAIN-SUFFIX,domain${i}.example`),
+              updated_at: new Date(now).toISOString(), binary: prm.name === 'Binary', truncated: prm.name === 'Truncated' };
+          }
           if (m === "diagnostics.network") return { at: new Date(now - 600e3).toISOString(), items: [{ name: "Google", url: "https://www.google.com", result: "ok", chain: ["Final"], http_status: 204, duration_ms: 98 }] };
           if (m === "routing.previewTarget") return { target: { input: prm.target, host: "openai.com", addresses: ["104.18.37.228"] }, matched: { source: "final", rule: "MATCH", policy: "Final" }, chain: ["Final"], resolved: true };
         }
@@ -189,6 +200,74 @@ try {
           return out;
         }, `${vp.name}/${th}/${stepName}`);
         failures.push(...stepIssues);
+        if (stepName === 'rules-resources') {
+          // Verify the new read-only viewer at every supported viewport/theme,
+          // including search beyond the 500-row DOM cap and null binary arrays.
+          for (const name of ['AI', 'Binary', 'Truncated']) {
+            await p.getByRole('button', { name: '查看 ' + name, exact: true }).click();
+            const dialog = p.getByRole('dialog', { name, exact: true });
+            await dialog.waitFor();
+            if (name === 'AI') {
+              await p.waitForFunction(() => document.querySelectorAll('.resource-content-row').length === 500);
+              assert.match(await dialog.getByRole('status').textContent(), /显示前 500 条，还有 12500 条/);
+              await dialog.getByRole('textbox', { name: '搜索规则集内容' }).fill('DOMAIN12999.EXAMPLE');
+              await p.waitForFunction(() => document.querySelectorAll('.resource-content-row').length === 1);
+              assert.equal(await dialog.locator('.resource-content-value').textContent(), 'domain12999.example');
+              assert.equal(await dialog.locator('.ktag').textContent(), 'DOMAIN-SUFFIX');
+            } else if (name === 'Binary') {
+              await dialog.getByText('二进制格式规则集，无法逐条查看，共 252 条', { exact: true }).waitFor();
+              assert.equal(await dialog.locator('.resource-content-row').count(), 0);
+            } else {
+              await dialog.getByText(/内容已截断/).waitFor();
+              assert.equal(await dialog.locator('.resource-content-row').count(), 2);
+            }
+            const geometry = await dialog.evaluate((el) => {
+              const r = el.getBoundingClientRect();
+              const list = el.querySelector('.resource-content-list');
+              return { width: r.width, height: r.height, top: r.top, bottom: r.bottom,
+                expectedWidth: Math.min(880, innerWidth - 48),
+                overflow: Math.max(el.scrollWidth - el.clientWidth, list.scrollWidth - list.clientWidth),
+                searchHeight: Math.round(el.querySelector('.search').getBoundingClientRect().height) };
+            });
+            if (geometry.overflow > 1 || Math.abs(geometry.width - geometry.expectedWidth) > 1 || geometry.top < 0 || geometry.bottom > vp.height || geometry.searchHeight !== 30) failures.push(`${vp.name}/${th}/${name}: ${JSON.stringify(geometry)}`);
+            await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+            await dialog.waitFor({ state: 'detached' });
+          }
+          if (vp.name === 'default-1080x810' && th === 'dark') {
+            const openReader = async name => {
+              await p.getByRole('button', { name: '查看 ' + name, exact: true }).click();
+              const dialog = p.getByRole('dialog', { name, exact: true });
+              await dialog.waitFor();
+              return dialog;
+            };
+            const mixed = await openReader('Mixed');
+            const search = mixed.getByRole('textbox');
+            assert(await search.evaluate(e => e === document.activeElement));
+            await mixed.getByRole('tab', { name: /其它/ }).click();
+            assert.equal(await mixed.locator('.reader-group .ktag').textContent(), 'IP-CIDR');
+            await mixed.getByRole('tab', { name: /全部/ }).click();
+            await search.fill('APP');
+            assert.equal(await mixed.locator('mark').textContent(), 'App');
+            await search.fill('nonmatching text');
+            await mixed.getByText('没有匹配的条目').waitFor();
+            await search.press('Escape');
+            assert.equal(await search.inputValue(), '');
+            await search.press('Escape');
+            await mixed.waitFor({ state: 'detached' });
+            assert(await p.getByRole('button', { name: '查看 Mixed', exact: true }).evaluate(e => e === document.activeElement));
+            const domains = await openReader('Domain');
+            assert.deepEqual(await domains.locator('.resource-content-value').allTextContents(), ['+.example.org', '.example.org', '*.example.org']);
+            await p.keyboard.press('Escape');
+            const pending = await openReader('Pending');
+            await pending.getByText('加载中…', { exact: true }).waitFor();
+            await p.evaluate(() => window.finishReader());
+            await pending.getByText('没有可查看的条目').waitFor();
+            await p.keyboard.press('Escape');
+            const failed = await openReader('Failed');
+            await failed.getByRole('alert').getByText(/尚未加载成功/).waitFor();
+            await p.keyboard.press('Escape');
+          }
+        }
       }
     }
 
@@ -456,4 +535,4 @@ try {
 
 assert.deepEqual(consoleIssues, [], `Browser console errors/warnings:\n${consoleIssues.join('\n')}`);
 assert.deepEqual(failures, [], `Geometry & overflow gate failures:\n${failures.join('\n')}`);
-console.log('GEOMETRY_GATE_PASSED: 4 viewports × dark/light × 20 sub-views × all modals/popovers = 0 overflows, 0 height mismatches, 0 console issues');
+console.log('GEOMETRY_GATE_PASSED: 4 viewports × dark/light × 20 sub-views × all modals/popovers (including rule-set read/search/binary/truncated) = 0 overflows, 0 height mismatches, 0 console issues');
