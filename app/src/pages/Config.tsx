@@ -294,7 +294,7 @@ export function Config({ c }: { c: Client }) {
           <div className="cfg-file-btns">
             <button
               type="button"
-              className="btn sm"
+              className="btn sm ghost"
               disabled={!c.connected || filesBusy || c.doc.saving}
               onClick={() => void importFile()}
             >
@@ -303,7 +303,7 @@ export function Config({ c }: { c: Client }) {
             </button>
             <button
               type="button"
-              className="btn sm"
+              className="btn sm ghost"
               disabled={!c.hasHost || !c.connected || filesBusy || c.doc.saving}
               onClick={() => void exportFile()}
             >
@@ -312,7 +312,7 @@ export function Config({ c }: { c: Client }) {
             </button>
             <button
               type="button"
-              className="btn sm"
+              className="btn sm ghost"
               disabled={!c.hasHost || c.busy.has('workspace')}
               onClick={() =>
                 void c.run('workspace', async () => {

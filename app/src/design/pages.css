@@ -79,8 +79,8 @@
 
 .speed-kpi-val {
   font-size: var(--fs-readout);
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-weight: 650;
+  letter-spacing: -0.035em;
   line-height: 1.1;
   color: var(--text);
   white-space: nowrap;
@@ -780,39 +780,10 @@
   flex: none;
 }
 
-.pol-topbar .search,
-.pol-topbar .kat-select:not([data-open]):not(:hover),
-.pol-topbar .btn:not(.primary):not(.is-on) {
-  background-color: var(--card);
-  border: var(--card-border);
-  box-shadow: var(--shadow-card);
-}
-
-.pol-topbar .search:hover:not(:focus-within) {
-  background-color: var(--card);
-  border-color: var(--line-3);
-}
-
-.pol-topbar .search:focus-within {
-  background-color: var(--card);
-  border-color: transparent;
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 72%, transparent), var(--shadow-card);
-}
-
-.pol-topbar .kat-select[data-open] {
-  border: 1px solid transparent;
-}
-
-.pol-topbar .kat-select:hover:not(:disabled):not([data-open]) {
-  border: 1px solid transparent;
-}
-
+/* Toolbar controls are the shared .search / .kat-select / .btn primitives with
+   no page-specific surfaces, so hover / open / pressed match every other page. */
 .pol-topbar .search {
   max-width: 280px;
-}
-
-.pol-topbar .btn:not(.primary):not(.is-on):hover:not(:disabled) {
-  background-color: var(--hover);
 }
 
 .pol-topbar .sp {
@@ -932,7 +903,7 @@
 }
 
 .pc-unpin-chip:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--accent-soft-hover);
 }
 
 .pc-summary {
@@ -1208,8 +1179,12 @@
   background: var(--accent-soft);
 }
 
-.ntile.sel:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+.ntile.sel:hover,
+.vsec.is-active:hover,
+.conn-item-row.is-selected:hover,
+.conn-log-row.is-selected:hover,
+.live-rule-row.is-hit:hover {
+  background: var(--accent-soft-hover);
 }
 
 .ntile.sel .nt-name {
@@ -1591,7 +1566,7 @@
 }
 
 /* Elevated control surfaces inside inset trays (.pe-details / .pe-members) */
-.policy-editor-v2 :is(.pe-details, .pe-members) .inp {
+.policy-editor-v2 :is(.pe-details, .pe-members) :is(input, textarea).inp {
   background-color: rgba(255, 255, 255, 0.065);
 }
 
@@ -1605,21 +1580,15 @@
   box-shadow: inset 0 0 0 1.5px var(--bad);
 }
 
-.policy-editor-v2 .pe-details :is(.seg, .search) {
+.policy-editor-v2 .pe-details .search {
   background: rgba(255, 255, 255, 0.065);
 }
 
-.policy-editor-v2 .pe-details .search:hover:not(:focus-within),
-.policy-editor-v2 .pe-details .check-chip:not(.on):hover {
+.policy-editor-v2 .pe-details .search:hover:not(:focus-within) {
   background: rgba(255, 255, 255, 0.11);
 }
 
-.policy-editor-v2 .pe-details .check-chip:not(.on) {
-  background: rgba(255, 255, 255, 0.065);
-  color: var(--text-2);
-}
-
-:root[data-theme="light"] .policy-editor-v2 :is(.pe-details, .pe-members) :is(.inp, .search) {
+:root[data-theme="light"] .policy-editor-v2 :is(.pe-details, .pe-members) :is(input.inp, textarea.inp, .search) {
   background-color: rgba(255, 255, 255, 0.82);
 }
 
@@ -1634,16 +1603,7 @@
   box-shadow: inset 0 0 0 1.5px var(--bad);
 }
 
-:root[data-theme="light"] .policy-editor-v2 .pe-details .seg {
-  background: rgba(28, 36, 48, 0.055);
-}
-
-:root[data-theme="light"] .policy-editor-v2 .pe-details .check-chip:not(.on) {
-  background: rgba(255, 255, 255, 0.82);
-  color: var(--text-2);
-}
-
-:root[data-theme="light"] .policy-editor-v2 .pe-details :is(.search:hover:not(:focus-within), .check-chip:not(.on):hover) {
+:root[data-theme="light"] .policy-editor-v2 .pe-details .search:hover:not(:focus-within) {
   background: var(--hover);
 }
 
@@ -1674,18 +1634,16 @@
   scrollbar-width: thin;
 }
 
-.sub-card {
+.sub-card,
+.quick-import-card {
   min-height: 144px;
   height: 100%;
   padding: 13px 14px 13px 16px;
-  display: flex;
-  flex-direction: column;
   justify-content: space-between;
-  gap: 6px;
 }
 
-.sub-card.is-active {
-  box-shadow: var(--shadow-card);
+.sub-card {
+  gap: 6px;
 }
 
 .sub-head {
@@ -1820,24 +1778,6 @@
   font-size: var(--fs-micro);
   color: var(--warn);
   text-align: left;
-}
-
-/* Quick Import Card (unified card material matching subscription cards) */
-.quick-import-card {
-  min-height: 144px;
-  height: 100%;
-  padding: 13px 14px 13px 16px;
-  border-radius: var(--r-card);
-  border: var(--card-border);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
-}
-
-.quick-import-card:focus-within {
 }
 
 .qi-head {
@@ -2050,14 +1990,6 @@
 
 .live-node-row:last-child {
   border-bottom: 0;
-}
-
-.live-node-head {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
 }
 
 .live-node-row {
@@ -2344,14 +2276,6 @@
   border-bottom: 0;
 }
 
-.live-rule-head {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
-}
-
 .live-rule-row {
   height: 40px;
   border-bottom: 1px solid var(--line);
@@ -2471,13 +2395,6 @@
 
 .res-row:last-child {
   border-bottom: 0;
-}
-
-.res-row.res-th {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
 }
 
 .res-name {
@@ -2718,14 +2635,6 @@
 }
 
 
-.conn-grid-head {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
-}
-
 .conn-item-row {
   height: 54px;
   border-bottom: 1px solid var(--line);
@@ -2849,10 +2758,6 @@
   margin-left: auto;
 }
 
-.cid-actions .btn:not(.primary):not(.danger) {
-  background: var(--hover);
-}
-
 /* ==========================================================================
    6. LOGS (Logs.tsx) — Unified Console Card
    ========================================================================== */
@@ -2930,14 +2835,6 @@
   background: color-mix(in srgb, var(--bad) 14%, transparent);
 }
 
-.conn-log-head {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
-}
-
 .conn-log-row {
   height: 54px;
   border-bottom: 1px solid var(--line);
@@ -2970,12 +2867,7 @@
 }
 
 .kernel-log-head {
-  height: 36px;
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
   font-family: var(--font);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
 }
 
 .kernel-log-row {
@@ -3038,10 +2930,6 @@
 }
 
 .safe-log-head {
-  height: 36px;
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-meta);
-  color: var(--text-3);
   flex: none;
 }
 
@@ -3262,14 +3150,7 @@
 .cfg-file-btns .btn {
   justify-content: flex-start;
   width: 100%;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-2);
   padding: 0 6px;
-}
-
-.cfg-file-btns .btn:hover:not(:disabled) {
-  background: var(--hover);
 }
 
 .cfg-file-btns .btn svg { color: var(--text-3); }
@@ -3454,11 +3335,6 @@
   height: calc(var(--h-ctl) - 4px);
   padding: 0 15px;
   font-size: var(--fs-body);
-}
-
-.settings-topbar .seg > button.on {
-  color: var(--text);
-  font-weight: 500;
 }
 
 .settings-scroll {
@@ -4063,12 +3939,7 @@
 }
 
 .dns-grid-head {
-  height: 36px;
-  font-size: var(--fs-meta);
   font-weight: 400;
-  color: var(--text-3);
-  background: color-mix(in srgb, var(--card-2) 55%, transparent);
-  border-bottom: 1px solid var(--line);
 }
 
 .dns-grid-row {
@@ -4539,8 +4410,9 @@
   background-repeat: no-repeat;
 }
 
-/* 2. All sticky table column headers: opaque bar + clean bottom hairline at rest;
-      a soft under-header fade appears ONLY after scrolling away from row 1. */
+/* 2. All sticky table column headers: transparent at rest so the card's own
+      gradient runs through them; once rows scroll underneath they become frosted
+      glass, plus a soft under-header fade. */
 .live-node-head,
 .live-rule-head,
 .conn-grid-head,
@@ -4548,13 +4420,23 @@
 .kernel-log-head,
 .dns-grid-head,
 .safe-log-head,
-.res-th {
+.res-row.res-th {
+  height: 36px;
+  color: var(--text-3);
+  font-size: var(--fs-meta);
   position: sticky;
   top: 0;
   z-index: 4;
   border-bottom: 0;
-  background: var(--card-solid);
+  background: transparent;
   box-shadow: inset 0 -1px 0 var(--line);
+  transition: background-color var(--t-fast) var(--ease);
+}
+
+:is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]
+  :is(.live-node-head, .live-rule-head, .conn-grid-head, .conn-log-head, .kernel-log-head, .dns-grid-head, .safe-log-head, .res-th) {
+  background: var(--sticky-bg);
+  backdrop-filter: var(--sticky-blur);
 }
 
 :is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]

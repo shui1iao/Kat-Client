@@ -24,14 +24,26 @@ test('validateRuleValue catches malformed inputs and missing routing databases',
     schema_version: 1,
     client: { mode: 'rule' },
     kernel: {
-      routing: {
-        geoip: { path: 'geoip.dat' },
-        geosite: { path: 'geosite.dat' },
-        asn: { path: 'asn.mmdb' },
-        rule_sets: [{ name: 'cn' }],
-      },
+      geoip: { path: 'geoip.dat' },
+      geosite: { path: 'geosite.dat' },
+      asn: { path: 'asn.mmdb' },
+      rule_sets: [{ name: 'cn' }],
+      routing: { rules: [] },
     },
   };
+  // A Mihomo subscription carries its own rule sets and GeoIP database in the snapshot.
+  const subscriptionSource: any = {
+    schema_version: 1,
+    client: { mode: 'rule' },
+    kernel: { routing: { rules: [] } },
+    subscriptions: [{ id: 's', name: 'Fly', interval: 0, updated: 0, snapshot: { rule_sets: [{ name: 'LAN' }], geoip: { path: 'country.mmdb' } } }],
+  };
+  assert.equal(validateRuleValue('rule_set', 'LAN', subscriptionSource), '');
+  assert.equal(validateRuleValue('geoip', 'CN', subscriptionSource), '');
+  assert.match(validateRuleValue('rule_set', 'Missing', subscriptionSource), /未找到该名称的规则集/);
+  subscriptionSource.subscriptions[0].active = false;
+  assert.match(validateRuleValue('rule_set', 'LAN', subscriptionSource), /未找到该名称的规则集/);
+  assert.match(validateRuleValue('geoip', 'CN', subscriptionSource), /GeoIP 数据库/);
 
   assert.equal(validateRuleValue('domain_suffix', '   '), '请填写匹配内容');
 

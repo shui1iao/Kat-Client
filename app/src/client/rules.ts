@@ -64,6 +64,26 @@ function parsePlainIPBits(raw: string): { maxBits: number; bits: number } | null
   return null;
 }
 
+// Rule sets and routing databases are kernel top-level fields (kernel.rule_sets,
+// kernel.geoip, ...). Rules owned by an active subscription reference the
+// rule sets and databases carried by that subscription's snapshot, which the
+// kernel materializes at apply time, so they count as defined too.
+function routingScopes(source: DocumentSource): SourceObject[] {
+  const kernel = (source.kernel ?? {}) as SourceObject;
+  const scopes: SourceObject[] = [kernel];
+  if (kernel.routing && typeof kernel.routing === 'object') scopes.push(kernel.routing as SourceObject);
+  for (const s of source.subscriptions ?? []) {
+    if (s.active !== false && s.snapshot && typeof s.snapshot === 'object') scopes.push(s.snapshot);
+  }
+  return scopes;
+}
+const hasRoutingDatabase = (source: DocumentSource, key: 'geoip' | 'asn' | 'geosite') =>
+  routingScopes(source).some((scope) => !!scope[key]);
+const hasRuleSet = (source: DocumentSource, name: string) =>
+  routingScopes(source).some(
+    (scope) => Array.isArray(scope.rule_sets) && scope.rule_sets.some((x: SourceObject) => x?.name === name),
+  );
+
 export function validateRuleValue(field: string, rawValue: string, source?: DocumentSource | null): string {
   const v = rawValue.trim();
   if (!v) return '请填写匹配内容';
@@ -91,7 +111,7 @@ export function validateRuleValue(field: string, rawValue: string, source?: Docu
       if (!m || !Number.isSafeInteger(n) || n < 1 || n > 4294967295) {
         return 'ASN 须为数字（可选 AS 前缀，如 13335）';
       }
-      if (source && !source.kernel.routing?.asn) {
+      if (source && !hasRoutingDatabase(source, 'asn')) {
         return '使用 ASN 规则前请先在配置中设置 ASN 数据库';
       }
       return '';
@@ -101,13 +121,13 @@ export function validateRuleValue(field: string, rawValue: string, source?: Docu
       if (!/^(?:private|[a-z]{2})$/i.test(v)) {
         return 'GeoIP 须为两位国家代码（如 CN）或 private';
       }
-      if (v.toLowerCase() !== 'private' && source && !source.kernel.routing?.geoip) {
+      if (v.toLowerCase() !== 'private' && source && !hasRoutingDatabase(source, 'geoip')) {
         return '使用国家 GeoIP 规则前请先在配置中设置 GeoIP 数据库';
       }
       return '';
     }
     case 'geosite': {
-      if (source && !source.kernel.routing?.geosite) {
+      if (source && !hasRoutingDatabase(source, 'geosite')) {
         return '使用 GeoSite 规则前请先在配置中设置 GeoSite 数据库';
       }
       return '';
@@ -153,11 +173,8 @@ export function validateRuleValue(field: string, rawValue: string, source?: Docu
         ? '请直接填写域名（不含协议头或路径）'
         : '';
     case 'rule_set': {
-      if (source) {
-        const sets = Array.isArray(source.kernel.routing?.rule_sets) ? source.kernel.routing.rule_sets : [];
-        if (!sets.some((x: SourceObject) => x?.name === v)) {
-          return '未找到该名称的规则集，请先在规则集中定义';
-        }
+      if (source && !hasRuleSet(source, v)) {
+        return '未找到该名称的规则集，请先在规则集中定义';
       }
       return '';
     }

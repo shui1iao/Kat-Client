@@ -138,7 +138,7 @@ mod native {
         let m = Margins { cx_left_width: v, cx_right_width: v, cy_top_height: v, cy_bottom_height: v };
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &m) >= 0 }
     }
-    fn opaque(dark: bool) -> Color { if dark { Color(27,29,34,255) } else { Color(242,244,247,255) } }
+    fn opaque(dark: bool) -> Color { if dark { Color(12,15,24,255) } else { Color(236,239,246,255) } }
 
     fn refresh(window: &WebviewWindow, force: bool) {
         let hidden = main_window_hidden(window.is_visible().ok(), window.is_minimized().ok());

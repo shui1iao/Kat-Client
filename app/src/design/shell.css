@@ -6,7 +6,7 @@
 
 .app {
   height: 100vh;
-  background: var(--window-material);
+  background: var(--aurora), var(--window-material);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -228,16 +228,18 @@
   transform: scale(0.985);
 }
 
-.navcard.active,
-.navcard.active:hover {
-  background: var(--hig-selected);
-  color: var(--text);
+/* One selection language app-wide: soft accent tint + accent text
+   (navigation, segmented controls, chips, menus, lists). */
+.navcard.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font-weight: 500;
 }
 
-:root[data-theme="light"] .navcard.active,
-:root[data-theme="light"] .navcard.active:hover {
-  background: rgba(0, 0, 0, 0.068);
+.navcard.active:hover,
+.global-group-pill.is-open:hover:not(:disabled),
+.rail-btn:is(.on, .is-open):hover:not(:disabled) {
+  background: var(--accent-soft-hover);
 }
 
 .navcard .ico {
@@ -575,8 +577,8 @@
 
 .page-title {
   font-size: var(--fs-page);
-  font-weight: 650;
-  letter-spacing: -0.015em;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   color: var(--text);
   white-space: nowrap;
 }
@@ -610,7 +612,6 @@
   height: var(--h-ctl-sm);
   padding: 0 24px 0 10px;
   border-radius: var(--r-ctl);
-  background: var(--recess-bg);
   color: var(--text);
   font-size: var(--fs-data);
   font-weight: 400;
@@ -631,8 +632,7 @@
   background: var(--press);
 }
 
-.global-group-pill.is-open,
-.global-group-pill.is-open:hover {
+.global-group-pill.is-open {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -750,7 +750,7 @@
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
-.rail-btn:hover:not(:disabled) {
+.rail-btn:hover:not(:disabled):where(:not(.on, .is-open, .has-error, .is-transition)) {
   background: var(--hover);
   color: var(--text);
 }
@@ -760,11 +760,7 @@
   color: var(--text);
 }
 
-.rail-btn.rail-mode.is-open {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
+.rail-btn.rail-mode.is-open,
 .rail-btn.on {
   background: var(--accent-soft);
   color: var(--accent-text);

@@ -35,7 +35,7 @@ export function SubscriptionCard({
   const invalids = s.overlay?.invalid ?? [];
 
   return (
-    <section className={'card sub-card subscription-card' + (active ? ' is-active' : '')} data-subscription={s.id}>
+    <section className="card sub-card subscription-card" data-subscription={s.id}>
       <header className="sub-head">
         <h3 {...tip(s.name, true)}>{s.name}</h3>
         {active ? (

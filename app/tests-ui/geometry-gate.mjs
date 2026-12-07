@@ -124,7 +124,7 @@ try {
     await p.goto(base + '/', { waitUntil: 'networkidle' });
     await p.waitForSelector('.navcard');
 
-    const themes = vp.name === 'default-1080x810' ? ['dark', 'light'] : ['dark'];
+    const themes = ['dark', 'light'];
     for (const th of themes) {
       if (th === 'light') {
         await p.click('[data-page="settings"]');
@@ -149,8 +149,8 @@ try {
         ['logs-events', async () => p.getByRole('tab', { name: '事件' }).click()],
         ['policies', async () => p.click('[data-page="policies"]')],
         ['nodes', async () => p.click('[data-page="nodes"]')],
-        ['rules-list', async () => { await p.click('[data-page="rules"]'); await p.getByRole('tab', { name: /^规则/ }).click(); }],
-        ['rules-resources', async () => p.getByRole('tab', { name: '外部资源' }).click()],
+        ['rules-list', async () => { await p.click('[data-page="rules"]'); await p.getByRole('tab', { name: /^规则 \d+$/ }).click(); }],
+        ['rules-resources', async () => p.getByRole('tab', { name: /^规则集 \d+$/ }).click()],
         ['config', async () => p.click('[data-page="config"]')],
         ['settings', async () => p.click('[data-page="settings"]')],
       ];
@@ -246,7 +246,7 @@ try {
 
       // 3d. RuleEditor modal + RuleJudge popover + DnsQuery popover + DnsAddrPopover
       await p.click('[data-page="rules"]');
-      await p.getByRole('tab', { name: /^规则/ }).click();
+      await p.getByRole('tab', { name: /^规则 \d+$/ }).click();
       await p.click('[data-action="add-rule"]');
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
@@ -392,7 +392,7 @@ try {
 
     // 4b. exitGhost rapid double-Escape (20ms interval): SelectPopover + Modal both close cleanly
     await vp.click('[data-page="rules"]');
-    await vp.getByRole('tab', { name: /^规则/ }).click();
+    await vp.getByRole('tab', { name: /^规则 \d+$/ }).click();
     await vp.click('[data-action="add-rule"]');
     await vp.waitForSelector('[role="dialog"]');
     const firstSelect = vp.locator('[role="dialog"] .kat-select').first();

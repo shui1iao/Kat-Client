@@ -17,133 +17,167 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* Unified Windows Dark Backdrop: seamless single-surface window + elevated cards */
-  --canvas: #1B1D22;
+  /* Night Signal: blue-ink window lit by a faint aurora field, solid tinted-glass
+     cards with a light top rim. Energized (on / primary / current) states share
+     one blue energy gradient; everything else stays calm. */
+  --canvas: #0C0F18;
   --window-material: var(--canvas);
-  --card: #24272E;
-  --card-solid: #24272E;
-  --card-2: rgba(255, 255, 255, 0.055);
-  --expand-lv1: rgba(0, 0, 0, 0.085);
-  --expand-lv2: rgba(0, 0, 0, 0.065);
-  --btn-bg: rgba(255, 255, 255, 0.075);
-  --btn-shadow: none;
-  --pop: rgba(40, 44, 52, 0.84);
-  --modal-bg: rgba(40, 44, 52, 0.90);
-  --pop-solid: #282C34;
-  --hover: rgba(255, 255, 255, 0.068);
-  --press: rgba(255, 255, 255, 0.11);
-  --hig-thumb: #3B404A;
-  --hig-thumb-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.30);
-  --hig-selected: rgba(255, 255, 255, 0.095);
-  --accent: #0A84FF;
-  --accent-hover: #2190FF;
-  --accent-text: #5EB0FF;
-  --accent-soft: rgba(10, 132, 255, 0.15);
-  --accent-line: rgba(10, 132, 255, 0.48);
+  --aurora:
+    radial-gradient(1100px 620px at -8% -14%, rgba(64, 108, 255, 0.26), transparent 62%),
+    radial-gradient(760px 560px at 108% -6%, rgba(132, 86, 255, 0.18), transparent 60%),
+    radial-gradient(900px 700px at 70% 125%, rgba(40, 190, 255, 0.08), transparent 60%);
+  --card: #151A27;
+  --card-solid: #151A27;
+  /* Every card carries the same faint accent light from its top-left corner. */
+  --card-tint: linear-gradient(140deg, rgba(79, 124, 255, 0.11) 0%, rgba(79, 124, 255, 0.03) 38%, rgba(79, 124, 255, 0) 62%);
+  /* Interaction overlays shared by tinted and gradient surfaces (no filters, text untouched). */
+  --lift: linear-gradient(rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.07));
+  --sink: linear-gradient(rgba(0, 0, 0, 0.10), rgba(0, 0, 0, 0.10));
+  --card-2: rgba(255, 255, 255, 0.05);
+  --expand-lv1: rgba(0, 0, 0, 0.14);
+  --expand-lv2: rgba(0, 0, 0, 0.10);
+  --switch-off: rgba(255, 255, 255, 0.16);
+  --switch-off-hover: rgba(255, 255, 255, 0.22);
+  --btn-bg: rgba(255, 255, 255, 0.07);
+  --btn-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --seg-thumb: #2A3149;
+  --seg-thumb-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 2px 8px -2px rgba(0, 0, 0, 0.55);
+  --pop: rgba(23, 28, 42, 0.88);
+  --modal-bg: rgba(23, 28, 42, 0.94);
+  --pop-solid: #171C2A;
+  --hover: rgba(150, 170, 255, 0.075);
+  --press: rgba(150, 170, 255, 0.12);
+  --accent: #4F7CFF;
+  --accent-hover: #6A8FFF;
+  --accent-text: #93ADFF;
+  --accent-soft: rgba(79, 124, 255, 0.26);
+  --accent-soft-hover: rgba(79, 124, 255, 0.34);
+  --accent-line: rgba(79, 124, 255, 0.55);
+  --accent-2: #3A55E8;
+  /* Both ends keep white text >= 4.5:1, including under the hover --lift. */
+  --energy: linear-gradient(135deg, #1A66DA 0%, var(--accent-2) 100%);
+  --bad-solid: #D12F2F;
+  --energy-glow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(10, 30, 90, 0.45);
   --on-accent: #FFFFFF;
-  --line: rgba(255, 255, 255, 0.065);
-  --line-2: rgba(255, 255, 255, 0.11);
-  --line-3: rgba(255, 255, 255, 0.18);
-  --text: #F2F4F7;
-  --text-2: #B9C0CA;
-  --text-3: #878F9B;
-  --down: #3898FF;
-  --up: #FF9F0A;
-  --proxy: #7D89FF;
-  --direct: #40C8B8;
-  --ok: #30D158;
-  --ok-soft: rgba(48, 209, 88, 0.14);
+  --line: rgba(160, 175, 255, 0.075);
+  --line-2: rgba(160, 175, 255, 0.12);
+  --line-3: rgba(160, 175, 255, 0.20);
+  --text: #EEF1FA;
+  --text-2: #A7B0C7;
+  --text-3: #6F7891;
+  --down: #3CC8FF;
+  --up: #FFAE3C;
+  --proxy: #8C7BFF;
+  --direct: #2ED3A7;
+  --ok: #3DDC84;
+  --ok-soft: rgba(61, 220, 132, 0.14);
   --warn: #FFC53D;
   --warn-soft: rgba(255, 197, 61, 0.14);
-  --bad: #FF453A;
-  --bad-soft: rgba(255, 69, 58, 0.14);
-  --track: rgba(255, 255, 255, 0.078);
-  --recess-bg: rgba(0, 0, 0, 0.24);
-  --recess-shadow: none;
+  --bad: #FF5D5D;
+  --bad-soft: rgba(255, 93, 93, 0.14);
+  --track: rgba(255, 255, 255, 0.07);
+  --recess-bg: rgba(4, 6, 14, 0.38);
+  --recess-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.25);
   --card-border: 0;
-  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.18);
-  --shadow-pop: 0 14px 38px rgba(0, 0, 0, 0.44);
-  --shadow-modal: 0 26px 68px rgba(0, 0, 0, 0.52);
-  --mask: rgba(0, 0, 0, 0.36);
-  --scroll: rgba(255, 255, 255, 0.16);
-  --scroll-hover: rgba(255, 255, 255, 0.28);
-  --tk-k: #6EB5FF;
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 1px rgba(0, 0, 0, 0.35), 0 14px 34px -16px rgba(0, 0, 0, 0.70);
+  --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.62);
+  --mask: rgba(4, 6, 14, 0.50);
+  --scroll: rgba(255, 255, 255, 0.14);
+  --scroll-hover: rgba(255, 255, 255, 0.26);
+  --tk-k: #7EB2FF;
   --tk-s: #7CE38B;
   --tk-n: #FFB366;
   --tk-b: #FF8B82;
-  --code: #EBEEF2;
-  --gutter: #6D7480;
-  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%23878F9B' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --code: #E8ECF5;
+  --gutter: #6A7390;
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%236F7891' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  /* Unified Windows Light Backdrop: seamless soft cool-neutral surface (#F2F4F7) + crisp white cards */
-  --canvas: #F2F4F7;
+  /* Daylight Signal: cool porcelain window with the same faint aurora field,
+     crisp white cards, deeper ink text and the shared energy gradient. */
+  --canvas: #ECEFF6;
   --window-material: var(--canvas);
+  --aurora:
+    radial-gradient(1100px 620px at -8% -14%, rgba(70, 112, 255, 0.16), transparent 62%),
+    radial-gradient(760px 560px at 108% -6%, rgba(140, 96, 255, 0.12), transparent 60%),
+    radial-gradient(900px 700px at 70% 125%, rgba(30, 170, 255, 0.08), transparent 60%);
   --card: #FFFFFF;
   --card-solid: #FFFFFF;
-  --card-2: rgba(15, 23, 42, 0.042);
-  --expand-lv1: rgba(15, 23, 42, 0.018);
-  --expand-lv2: rgba(15, 23, 42, 0.016);
-  --btn-bg: rgba(15, 23, 42, 0.055);
-  --btn-shadow: none;
-  --pop: rgba(255, 255, 255, 0.86);
-  --modal-bg: rgba(255, 255, 255, 0.92);
+  --card-tint: linear-gradient(140deg, rgba(45, 98, 240, 0.07) 0%, rgba(45, 98, 240, 0.02) 38%, rgba(45, 98, 240, 0) 62%);
+  --lift: linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08));
+  --sink: linear-gradient(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.08));
+  --card-2: rgba(24, 36, 92, 0.045);
+  --expand-lv1: rgba(24, 36, 92, 0.022);
+  --expand-lv2: rgba(24, 36, 92, 0.018);
+  --switch-off: rgba(120, 125, 136, 0.26);
+  --switch-off-hover: rgba(120, 125, 136, 0.34);
+  --btn-bg: #FCFDFF;
+  --btn-shadow: inset 0 0 0 1px rgba(24, 36, 92, 0.09), 0 1px 2px rgba(20, 30, 80, 0.06);
+  --seg-thumb: #FFFFFF;
+  --seg-thumb-shadow: inset 0 0 0 1px rgba(24, 36, 92, 0.07), 0 1px 2px rgba(20, 30, 80, 0.08), 0 4px 10px -4px rgba(20, 30, 80, 0.16);
+  --pop: rgba(255, 255, 255, 0.90);
+  --modal-bg: rgba(255, 255, 255, 0.95);
   --pop-solid: #FFFFFF;
-  --hover: rgba(15, 23, 42, 0.052);
-  --press: rgba(15, 23, 42, 0.088);
-  --hig-thumb: #FFFFFF;
-  --hig-thumb-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
-  --hig-selected: rgba(15, 23, 42, 0.072);
-  --accent: #007AFF;
-  --accent-hover: #006AE6;
-  --accent-text: #0066CC;
-  --accent-soft: rgba(0, 122, 255, 0.10);
-  --accent-line: rgba(0, 122, 255, 0.42);
+  --hover: rgba(40, 60, 160, 0.06);
+  --press: rgba(40, 60, 160, 0.10);
+  --accent: #2D62F0;
+  --accent-hover: #2253D8;
+  --accent-text: #2050D0;
+  --accent-soft: rgba(45, 98, 240, 0.16);
+  --accent-soft-hover: rgba(45, 98, 240, 0.22);
+  --accent-line: rgba(45, 98, 240, 0.45);
+  --accent-2: #2F56E6;
+  --energy: linear-gradient(135deg, #1764D8 0%, var(--accent-2) 100%);
+  --bad-solid: #C93030;
+  --energy-glow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(30, 60, 160, 0.28);
   --on-accent: #FFFFFF;
-  --line: rgba(15, 23, 42, 0.065);
-  --line-2: rgba(15, 23, 42, 0.105);
-  --line-3: rgba(15, 23, 42, 0.17);
-  --text: #1D1D1F;
-  --text-2: #484C54;
-  --text-3: #6E737D;
-  --down: #007AFF;
-  --up: #E67700;
-  --proxy: #5856D6;
-  --direct: #0B8C7E;
-  --ok: #1E9E46;
-  --ok-soft: rgba(30, 158, 70, 0.10);
+  --line: rgba(24, 36, 92, 0.075);
+  --line-2: rgba(24, 36, 92, 0.12);
+  --line-3: rgba(24, 36, 92, 0.19);
+  --text: #0D1326;
+  --text-2: #3A4461;
+  --text-3: #687290;
+  --down: #1694E8;
+  --up: #E8850A;
+  --proxy: #6C4CF6;
+  --direct: #0A9C7C;
+  --ok: #17A34A;
+  --ok-soft: rgba(23, 163, 74, 0.10);
   --warn: #A86E00;
   --warn-soft: rgba(196, 140, 0, 0.12);
-  --bad: #D93831;
-  --bad-soft: rgba(217, 56, 49, 0.09);
-  --track: rgba(15, 23, 42, 0.068);
-  --recess-bg: rgba(15, 23, 42, 0.058);
+  --bad: #DC3A3A;
+  --bad-soft: rgba(220, 58, 58, 0.09);
+  --track: rgba(24, 36, 92, 0.07);
+  --recess-bg: rgba(24, 36, 92, 0.06);
   --recess-shadow: none;
   --card-border: 0;
-  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 6px 16px rgba(15, 23, 42, 0.025);
-  --shadow-pop: 0 14px 36px rgba(15, 23, 42, 0.15);
-  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18);
-  --mask: rgba(15, 23, 42, 0.16);
-  --scroll: rgba(15, 23, 42, 0.16);
-  --scroll-hover: rgba(15, 23, 42, 0.28);
-  --tk-k: #0066CC;
+  --shadow-card: 0 1px 2px rgba(18, 28, 72, 0.06), 0 12px 32px -16px rgba(30, 45, 120, 0.22);
+  --shadow-pop: 0 16px 40px rgba(20, 30, 80, 0.16);
+  --shadow-modal: 0 28px 70px rgba(20, 30, 80, 0.20);
+  --mask: rgba(12, 18, 40, 0.22);
+  --scroll: rgba(24, 36, 92, 0.16);
+  --scroll-hover: rgba(24, 36, 92, 0.28);
+  --tk-k: #2050D0;
   --tk-s: #1A7F37;
   --tk-n: #9A5600;
   --tk-b: #BE2E38;
-  --code: #1D1D1F;
-  --gutter: #8A919C;
-  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%236E737D' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --code: #0D1326;
+  --gutter: #8A92A8;
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%23687290' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 :root {
+  --sticky-bg: color-mix(in srgb, var(--card-solid) 92%, transparent);
+  --sticky-blur: blur(16px) saturate(160%);
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
   /* Role-based type scale (real px at 100%, stepped up slightly for comfortable reading) */
-  --fs-readout: 30px;   /* live hero readings (rates) */
+  --fs-readout: 32px;   /* live hero readings (rates) */
   --fs-kpi: 23.5px;     /* secondary totals */
-  --fs-page: 18.5px;    /* page title in the title bar */
+  --fs-page: 20px;     /* page title in the title bar */
   --fs-modal: 16px;     /* dialog titles */
   --fs-section: 14.5px; /* card / section headings (600) */
   --fs-nav: 14px;       /* sidebar navigation */
@@ -178,47 +212,38 @@
   --t: 0.19s;
 }
 
-/* Native Backdrop Gate (Unified Seamless Window Material) */
+/* Native Backdrop Gate (Unified Seamless Window Material)
+   Cards stay mostly opaque so the desktop behind never competes with text. */
 :root[data-native-acrylic="enabled"] {
-  --window-material: rgba(27, 29, 34, 0.78);
-  --card: rgba(38, 41, 49, 0.70);
+  --window-material: rgba(12, 15, 24, 0.80);
+  --card: rgba(23, 28, 42, 0.84);
 }
 :root[data-native-acrylic="enabled"][data-theme="light"] {
-  --window-material: rgba(242, 244, 247, 0.80);
-  --card: rgba(255, 255, 255, 0.70);
+  --window-material: rgba(236, 239, 246, 0.82);
+  --card: rgba(255, 255, 255, 0.86);
   --card-border: 0;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 14px rgba(15, 23, 42, 0.025);
+  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.70), 0 1px 2px rgba(18, 28, 72, 0.06), 0 12px 32px -16px rgba(30, 45, 120, 0.20);
 }
 :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] {
-  --window-material: rgba(27, 29, 34, 0.92);
-  --card: rgba(36, 39, 46, 0.86);
+  --window-material: rgba(12, 15, 24, 0.93);
+  --card: rgba(21, 26, 39, 0.92);
 }
 :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] {
-  --window-material: rgba(242, 244, 247, 0.92);
-  --card: rgba(255, 255, 255, 0.86);
+  --window-material: rgba(236, 239, 246, 0.93);
+  --card: rgba(255, 255, 255, 0.92);
 }
 
 @media (prefers-reduced-transparency: reduce) {
   :root,
-  :root[data-theme="dark"] {
-    --card: #24272E;
-    --pop: #282C34;
-    --modal-bg: #282C34;
-  }
-  :root[data-theme="light"] {
-    --card: #FFFFFF;
-    --pop: #FFFFFF;
-    --modal-bg: #FFFFFF;
-  }
-  :root[data-native-acrylic="enabled"],
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] {
-    --window-material: #1B1D22;
-    --card: #24272E;
-  }
-  :root[data-native-acrylic="enabled"][data-theme="light"],
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] {
-    --window-material: #F2F4F7;
-    --card: #FFFFFF;
+  :root[data-theme],
+  :root[data-native-acrylic="enabled"][data-theme],
+  :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
+    --window-material: var(--canvas);
+    --card: var(--card-solid);
+    --pop: var(--pop-solid);
+    --modal-bg: var(--pop-solid);
+    --sticky-bg: var(--card-solid);
+    --sticky-blur: none;
   }
 }
 
@@ -416,6 +441,9 @@ time {
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus],
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
     --window-material: Canvas;
+    --card-border: 1px solid CanvasText;
+    --sticky-bg: Canvas;
+    --sticky-blur: none;
     --card: Canvas;
     --card-2: Canvas;
     --pop: Canvas;
@@ -430,8 +458,8 @@ time {
     background: Canvas;
     color: CanvasText;
   }
-  .kat-select {
-    border: 1px solid ButtonText;
+  [data-scroll-fade] {
+    mask-image: none;
   }
   .card,
   .modal,

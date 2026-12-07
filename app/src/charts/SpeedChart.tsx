@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { Empty, useSize } from '../components/ui';
 import { rateStr, clock } from '../lib/format';
 import { speedAxis, axisLabel, speedTimeTicks } from './scale';
@@ -48,6 +48,8 @@ export function SpeedChart({
   useEffect(() => { setHover(null); }, [windowMs]);
   const [tipWidth, setTipWidth] = useState(240);
   const tipRef = useRef<HTMLDivElement>(null);
+  // Per-bar gradient: full colour at the bar tip, fading toward the zero line.
+  const gradId = 'kat-speed-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const windowed = typeof windowMs === 'number' && Number.isFinite(windowMs) && windowMs > 0;
   const windowEnd = nowMs ?? Date.now();
@@ -137,6 +139,16 @@ export function SpeedChart({
             data-columns={columns.length}
             data-window-ms={windowed ? windowMs : undefined}
           >
+            <defs>
+              <linearGradient id={`${gradId}-down`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" style={{ stopColor: 'var(--down)' }} />
+                <stop offset="1" style={{ stopColor: 'var(--down)', stopOpacity: 0.28 }} />
+              </linearGradient>
+              <linearGradient id={`${gradId}-up`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" style={{ stopColor: 'var(--up)', stopOpacity: 0.28 }} />
+                <stop offset="1" style={{ stopColor: 'var(--up)' }} />
+              </linearGradient>
+            </defs>
             {[-1, -0.5, 0, 0.5, 1].map((t) => {
               const axis = t < 0 ? downAxis : upAxis;
               const gy = base + t * half;
@@ -200,7 +212,7 @@ export function SpeedChart({
                       data-series={series}
                       data-column={i}
                       d={columnPath(shape)}
-                      fill={`var(--${series})`}
+                      fill={`url(#${gradId}-${series})`}
                       opacity={opacity}
                     />
                   )

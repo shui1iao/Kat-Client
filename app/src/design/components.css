@@ -5,7 +5,7 @@
 /* ---------- Cards ---------- */
 .card {
   position: relative;
-  background: var(--card);
+  background: var(--card-tint), var(--card);
   border: var(--card-border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-card);
@@ -50,13 +50,18 @@
   gap: 6px;
 }
 
-/* ---------- Push Buttons (Crisp Elevated Surface + Top Highlight) ---------- */
+/* ---------- Push buttons and shared control surfaces ---------- */
+.btn,
+.kat-select,
+.global-group-pill {
+  background-color: var(--btn-bg);
+  box-shadow: var(--btn-shadow);
+}
+
 .btn {
   height: var(--h-ctl);
   padding: 0 13px;
   border-radius: var(--r-ctl);
-  background: var(--btn-bg);
-  box-shadow: var(--btn-shadow);
   color: var(--text);
   font-size: var(--fs-body);
   font-weight: 500;
@@ -98,19 +103,18 @@
 }
 
 .btn.primary {
-  background-color: var(--accent);
+  background: var(--energy);
   color: var(--on-accent);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(0, 122, 255, 0.20);
+  box-shadow: var(--energy-glow);
 }
 
+/* Like every other button, hover/press only change the surface, never the text. */
 .btn.primary:hover:not(:disabled) {
-  background-color: var(--accent-hover);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 1px 3px rgba(0, 122, 255, 0.26);
+  background: var(--lift), var(--energy);
 }
 
 .btn.primary:active:not(:disabled) {
-  background-color: color-mix(in srgb, var(--accent-hover) 88%, #000000 12%);
-  transform: scale(0.98);
+  background: var(--sink), var(--energy);
 }
 
 .btn.danger {
@@ -125,22 +129,20 @@
 
 .btn.danger:active:not(:disabled) {
   background: color-mix(in srgb, var(--bad) 28%, transparent);
-  transform: scale(0.98);
 }
 
 .btn.primary.danger {
-  background: var(--bad);
-  color: #FFFFFF;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 1px 2px rgba(217, 56, 49, 0.24);
+  background: var(--bad-solid);
+  color: var(--on-accent);
+  box-shadow: var(--btn-shadow);
 }
 
 .btn.primary.danger:hover:not(:disabled) {
-  background-color: color-mix(in srgb, var(--bad) 90%, #000000 10%);
+  background: color-mix(in srgb, var(--bad-solid) 90%, #000000 10%);
 }
 
 .btn.primary.danger:active:not(:disabled) {
-  background-color: color-mix(in srgb, var(--bad) 82%, #000000 18%);
-  transform: scale(0.98);
+  background: color-mix(in srgb, var(--bad-solid) 82%, #000000 18%);
 }
 
 .btn.ghost {
@@ -149,16 +151,17 @@
   color: var(--text-2);
 }
 
-.btn.ghost:hover:not(:disabled) {
-  background: var(--hover);
-  box-shadow: none;
-}
-
 .btn.is-active,
 .btn.is-on {
   background: var(--accent-soft);
   color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: none;
+}
+
+/* Pressed toggles keep their selection tint under the pointer (same as menu items). */
+:is(.btn.is-active, .btn.is-on, .kat-select[data-open]):hover:not(:disabled),
+.check-chip.on:hover:not(.is-disabled) {
+  background-color: var(--accent-soft-hover);
 }
 
 .link-btn {
@@ -224,12 +227,15 @@ input[type="number"]::-webkit-outer-spin-button {
   height: var(--h-ctl);
   padding: 0 10px;
   border-radius: var(--r-ctl);
-  background-color: var(--card-2);
   border: 0;
   color: var(--text);
   font-size: var(--fs-body);
   outline: none;
   transition: background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
+}
+
+.inp:not(.kat-select) {
+  background-color: var(--card-2);
 }
 
 :is(input, textarea).inp:hover:not(:disabled):not(:focus) {
@@ -292,7 +298,7 @@ textarea.inp {
 }
 
 .kat-select[data-open],
-.kat-select[data-open]:hover {
+.kat-select[data-open]:active:not(:disabled) {
   background-color: var(--accent-soft);
   color: var(--accent-text);
 }
@@ -359,7 +365,7 @@ textarea.inp {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
-:root[data-theme="light"] :is(.inp, .search):not(:focus):not(:focus-within) {
+:root[data-theme="light"] :is(.inp:not(.kat-select), .search):not(:focus):not(:focus-within) {
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
@@ -447,8 +453,8 @@ textarea.inp {
   position: absolute;
   z-index: -1;
   border-radius: var(--r-inner);
-  background: var(--hig-thumb);
-  box-shadow: var(--hig-thumb-shadow);
+  background: var(--seg-thumb);
+  box-shadow: var(--seg-thumb-shadow);
   transition: left 200ms var(--ease), width 200ms var(--ease), top 200ms var(--ease), height 200ms var(--ease);
 }
 
@@ -501,7 +507,7 @@ textarea.inp {
 }
 
 .seg > button.on {
-  color: var(--text);
+  color: var(--accent-text);
 }
 
 .seg > button.on.t-ok {
@@ -552,16 +558,12 @@ textarea.inp {
   width: 32px;
   height: 18px;
   border-radius: var(--r-pill);
-  background: rgba(120, 125, 136, 0.26);
+  background: var(--switch-off);
   flex: none;
   contain: layout paint;
   isolation: isolate;
   transform: translateZ(0);
   transition: background-color var(--t-fast) var(--ease);
-}
-
-:root[data-theme="dark"] .sw:not(.on) {
-  background: rgba(255, 255, 255, 0.16);
 }
 
 .sw i {
@@ -571,7 +573,7 @@ textarea.inp {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #FFFFFF;
+  background: var(--on-accent);
   box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22);
   will-change: transform;
   backface-visibility: hidden;
@@ -579,37 +581,31 @@ textarea.inp {
   transition: transform 200ms var(--ease), width 120ms var(--ease);
 }
 
-:is(.pref-toggle, .net-switch):active:not(:disabled):not([aria-disabled="true"]) .sw i {
+:is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw i {
   width: 17px;
 }
 
-:is(.pref-toggle, .net-switch):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
+:is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
   transform: translate3d(11px, 0, 0);
 }
 
-:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
-  background: rgba(120, 125, 136, 0.34);
+:is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
+  background: var(--switch-off-hover);
 }
 
-:root[data-theme="dark"] :is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
-  background: rgba(255, 255, 255, 0.22);
+:is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
+  background: var(--lift), var(--energy);
 }
 
-:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
-  background: var(--accent-hover);
-}
-
-:is(.pref-toggle, .net-switch):hover:not(:disabled):not([aria-disabled="true"]) .sw i {
+:is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw i {
   box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.24);
 }
 
 .sw.on {
-  background: var(--accent);
-  box-shadow: none;
+  background: var(--energy);
 }
 
 .sw.on i {
-  background: #FFFFFF;
   transform: translate3d(14px, 0, 0);
 }
 
@@ -1265,7 +1261,7 @@ input[type="checkbox"]:disabled {
 .kat-opt.cur.active,
 .kat-opt.cur:focus-visible,
 .kat-opt.cur:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  background: var(--accent-soft-hover);
   color: var(--accent-text);
   outline: none;
 }
@@ -1486,17 +1482,45 @@ input[type="checkbox"]:disabled {
 
 /* Forced Colors High-Contrast Overrides (loaded after component rules) */
 @media (forced-colors: active) {
-  select,
   .kat-select,
   .kat-select.sm {
-    appearance: auto;
     background-image: none;
     padding-inline: 8px;
+    border: 1px solid ButtonText;
+  }
+  .kat-select::after {
+    content: "";
+    margin-inline-start: auto;
+    width: 6px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 1px 1px 0;
+    transform: rotate(45deg);
+    flex: none;
   }
   input[type="checkbox"] {
     appearance: auto;
     background: none;
     box-shadow: none;
+  }
+  /* High contrast suppresses gradients and shadows. Keep a system-color cue
+     on the current control without replacing its keyboard focus outline. */
+  :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn.is-open,
+      .global-group-pill.is-open, .btn.is-on, .btn.is-active, .kat-select[data-open],
+      .ntile.sel, .check-chip.on, .vsec.is-active, .conn-item-row.is-selected,
+      .conn-log-row.is-selected, .live-rule-row.is-hit) {
+    border: 1px solid Highlight;
+  }
+  .sw {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  .sw i {
+    forced-color-adjust: none;
+    background: ButtonText;
+  }
+  .speedchart [data-series] {
+    fill: CanvasText;
   }
   .kat-opt {
     border: 1px solid transparent;

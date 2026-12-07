@@ -184,7 +184,7 @@ export function Nodes({ c }: { c: Client }) {
           </section>
         ))}
 
-        <section className="quick-import-card" aria-label="添加订阅或导入链接">
+        <section className="card quick-import-card" aria-label="添加订阅或导入链接">
           <header className="qi-head">
             <span className="qi-title">
               <Icon name="plus" size={15} />
