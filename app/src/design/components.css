@@ -826,7 +826,8 @@ textarea.inp {
 }
 
 /* A filter on the dialog's ancestor would stop its own backdrop at that
-   ancestor. Keep the full-window mask behind the dialog, not around it. */
+   ancestor. Keep the full-window mask behind the dialog, not around it. The
+   mask only dims; the frosted blur belongs to the dialog panel itself. */
 .modal-mask::before {
   content: "";
   position: absolute;
@@ -834,7 +835,6 @@ textarea.inp {
   z-index: -1;
   pointer-events: none;
   background: var(--mask);
-  backdrop-filter: var(--blur-mask);
   animation: kat-mask-in 140ms var(--ease);
 }
 
@@ -842,7 +842,11 @@ textarea.inp {
   z-index: 1100;
 }
 
+/* Dialogs are as translucent as cards. Tertiary text (counts, footers,
+   placeholders, codes) is lifted inside them to stay >= 4.5:1 over any
+   desktop; the panel material itself is unchanged. */
 .modal {
+  --text-3: #838BA0;
   width: min(var(--w-modal), calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   background: var(--modal-bg);
@@ -854,6 +858,10 @@ textarea.inp {
   overflow: hidden;
   outline: none;
   animation: kat-modal-in 180ms var(--ease);
+}
+
+:root[data-theme="light"] .modal {
+  --text-3: #5F6884;
 }
 
 .modal.modal-sm {

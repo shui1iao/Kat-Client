@@ -41,7 +41,7 @@
   --seg-thumb: #2A3149;
   --seg-thumb-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 2px 8px -2px rgba(0, 0, 0, 0.55);
   --pop: rgba(20, 27, 44, 0.90);
-  --modal-bg: rgba(20, 27, 44, 0.90);
+  --modal-bg: rgba(20, 27, 44, 0.78);
   --pop-solid: #171C2A;
   --hover: rgba(150, 170, 255, 0.075);
   --press: rgba(150, 170, 255, 0.12);
@@ -116,7 +116,7 @@
   --seg-thumb: #FFFFFF;
   --seg-thumb-shadow: inset 0 0 0 1px rgba(24, 36, 92, 0.07), 0 1px 2px rgba(20, 30, 80, 0.08), 0 4px 10px -4px rgba(20, 30, 80, 0.16);
   --pop: rgba(255, 255, 255, 0.80);
-  --modal-bg: rgba(255, 255, 255, 0.86);
+  --modal-bg: rgba(255, 255, 255, 0.72);
   --pop-solid: #FFFFFF;
   --hover: rgba(40, 60, 160, 0.06);
   --press: rgba(40, 60, 160, 0.10);
@@ -169,10 +169,10 @@
 :root {
   --sticky-bg: color-mix(in srgb, var(--card-solid) 92%, transparent);
   --sticky-blur: blur(16px) saturate(160%);
-  /* Frosted secondary surfaces: popovers/menus, dialogs, and the dimmed page behind dialogs. */
+  /* Frosted secondary surfaces: the popover/menu and dialog panels blur what is
+     behind themselves; the dimmed page around a dialog stays sharp. */
   --blur-pop: blur(30px) saturate(180%);
   --blur-modal: blur(40px) saturate(180%);
-  --blur-mask: blur(4px);
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
   /* Role-based type scale (real px at 100%, stepped up slightly for comfortable reading) */
@@ -214,22 +214,24 @@
 }
 
 /* Native Backdrop Gate (Unified Seamless Window Material)
-   Cards stay mostly opaque so the desktop behind never competes with text. */
+   Over verified Desktop Acrylic the desktop itself is the window field: the
+   aurora wash is dropped and the tint keeps the long-standing 0.78 / 0.80. */
 :root[data-native-acrylic="enabled"] {
-  --window-material: rgba(12, 15, 24, 0.80);
+  --window-material: rgba(12, 15, 24, 0.78);
+  --aurora: none;
 }
 :root[data-native-acrylic="enabled"][data-theme="light"] {
-  --window-material: rgba(236, 239, 246, 0.82);
+  --window-material: rgba(236, 239, 246, 0.80);
   --card-border: 0;
   --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.70), 0 1px 2px rgba(18, 28, 72, 0.06), 0 12px 32px -16px rgba(30, 45, 120, 0.20);
 }
 :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] {
-  --window-material: rgba(12, 15, 24, 0.93);
-  --card: rgba(21, 26, 39, 0.92);
+  --window-material: rgba(12, 15, 24, 0.92);
+  --card: rgba(21, 26, 39, 0.86);
 }
 :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] {
-  --window-material: rgba(236, 239, 246, 0.93);
-  --card: rgba(255, 255, 255, 0.92);
+  --window-material: rgba(236, 239, 246, 0.92);
+  --card: rgba(255, 255, 255, 0.86);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -245,7 +247,6 @@
     --sticky-blur: none;
     --blur-pop: none;
     --blur-modal: none;
-    --blur-mask: none;
   }
 }
 
@@ -448,7 +449,6 @@ time {
     --sticky-blur: none;
     --blur-pop: none;
     --blur-modal: none;
-    --blur-mask: none;
     --card: Canvas;
     --card-2: Canvas;
     --pop: Canvas;

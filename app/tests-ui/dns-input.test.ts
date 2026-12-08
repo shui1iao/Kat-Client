@@ -76,10 +76,15 @@ test('unified overlay glass, radius and soft fade CSS rules remain standard-prop
   assert.match(tokens, /--sep-fade:/);
   for (const mode of ['(prefers-reduced-transparency: reduce)', '(forced-colors: active)']) {
     const root = tokens.split('@media ' + mode + ' {')[1]?.split('}')[0] ?? '';
-    for (const layer of ['mask', 'modal', 'pop']) assert.ok(root.includes(`--blur-${layer}: none;`), `${mode}: ${layer}`);
+    for (const layer of ['modal', 'pop']) assert.ok(root.includes(`--blur-${layer}: none;`), `${mode}: ${layer}`);
   }
   assert.doesNotMatch(comp.match(/\.modal-mask\s*\{([^}]*)\}/)?.[1] ?? '', /backdrop-filter/);
-  assert.match(comp, /\.modal-mask::before\s*\{[^}]*backdrop-filter:\s*var\(--blur-mask\)/s);
+  // Only the dialog panel is frosted; the dimmed page around it is not blurred.
+  const scrim = comp.match(/\.modal-mask::before\s*\{([^}]*)\}/)?.[1] ?? '';
+  assert.match(scrim, /background:\s*var\(--mask\)/);
+  assert.doesNotMatch(scrim, /backdrop-filter/);
+  assert.equal(tokens.includes('--blur-mask'), false);
+  assert.match(comp, /\.modal\s*\{[^}]*backdrop-filter:\s*var\(--blur-modal\)/s);
   assert.match(tokens, /\[data-scroll-fade\]/);
   // Never emit manual -webkit-backdrop-filter that causes LightningCSS to drop standard backdrop-filter
   assert.equal(comp.includes('-webkit-backdrop-filter:'), false);
