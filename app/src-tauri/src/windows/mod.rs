@@ -19,6 +19,7 @@ pub mod autostart;
 
 pub mod dialogs;
 
+#[cfg(feature="desktop")]pub mod window_state;
 
 #[cfg(feature="desktop")]pub mod installed_handoff;
 #[cfg(feature="desktop")]pub mod shortcuts;

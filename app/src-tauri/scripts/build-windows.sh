@@ -11,8 +11,6 @@ cd "$src"
 : "${KAT_CORE_EXE:?absolute final controller-supplied core}" "${KAT_CORE_SHA256:?expected release core SHA-256}"
 : "${KAT_BUILD_BIN_DIR:?absolute NEW output directory}" "${KAT_INSTALL_CORE_VERSION:?approved core version}"
 : "${KAT_INSTALL_CORE_SEQUENCE:?approved core sequence}" "${KAT_INSTALL_CLIENT_SEQUENCE:?approved client sequence}"
-: "${KAT_WINUI_PUBLISH:?absolute fresh self-contained Kat.Native win-x64 publish directory}"
-: "${KAT_WINUI_INDEX_SHA256:?approved WinUI index SHA-256}"
 export CARGO_TARGET_DIR="$requested_target"
 if [ -n "$requested_tmp" ]; then export TMPDIR="$requested_tmp"; fi
 export KAT_INSTALL_CORE_VERSION KAT_INSTALL_CORE_SEQUENCE KAT_INSTALL_CLIENT_SEQUENCE
@@ -32,19 +30,14 @@ for key in ('KAT_INSTALL_CORE_SEQUENCE', 'KAT_INSTALL_CLIENT_SEQUENCE'):
 CHECK
 mkdir -m 700 -- "$KAT_BUILD_BIN_DIR"
 python3 scripts/verify-vendor.py
-# Private build input only. The release payload remains the original six roles + assets.
-export KAT_WINUI_BUNDLE="$KAT_BUILD_BIN_DIR/Kat.WinUI.kui"
-python3 scripts/bundle-winui.py pack --publish "$KAT_WINUI_PUBLISH" --output "$KAT_WINUI_BUNDLE" --expected-index "$KAT_WINUI_INDEX_SHA256"
 build() {
  python3 "$KAT_WINDOWS_TOOLCHAIN/tools/run-guard.py" "kat-host-build-$(date +%s)" cargo xwin build --release --locked --target x86_64-pc-windows-msvc --features desktop -j2 "$@"
 }
 # Preserve the exact first-pass binaries; never package by scanning a shared target/ directory.
 unset KAT_INSTALL_APPROVED_SERVICE_SHA256 KAT_INSTALL_APPROVED_CLIENTS_SHA256
 target=$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release
-build --features winui-embedded --bin kat-desktop
-build --bin kat-network-service --bin kat-proxy-watchdog --bin kat-elevate-helper
+build --bin kat-desktop --bin kat-network-service --bin kat-proxy-watchdog --bin kat-elevate-helper
 for n in kat-desktop kat-network-service kat-proxy-watchdog kat-elevate-helper; do cp -- "$target/$n.exe" "$KAT_BUILD_BIN_DIR/$n.exe"; done
-python3 scripts/bundle-winui.py verify --bundle "$KAT_WINUI_BUNDLE" --desktop "$KAT_BUILD_BIN_DIR/kat-desktop.exe"
 KAT_INSTALL_APPROVED_SERVICE_SHA256=$(hash "$KAT_BUILD_BIN_DIR/kat-network-service.exe")
 KAT_INSTALL_APPROVED_CLIENTS_SHA256=$(hash "$KAT_BUILD_BIN_DIR/kat-desktop.exe"):$KAT_CORE_SHA256:$(hash "$KAT_BUILD_BIN_DIR/kat-proxy-watchdog.exe"):$(hash "$KAT_BUILD_BIN_DIR/kat-elevate-helper.exe")
 export KAT_INSTALL_APPROVED_SERVICE_SHA256 KAT_INSTALL_APPROVED_CLIENTS_SHA256 KAT_INSTALL_CORE_VERSION KAT_INSTALL_CORE_SEQUENCE KAT_INSTALL_CLIENT_SEQUENCE

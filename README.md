@@ -5,11 +5,9 @@
 [![Core](https://img.shields.io/badge/Core-Go%20System%20Stack-00ADD8?style=flat-square&logo=go&logoColor=white)](https://github.com/shui1iao/Kat-Server)
 [![License](https://img.shields.io/badge/License-Source--Available-64748b?style=flat-square)](RIGHTS.md)
 
-**Windows 原生桌面代理客户端**。WinUI 3 界面，内置自研纯 Go System Stack 内核，支持原生 TUN 透明代理、Smart 站点级智能优选、实时流量分析与 Clash YAML 订阅兼容。
+**轻量、现代的 Windows 桌面代理客户端**——内置自研纯 Go System Stack 内核，低内存占用、原生 TUN 透明代理、Smart 站点级智能优选、实时流量分析与 Clash YAML 订阅兼容。
 
 [下载安装](#下载与安装) · [界面预览](#界面预览) · [核心特性](#核心特性) · [配套生态](#kat-生态组件) · [更新日志](RELEASE_NOTES.md)
-
-> v0.3.0 开始使用 WinUI 3。下方为旧版界面参考。
 
 <p align="center">
   <picture>
@@ -20,8 +18,6 @@
 </p>
 
 ## 界面预览
-
-以下为历史版本界面，代表迁移前的布局，非 WinUI 运行截图。
 
 <table>
   <tr>
@@ -66,12 +62,12 @@
 
 ## 核心特性
 
-- **极简原生桌面体验**：采用 WinUI 3 与 Win32，主界面不依赖 WebView2，原生深浅色主题切换、高分屏自绘托盘菜单、海量规则与并发连接全链路虚拟滚动。
-- **自研纯 Go 高性能内核**：内置无 gVisor 依赖的纯 Go System Stack Windows Core，支持系统代理与原生 TUN（UDP 全锥形）模式。
+- **极简原生桌面体验**：采用 Tauri + React 构建，贴合 Windows 10/11 视觉规范，原生深浅色主题切换、高分屏自绘托盘菜单、海量规则与并发连接全链路虚拟滚动。
+- **自研纯 Go 高性能内核**：内置无 gVisor 依赖的纯 Go System Stack Windows Core，支持系统代理与原生 TUN（UDP 全锥形）模式，常规常驻内存控制在数十 MB 级别。
 - **Smart 站点级智能优选**：结合实时测速、历史稳定性与站点维度学习自动挑选低延迟最优节点，支持多策略组嵌套与手动锁定。
-- **实时可视化监控**：内置 5 分钟 / 1 小时 / 12 小时双向实时速率柱图、24 小时代理/直连流量分布、Top 域名排行、按进程连接追踪与一键流媒体/AI 解锁检测。
+- **实时可视化监控**：内置 5 分钟 / 1 小时 / 12 小时持久化实时速率曲线、24 小时代理/直连流量分布、Top 域名排行、按进程连接追踪与一键流媒体/AI 解锁检测。
 - **订阅与分流管理**：支持 Clash YAML 订阅一键导入、定时刷新与本地可视化覆写；支持 `RULE-SET`、域名、IP/GeoIP、进程分流及实时规则判定测试。
-- **安全可信的在线更新**：客户端与内核支持应用内分别检查与安装兼容更新，全程使用 Ed25519 离线数字签名校验。
+- **安全可信的在线更新**：客户端与内核支持应用内独立在线热更新，全程使用 Ed25519 离线数字签名校验。
 
 ## 支持协议
 
@@ -91,7 +87,7 @@
 | [**Kat-Setup-x64.exe**](https://github.com/shui1iao/Kat-Client/releases/latest/download/Kat-Setup-x64.exe) | Windows 10 / 11 (x64) | 完整安装器（内置最新 Windows Core 内核） |
 
 - **在线升级**：已安装客户端的用户可直接在「设置 → 更新」中一键更新客户端或内核；也可直接运行新版安装器覆盖升级，原有配置与订阅会自动保留。
-- **安装提示**：应用内更新使用 Ed25519 数字签名校验；安装器未购买商业 Windows Authenticode 证书，安装前请比对下载来源、版本和附件摘要。请以普通用户打开安装器，网络服务变更由系统单独请求授权。
+- **安装提示**：应用内更新使用 Ed25519 数字签名校验；安装器未购买商业 Windows Authenticode 证书，首次安装如遇 SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
 
 ## Kat 生态组件
 

@@ -1,6 +1,6 @@
-//! Main-window update coordinator. The UI supplies only an action and an
+//! Main-window update coordinator. The WebView supplies only an action and an
 //! already verified offer/nonce; it never supplies URLs or executable paths.
-use super::{show_main, App, NativeEvents};
+use super::{save_window_async, show_main, Host};
 use crate::{
     error::{Error, Result},
     update_check::{CheckOutcome, UpdateChecker, UpdateTransport, VerifiedOffer},
@@ -15,6 +15,7 @@ use std::{
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::{Emitter, Manager};
 
 fn now() -> u64 {
     SystemTime::now()
@@ -137,10 +138,6 @@ pub struct State {
     transport_wait: AtomicBool,
     notice: AtomicBool,
     preparing: AtomicBool,
-    // A failed shutdown may stay in `preparing` until recovery. While the
-    // authenticated bridge still owns the prepare/ready/ack exchange, even a
-    // user-requested recovery must not resume the core.
-    handoff: AtomicBool,
     error: Mutex<String>,
 }
 
@@ -256,18 +253,17 @@ impl State {
             transport_wait: AtomicBool::new(false),
             notice: AtomicBool::new(false),
             preparing: AtomicBool::new(false),
-            handoff: AtomicBool::new(false),
             error: Mutex::<String>::default(),
         })
     }
 }
 
-fn emit(app: &App) {
-    let _ = app.native_event("software-update-changed", ());
+fn emit(app: &tauri::AppHandle) {
+    let _ = app.emit_to("main", "software-update-changed", ());
 }
 
-pub fn view(app: &App) -> View {
-    let s = app.updates();
+pub fn view(app: &tauri::AppHandle) -> View {
+    let s = app.state::<State>();
     let (auto_check, last_check) = {
         let saved = s.saved.lock().unwrap();
         (saved.auto_check, saved.last_check)
@@ -302,8 +298,8 @@ pub fn view(app: &App) -> View {
     out
 }
 
-fn persist(app: &App) -> Result<()> {
-    let s = app.updates();
+fn persist(app: &tauri::AppHandle) -> Result<()> {
+    let s = app.state::<State>();
     let cached_rows: Vec<CachedCheck> = {
         let items = s.items.lock().unwrap();
         items
@@ -351,25 +347,25 @@ fn persist(app: &App) -> Result<()> {
             cached_rows: g.cached_rows.clone(),
         }
     };
-    app.host()
+    app.state::<Host>()
         .store
         .save("software-updates.json", &saved_copy, UPDATE_STORE_LIMIT)
 }
 
-pub fn settings(app: &App, auto_check: bool) -> Result<()> {
-    app.updates().saved.lock().unwrap().auto_check = auto_check;
+pub fn settings(app: &tauri::AppHandle, auto_check: bool) -> Result<()> {
+    app.state::<State>().saved.lock().unwrap().auto_check = auto_check;
     persist(app)?;
     emit(app);
     Ok(())
 }
 
-pub fn dismiss(app: &App) {
-    app.updates().notice.store(false, Ordering::SeqCst);
+pub fn dismiss(app: &tauri::AppHandle) {
+    app.state::<State>().notice.store(false, Ordering::SeqCst);
     emit(app);
 }
 
-pub fn check(app: App) -> Result<()> {
-    let s = app.updates();
+pub fn check(app: tauri::AppHandle) -> Result<()> {
+    let s = app.state::<State>();
     if s.checking.swap(true, Ordering::SeqCst) {
         return Err(Error::new("UPDATE_BUSY", "正在检查更新"));
     }
@@ -379,12 +375,12 @@ pub fn check(app: App) -> Result<()> {
     }
     let deadline = Instant::now() + Duration::from_secs(90);
     emit(&app);
-    tokio::task::spawn_blocking(move || {
-        let s = app.updates();
+    tauri::async_runtime::spawn_blocking(move || {
+        let s = app.state::<State>();
         let current = crate::windows::update_install::current_versions();
         let acquire_session = |dl: Instant| {
-            let t = tokio::runtime::Handle::current().block_on(
-                app.host().network.update_transport_snapshot(dl),
+            let t = tauri::async_runtime::block_on(
+                app.state::<Host>().network.update_transport_snapshot(dl),
             );
             let sess = t
                 .as_ref()
@@ -530,8 +526,8 @@ pub fn check(app: App) -> Result<()> {
     Ok(())
 }
 
-pub fn download(app: App, digest: String) -> Result<()> {
-    let s = app.updates();
+pub fn download(app: tauri::AppHandle, digest: String) -> Result<()> {
+    let s = app.state::<State>();
     if s.checking.load(Ordering::SeqCst) || s.preparing.load(Ordering::SeqCst) {
         return Err(Error::new("UPDATE_BUSY", "检查或安装交接进行中"));
     }
@@ -557,13 +553,13 @@ pub fn download(app: App, digest: String) -> Result<()> {
     };
     emit(&app);
     let deadline = Instant::now() + Duration::from_secs(600);
-    tokio::task::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let mut active_transport = offered_transport.clone();
         let result = (|| {
             let current = crate::windows::update_install::current_versions()?;
-            let state = app.updates();
-            let transport = tokio::runtime::Handle::current().block_on(
-                app.host()
+            let state = app.state::<State>();
+            let transport = tauri::async_runtime::block_on(
+                app.state::<Host>()
                     .network
                     .update_transport_snapshot(deadline),
             )?;
@@ -592,7 +588,6 @@ pub fn download(app: App, digest: String) -> Result<()> {
                 cache.remove("asset.exe")?;
             }
             let saved = (|| {
-                let mut last_notice = Instant::now();
                 let downloaded = checker
                     .download(&offer, &current, &path, |p| {
                         let mut items = state.items.lock().unwrap();
@@ -603,12 +598,7 @@ pub fn download(app: App, digest: String) -> Result<()> {
                             i.row.total = Some(p.total_bytes);
                         }
                         drop(items);
-                        // A callback per 64 KiB must not fill the shared pipe
-                        // with thousands of invalidations ahead of quit/ACK.
-                        if last_notice.elapsed() >= Duration::from_millis(150) || p.received_bytes == p.total_bytes {
-                            last_notice = Instant::now();
-                            emit(&app);
-                        }
+                        emit(&app);
                         !cancel.load(Ordering::SeqCst)
                     })
                     .map_err(err)?;
@@ -625,7 +615,7 @@ pub fn download(app: App, digest: String) -> Result<()> {
             }
             saved
         })();
-        let state = app.updates();
+        let state = app.state::<State>();
         let mut items = state.items.lock().unwrap();
         let publication = active_transport
             .as_ref()
@@ -672,8 +662,8 @@ pub fn download(app: App, digest: String) -> Result<()> {
     Ok(())
 }
 
-pub fn cancel(app: &App, digest: &str) -> Result<()> {
-    let s = app.updates();
+pub fn cancel(app: &tauri::AppHandle, digest: &str) -> Result<()> {
+    let s = app.state::<State>();
     let items = s.items.lock().unwrap();
     let i = items
         .iter()
@@ -689,10 +679,10 @@ pub fn cancel(app: &App, digest: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn install(app: &App, digest: &str) -> Result<()> {
-    let h = app.host();
+pub fn install(app: &tauri::AppHandle, digest: &str) -> Result<()> {
+    let h = app.state::<Host>();
     h.ensure_not_app_restarting()?;
-    let s = app.updates();
+    let s = app.state::<State>();
     let offer = {
         let items = s.items.lock().unwrap();
         let i = items
@@ -719,7 +709,6 @@ pub fn install(app: &App, digest: &str) -> Result<()> {
         offer.manifest().asset.bytes,
         &offer.manifest().asset.sha256,
     )?;
-    h.ensure_not_app_restarting()?;
     if offer.manifest().product == "kat-client" {
         std::process::Command::new(&path)
             .spawn()
@@ -734,8 +723,8 @@ pub fn install(app: &App, digest: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn answer(app: &App, nonce: &str, accepted: bool) -> Result<()> {
-    let s = app.updates();
+pub fn answer(app: &tauri::AppHandle, nonce: &str, accepted: bool) -> Result<()> {
+    let s = app.state::<State>();
     let mut pending = s.pending.lock().unwrap();
     let p = pending
         .as_ref()
@@ -750,65 +739,74 @@ pub fn answer(app: &App, nonce: &str, accepted: bool) -> Result<()> {
     Ok(())
 }
 
-fn start_listener(app: App) {
-    let stop = app.host().update_listener_stop.clone();
-    let runtime = tokio::runtime::Handle::current();
+fn start_listener(app: tauri::AppHandle) {
+    let stop = app.state::<Host>().update_listener_stop.clone();
     std::thread::spawn(move || {
         while !stop.load(Ordering::SeqCst) {
             let p = match crate::windows::update_handoff::accept(&stop) {
                 Ok(p) => p,
-                Err(_) if stop.load(Ordering::SeqCst) => return,
-                Err(_) => {
-                    // E.g. previous instance's pipe is still draining. Retry
-                    // creation, never attach to a pipe we did not create.
-                    std::thread::sleep(Duration::from_millis(500));
-                    continue;
-                }
+                Err(_) => return,
             };
             let result = (|| -> Result<()> {
                 let request = crate::windows::update_handoff::read_prepare(p.0)?;
                 let _peer = crate::windows::update_handoff::verify_peer(p.0, true, &request.kind)?;
-                let state = app.updates();
-                if state.pending.lock().unwrap().is_some() || state.handoff.swap(true, Ordering::SeqCst) {
+                let state = app.state::<State>();
+                if state.pending.lock().unwrap().is_some() {
                     return Err(Error::new("UPDATE_BUSY", "已有安装确认"));
                 }
-                let _handoff = crate::lifecycle::FlagReset(&state.handoff);
                 emit(&app);
                 let is_rollback = matches!(request.kind.as_str(), "rollback" | "rollback-core")
-                    && crate::windows::update_install::pending_update()?
+                    && crate::windows::update_install::pending_update()
+                        .ok()
+                        .flatten()
                         .is_some_and(|u| u.phase == "awaiting_health");
-                let prepared = if is_rollback {
-                    runtime.block_on(prepare_rollback_shutdown(&app))
+                if is_rollback {
+                    let result = tauri::async_runtime::block_on(prepare_rollback_shutdown(&app));
+                    if let Err(e) = result {
+                        *state.error.lock().unwrap() = e.message;
+                        crate::windows::update_handoff::reply(
+                            p.0,
+                            &request.nonce,
+                            "abort",
+                            Some(&e.code),
+                        )?;
+                        emit(&app);
+                        return Ok(());
+                    }
                 } else {
-                    runtime.block_on(prepare_shutdown(&app))
-                };
-                if let Err(e) = prepared {
-                    *state.error.lock().unwrap() = e.message;
-                    emit(&app);
-                    // Abort has no ACK. Wait for bounded peer close so the
-                    // following disconnect cannot discard the buffered error.
-                    let abort = crate::update_handoff_protocol::encode_reply(&request.nonce, "abort", Some(&e.code))?;
-                    return crate::windows::pipe::reply_and_drain(p.0, abort, &stop);
+                    let result = tauri::async_runtime::block_on(prepare_shutdown(&app));
+                    if let Err(e) = result {
+                        *state.error.lock().unwrap() = e.message;
+                        crate::windows::update_handoff::reply(
+                            p.0,
+                            &request.nonce,
+                            "abort",
+                            Some(&e.code),
+                        )?;
+                        emit(&app);
+                        return Ok(());
+                    }
                 }
                 if let Err(e) = crate::windows::update_handoff::reply(p.0, &request.nonce, "ready", None)
                     .and_then(|_| crate::windows::update_handoff::ack(p.0, &request.nonce))
                 {
-                    runtime.block_on(recover_shutdown(&app));
+                    tauri::async_runtime::block_on(recover_shutdown(&app));
                     return Err(e);
                 }
-                // No fallible UI dispatch after authenticated ACK. finish()
-                // wakes the pump just like ordinary quit. Keep the singleton
-                // until process exit; the bridge waits for this exact process.
-                let host = app.host();
-                host.lifecycle.quitting.store(true, Ordering::SeqCst);
-                host.update_listener_stop.store(true, Ordering::SeqCst);
-                host.hotkeys.shutdown();
-                crate::safe_archive::flush();
-                app.finish();
+                let a = app.clone();
+                app.run_on_main_thread(move || {
+                    let host = a.state::<Host>();
+                    host.lifecycle.quitting.store(true, Ordering::SeqCst);
+                    host.update_listener_stop.store(true, Ordering::SeqCst);
+                    a.cleanup_before_exit();
+                    host._instance.lock().unwrap().take();
+                    a.exit(0);
+                })
+                .map_err(|_| Error::new("UPDATE_EXIT_FAILED", "无法安排正常退出"))?;
                 Ok(())
             })();
             if let Err(e) = result {
-                *app.updates().error.lock().unwrap() = e.message;
+                *app.state::<State>().error.lock().unwrap() = e.message;
                 emit(&app);
             }
             unsafe {
@@ -818,23 +816,16 @@ fn start_listener(app: App) {
     });
 }
 
-async fn prepare_shutdown(app: &App) -> Result<()> {
-    let h = app.host();
-    if h.starting.load(Ordering::SeqCst) || h.native.disconnected()
-        || app.updates().confirming.load(Ordering::SeqCst)
-        || {
-            let tray = h.tray_state.lock().unwrap();
-            tray.snapshot.busy || tray.pending.is_some() || tray.headless_busy()
-        }
-    {
-        return Err(Error::new("UPDATE_BUSY", "请先完成当前操作、保存草稿并等待启动或确认结束"));
-    }
-    let _tun = h.tun_intent.try_lock().map_err(|_| Error::new("UPDATE_BUSY", "TUN 操作进行中"))?;
-    let _control = h.control.try_lock().map_err(|_| Error::new("UPDATE_BUSY", "原生操作尚未完成"))?;
+async fn prepare_shutdown(app: &tauri::AppHandle) -> Result<()> {
+    let h = app.state::<Host>();
     h.lifecycle.begin_update_shutdown()?;
-    app.updates().preparing.store(true, Ordering::SeqCst);
+    app.state::<State>().preparing.store(true, Ordering::SeqCst);
     emit(app);
-    let preflight = async {
+    let result = async {
+        let _control = h
+            .control
+            .try_lock()
+            .map_err(|_| Error::new("UPDATE_BUSY", "原生操作尚未完成"))?;
         {
             let _settings = h
                 .settings_lock
@@ -842,6 +833,7 @@ async fn prepare_shutdown(app: &App) -> Result<()> {
                 .map_err(|_| Error::new("UPDATE_BUSY", "偏好保存尚未完成"))?;
             crate::preferences::intent(&h.store)?;
         }
+        save_window_async(app).await;
         let c = h.core.as_ref().ok_or_else(|| h.core_error.clone())?;
         let status = c
             .request("status", serde_json::Value::Null, Duration::from_secs(5))
@@ -850,32 +842,18 @@ async fn prepare_shutdown(app: &App) -> Result<()> {
             "update-resume.json",
             &serde_json::json!({"schema": 1, "at": now(), "core_running": status["runtime"]["state"] == "running"}),
             1024,
-        )
-    }.await;
-    if let Err(e) = preflight {
-        // No shutdown has started. In particular, never restart a stopped
-        // core or restore proxy/TUN just because admission or save failed.
-        h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
-        app.updates().preparing.store(false, Ordering::SeqCst);
-        emit(app);
-        return Err(e);
+        )?;
+        h.network.prepare_update_shutdown().await
     }
-    let result = h.network.prepare_update_shutdown().await;
+    .await;
     if result.is_err() {
-        recover_shutdown_locked(app).await;
+        recover_shutdown(app).await;
     }
     result
 }
 
-async fn recover_shutdown(app: &App) {
-    let h = app.host();
-    let _tun = h.tun_intent.lock().await;
-    let _control = h.control.lock().await;
-    recover_shutdown_locked(app).await;
-}
-
-async fn recover_shutdown_locked(app: &App) {
-    let h = app.host();
+async fn recover_shutdown(app: &tauri::AppHandle) {
+    let h = app.state::<Host>();
     let recovered = if let Some(c) = &h.core {
         let previous = c.snapshot();
         let result = c.resume_after_update_failure().await;
@@ -889,7 +867,7 @@ async fn recover_shutdown_locked(app: &App) {
     };
     if recovered.is_ok() {
         let keep_stopped = keep_core_stopped(&h.store).unwrap_or(true);
-        if !keep_stopped && !h.native.disconnected() {
+        if !keep_stopped {
             if let Ok(intent) = crate::preferences::intent(&h.store) {
                 if let Err(e) = crate::lifecycle::startup(
                     h.network.as_ref(),
@@ -897,28 +875,28 @@ async fn recover_shutdown_locked(app: &App) {
                 )
                 .await
                 {
-                    *app.updates().error.lock().unwrap() = e.message;
+                    *app.state::<State>().error.lock().unwrap() = e.message;
                 }
             }
         }
         h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
-        app.updates()
+        app.state::<State>()
             .preparing
             .store(false, Ordering::SeqCst);
     } else {
-        *app.updates().error.lock().unwrap() =
+        *app.state::<State>().error.lock().unwrap() =
             "状态保存或退出尚未确认；程序未替换，保持安全断网。请勿强制退出，稍后重试恢复。".into();
     }
     emit(app);
     show_main(app);
 }
 
-pub fn start(app: App) {
+pub fn start(app: tauri::AppHandle) {
     let icon_app = app.clone();
-    tokio::task::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let ver = env!("CARGO_PKG_VERSION").to_owned();
         let need = {
-            let s = icon_app.updates();
+            let s = icon_app.state::<State>();
             let mut saved = s.saved.lock().unwrap();
             if saved.icon_refreshed_version != ver {
                 saved.icon_refreshed_version = ver;
@@ -933,13 +911,13 @@ pub fn start(app: App) {
         }
     });
     start_listener(app.clone());
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(8)).await;
         let mut startup = true;
         let mut readiness_retries = 0;
         loop {
             let due = {
-                let s = app.updates();
+                let s = app.state::<State>();
                 let saved = s.saved.lock().unwrap();
                 saved.auto_check && (startup || now().saturating_sub(saved.last_check) >= 86400)
             };
@@ -949,7 +927,7 @@ pub fn start(app: App) {
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
             if readiness_retries < 3 {
-                let s = app.updates();
+                let s = app.state::<State>();
                 if s.transport_wait.load(Ordering::SeqCst) && !s.checking.load(Ordering::SeqCst) {
                     startup = true;
                     readiness_retries += 1;
@@ -1004,7 +982,7 @@ fn pin_asset(path: &std::path::Path, bytes: u64, hash: &str) -> Result<std::fs::
     Ok(f)
 }
 
-pub async fn complete_pending(app: &App) -> Result<()> {
+pub async fn complete_pending(app: &tauri::AppHandle) -> Result<()> {
     let pending = crate::lifecycle::trace("finalize.pending", async {
         crate::windows::update_install::pending_update()
     })
@@ -1012,21 +990,18 @@ pub async fn complete_pending(app: &App) -> Result<()> {
     let Some(p) = pending else {
         return Ok(());
     };
-    // A portable GUI must not confirm or roll back another installation's transaction.
-    crate::windows::security::require_installed()?;
     if p.phase != "awaiting_health" {
         return Err(Error::new(
             "UPDATE_RECOVERY_PENDING",
             "上次更新尚未恢复，请使用 Setup 完成受保护恢复；暂不开始新更新",
         ));
     }
-    let h = app.host();
+    let h = app.state::<Host>();
     let _health_control = tokio::time::timeout(Duration::from_secs(20), h.control.lock())
         .await
         .map_err(|_| Error::new("UPDATE_BUSY", "网络操作进行中，请稍后重试确认"))?;
-    h.ensure_not_app_restarting()?;
     let health = async {
-        let h = app.host();
+        let h = app.state::<Host>();
         let core = h.core.as_ref().ok_or_else(|| h.core_error.clone())?;
         // Allow freshly restarted core brief warm-up retries before judging EOF/health failure.
         let mut hello_res = Err(Error::new("UPDATE_HEALTH", "更新后内核尚未就绪"));
@@ -1053,8 +1028,6 @@ pub async fn complete_pending(app: &App) -> Result<()> {
         })
         .await?;
         if hello["core_version"].as_str() != Some(p.core_version.as_str())
-            || current.app_version != p.app_version
-            || current.core_version != p.core_version
             || current.core_sha256 != p.core_sha256
             || hello["protocol"] != serde_json::json!(1)
             || !hello["capabilities"]
@@ -1082,11 +1055,10 @@ pub async fn complete_pending(app: &App) -> Result<()> {
         Ok(())
     }
     .await;
-    h.ensure_not_app_restarting()?;
+    drop(_health_control);
     if let Err(e) = health {
-        crate::lifecycle::trace("startup.cleanup", h.network.cleanup()).await?;
-        drop(_health_control);
-        h.ensure_not_app_restarting()?;
+        let _ = crate::lifecycle::trace("startup.cleanup", app.state::<Host>().network.cleanup())
+            .await;
         let tx_clone = p.tx.clone();
         let _ = tokio::task::spawn_blocking(move || {
             crate::windows::update_bridge::request_rollback(&tx_clone)
@@ -1094,28 +1066,16 @@ pub async fn complete_pending(app: &App) -> Result<()> {
         .await;
         return Err(e);
     }
-    drop(_health_control);
     super::prepare_uac_window(app);
-    // A hidden startup may still be processing native-show asynchronously.
-    // Only the verified top-level WinUI window may own the authorization.
-    for _ in 0..50 {
-        h.ensure_not_app_restarting()?;
-        if h.native.owner().is_ok_and(|hwnd| unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0
-        }) { break; }
-        tokio::time::sleep(Duration::from_millis(40)).await;
-    }
-    h.ensure_not_app_restarting()?;
-    h.native.owner()?;
     let tx = p.tx;
-    let result = tokio::task::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         crate::windows::update_bridge::elevate("--update-finalize", &tx)
     })
     .await
     .map_err(|_| Error::new("UPDATE_HEALTH", "更新确认尚未完成，恢复材料已保留"))?;
     result?;
     super::refresh_shell_icons();
-    let s = app.updates();
+    let s = app.state::<State>();
     *s.error.lock().unwrap() = String::new();
     if let Ok(v) = crate::windows::update_install::current_versions() {
         let mut items = s.items.lock().unwrap();
@@ -1141,8 +1101,8 @@ pub async fn complete_pending(app: &App) -> Result<()> {
     Ok(())
 }
 
-fn confirmation(app: &App, pending: bool, running: bool, message: &str) {
-    *app.updates().confirmation.lock().unwrap() = Confirmation {
+fn confirmation(app: &tauri::AppHandle, pending: bool, running: bool, message: &str) {
+    *app.state::<State>().confirmation.lock().unwrap() = Confirmation {
         pending,
         running,
         message: message.into(),
@@ -1150,22 +1110,25 @@ fn confirmation(app: &App, pending: bool, running: bool, message: &str) {
     emit(app);
 }
 
-pub fn set_startup_tun_pending(app: &App, pending: bool) {
-    let s = app.updates();
+pub fn set_startup_tun_pending(app: &tauri::AppHandle, pending: bool) {
+    let s = app.state::<State>();
     s.startup_tun_pending.store(pending, Ordering::SeqCst);
-    if !pending && matches!(crate::windows::update_install::pending_update(), Ok(None)) {
+    if !pending && crate::windows::update_install::pending_update().ok().flatten().is_none() {
         confirmation(app, false, false, "");
     }
 }
 
-async fn restore_startup_tun(app: &App) -> Result<()> {
-    let _tun = app.host().tun_intent.lock().await;
-    let s = app.updates();
+async fn restore_startup_tun(app: &tauri::AppHandle) -> Result<()> {
+    let s = app.state::<State>();
     if !s.startup_tun_pending.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let h = app.host();
-    h.ensure_not_app_restarting()?;
+    let h = app.state::<Host>();
+    if h.lifecycle.quitting.load(Ordering::SeqCst)
+        || h.lifecycle.app_restarting.load(Ordering::SeqCst)
+    {
+        return Err(Error::new("CORE_BUSY", "正在退出或重启"));
+    }
     if h.network
         .status()
         .await
@@ -1184,7 +1147,7 @@ async fn restore_startup_tun(app: &App) -> Result<()> {
     )
     .await;
     h.record(crate::safe_log::HostEvent::Startup, &result);
-    let _ = app.native_event("network-changed", ());
+    let _ = app.emit("network-changed", ());
     match result {
         Ok(_) => {
             s.startup_tun_pending.store(false, Ordering::SeqCst);
@@ -1196,7 +1159,7 @@ async fn restore_startup_tun(app: &App) -> Result<()> {
                 "UAC_DENIED" | "TUN_WAITING_AUTHORIZATION" | "UAC_FAILED"
             ) {
                 s.startup_tun_pending.store(false, Ordering::SeqCst);
-                let _ = app.native_event(
+                let _ = app.emit(
                     "network-recovery-required",
                     crate::tun_diagnostics::safe_event(&e),
                 );
@@ -1206,12 +1169,13 @@ async fn restore_startup_tun(app: &App) -> Result<()> {
     }
 }
 
-pub fn confirm_install(app: App) -> Result<()> {
-    let s = app.updates();
-    let h = app.host();
-    h.ensure_not_app_restarting()?;
-    if h.starting.load(Ordering::SeqCst) || !h.native.initialized() || s.handoff.load(Ordering::SeqCst) {
-        return Err(Error::new("UPDATE_BUSY", "主窗口初始化或更新交接进行中"));
+pub fn confirm_install(app: tauri::AppHandle) -> Result<()> {
+    let s = app.state::<State>();
+    let h = app.state::<Host>();
+    if h.lifecycle.quitting.load(Ordering::SeqCst)
+        || h.lifecycle.app_restarting.load(Ordering::SeqCst)
+    {
+        return Err(Error::new("UPDATE_BUSY", "正在退出或重启"));
     }
     if s.confirming.swap(true, Ordering::SeqCst) {
         return Err(Error::new(
@@ -1232,8 +1196,8 @@ pub fn confirm_install(app: App) -> Result<()> {
         emit(&app);
     }
     let worker = app.clone();
-    tokio::spawn(async move {
-        let mut task = tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
+        let mut task = tauri::async_runtime::spawn(async move {
             complete_pending(&worker).await?;
             restore_startup_tun(&worker).await
         });
@@ -1251,9 +1215,11 @@ pub fn confirm_install(app: App) -> Result<()> {
             }
         }
         .unwrap_or_else(|_| Err(Error::new("UPDATE_HEALTH", "安装确认任务中断，恢复材料已保留")));
-        // An unreadable protected record is not proof of finalization.
-        let update_pending = !matches!(crate::windows::update_install::pending_update(), Ok(None));
-        let tun_pending = app.updates().startup_tun_pending.load(Ordering::SeqCst);
+        let update_pending = crate::windows::update_install::pending_update()
+            .ok()
+            .flatten()
+            .is_some();
+        let tun_pending = app.state::<State>().startup_tun_pending.load(Ordering::SeqCst);
         let pending = update_pending || tun_pending;
         let prefix = if update_pending {
             "需要管理员确认才能完成更新"
@@ -1288,7 +1254,7 @@ pub fn confirm_install(app: App) -> Result<()> {
             }
         };
         confirmation(&app, pending, false, &message);
-        app.updates()
+        app.state::<State>()
             .confirming
             .store(false, Ordering::SeqCst);
     });
@@ -1309,49 +1275,37 @@ pub fn keep_core_stopped(store: &Store) -> Result<bool> {
     Ok(v["core_running"] == false)
 }
 
-pub(super) fn view_preparing(app: &App) -> bool {
-    app.updates().preparing.load(Ordering::SeqCst)
-}
-
-pub async fn recover(app: &App) -> Result<()> {
-    if !view_preparing(app) {
+pub async fn recover(app: &tauri::AppHandle) -> Result<()> {
+    if !app.state::<State>().preparing.load(Ordering::SeqCst) {
         return confirm_install(app.clone());
     }
-    let s = app.updates();
-    if s.handoff.swap(true, Ordering::SeqCst) {
-        return Err(Error::new("UPDATE_BUSY", "更新交接仍在进行，不能并发恢复"));
-    }
-    let _handoff = crate::lifecycle::FlagReset(&s.handoff);
-    if app.host().lifecycle.quitting.load(Ordering::SeqCst) || !s.preparing.load(Ordering::SeqCst) {
-        return Err(Error::new("UPDATE_BUSY", "更新交接已结束"));
-    }
+    let h = app.state::<Host>();
+    let _control = h
+        .control
+        .try_lock()
+        .map_err(|_| Error::new("UPDATE_BUSY", "原生操作尚未完成"))?;
     recover_shutdown(app).await;
-    if s.preparing.load(Ordering::SeqCst) {
-        return Err(Error::new("CORE_UPDATE_RECOVERY_PENDING", "状态保存或退出尚未确认，请稍后重试恢复"));
-    }
     Ok(())
 }
 
-async fn prepare_rollback_shutdown(app: &App) -> Result<()> {
-    let h = app.host();
-    let _tun = h.tun_intent.try_lock().map_err(|_| Error::new("UPDATE_BUSY", "TUN 操作进行中"))?;
+async fn prepare_rollback_shutdown(app: &tauri::AppHandle) -> Result<()> {
+    let h = app.state::<Host>();
     h.lifecycle.begin_rollback_shutdown()?;
-    app.updates().preparing.store(true, Ordering::SeqCst);
+    app.state::<State>().preparing.store(true, Ordering::SeqCst);
     emit(app);
     let _control = h.control.lock().await;
-    if let Err(e) = h.network.cleanup().await {
-        h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
-        app.updates()
-            .preparing
-            .store(false, Ordering::SeqCst);
-        emit(app);
-        return Err(e);
-    }
+    save_window_async(app).await;
+    let cleanup = h.network.cleanup().await;
     if let Some(c) = &h.core {
         c.shutdown().await;
     }
-    if let Err(e) = h.network.finish_recovered_epoch().await {
-        recover_shutdown_locked(app).await;
+    let _ = h.network.finish_recovered_epoch().await;
+    if let Err(e) = cleanup {
+        h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
+        app.state::<State>()
+            .preparing
+            .store(false, Ordering::SeqCst);
+        emit(app);
         return Err(e);
     }
     Ok(())

@@ -1,45 +1,89 @@
-//! The authenticated pipe dispatcher is the sole UI command surface. Compare
-//! its explicit match arms with the original independent host allow-list.
+//! Host registrations must be callable under the generated Tauri ACL as well.
+//! Runs on Linux too: verifies exact 26-command bijective equivalence between
+//! `desktop.rs` handler registration, `build.rs` AppManifest, and `permissions/host.toml`.
 use std::collections::BTreeSet;
 
-const PIPE: &str = include_str!("../src/native_ui.rs");
+fn array<'a>(source: &'a str, marker: &'a str) -> &'a str {
+    assert_eq!(source.matches(marker).count(), 1, "expected one {marker}");
+    source.split_once(marker).unwrap().1.split_once(']').unwrap().0
+}
 
-fn commands(items: impl IntoIterator<Item = &'static str>) -> BTreeSet<&'static str> {
-    let mut commands = BTreeSet::new();
-    for item in items {
-        let name = item.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap();
-        assert!(!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        assert!(commands.insert(name), "duplicate command {name}");
+fn commands(list: &str, quoted: bool) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for item in list.split(',').map(str::trim).filter(|v| !v.is_empty()) {
+        let name = if quoted {
+            item.strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .expect("quoted command")
+        } else {
+            item
+        };
+        assert!(
+            !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+            "invalid command {name}"
+        );
+        assert!(names.insert(name.to_owned()), "duplicate command {name}");
     }
-    commands
+    assert!(!names.is_empty(), "command list must not be empty");
+    names
 }
 
-#[test]
-fn authenticated_commands_are_exactly_the_host_acl_and_visibility() {
+fn declared() -> [BTreeSet<String>; 3] {
+    let desktop = include_str!("../src/desktop.rs");
+    let build = include_str!("../build.rs");
     let host = include_str!("../permissions/host.toml");
-    assert_eq!(host.matches("commands.allow = [").count(), 1);
-    let list = host.split_once("commands.allow = [").unwrap().1.split_once(']').unwrap().0;
-    let mut expected = commands(list.split(','));
-    assert_eq!(expected.len(), 26);
-    assert!(expected.insert("native_visibility"));
-    let arms = PIPE.split_once("match r.command.as_str() {").unwrap().1
-        .split_once("_ => Err(Error::new(\"COMMAND_DENIED\"").unwrap().0;
-    let actual = commands(arms.lines().filter_map(|l| l.split_once("=>").map(|(k, _)| k)));
-    assert_eq!(actual, expected);
+    let permission: Vec<_> = host
+        .split("[[permission]]")
+        .filter(|section| {
+            section.lines().any(|line| {
+                line.split_once('=').is_some_and(|(key, value)| {
+                    key.trim() == "identifier" && value.trim() == "\"host-controls\""
+                })
+            })
+        })
+        .collect();
+    assert_eq!(permission.len(), 1, "expected one host-controls permission");
+    let allowed = commands(array(permission[0], "commands.allow = ["), true);
+    [
+        commands(array(desktop, "tauri::generate_handler!["), false),
+        commands(array(build, "AppManifest::new().commands(&["), true),
+        allowed,
+    ]
+}
+
+fn assert_equal(lists: &[BTreeSet<String>; 3]) {
+    assert_eq!(
+        lists[0], lists[1],
+        "generate_handler! and AppManifest commands differ"
+    );
+    assert_eq!(
+        lists[0], lists[2],
+        "generate_handler! and host-controls allow differ"
+    );
 }
 
 #[test]
-fn handshake_only_allows_preferences_before_native_ready_and_binds_window() {
-    let body = PIPE.split_once("async fn handshake(").unwrap().1.split_once("async fn requests(").unwrap().0;
-    assert_eq!(body.matches("r.command").count(), 2);
-    assert!(body.contains("r.command == \"desktop_settings_get\""));
-    let check = body.find("r.command != \"native_ready\"").unwrap();
-    let bind = body.find("identity::bind_native_owner(pid, stamp, hwnd)").unwrap();
-    assert!(check < bind && bind < body.find("w.ready = true").unwrap());
+fn registered_manifest_and_host_allow_commands_are_identical() {
+    let lists = declared();
+    assert_eq!(lists[0].len(), 26, "must preserve all 26 host Tauri IPC commands");
+    assert!(lists[0].contains("lan_addresses"), "lan_addresses must be registered and permitted");
+    assert!(
+        lists[0].contains("core_restart"),
+        "restart must remain registered and permitted"
+    );
+    assert_equal(&lists);
 }
 
 #[test]
-#[should_panic(expected = "duplicate command")]
-fn duplicate_registration_is_rejected() {
-    commands(["\"core_restart\"", "\"core_restart\""]);
+fn consistency_guard_rejects_missing_extra_and_duplicate_entries() {
+    let lists = declared();
+    for side in 0..3 {
+        let mut missing = lists.clone();
+        missing[side].remove("core_restart");
+        assert!(std::panic::catch_unwind(|| assert_equal(&missing)).is_err());
+        let mut extra = lists.clone();
+        extra[side].insert("unexpected_command".into());
+        assert!(std::panic::catch_unwind(|| assert_equal(&extra)).is_err());
+    }
+    assert!(std::panic::catch_unwind(|| commands("duplicate, duplicate", false)).is_err());
 }
