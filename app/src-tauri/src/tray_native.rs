@@ -1,4 +1,4 @@
-//! Native Win32 Kat-styled self-drawn tray popup: zero WebView2, zero shadow,
+//! Native Win32 Kat-styled self-drawn tray popup: zero shadow,
 //! zero extra Cargo dependencies, <5ms instant open with GDI ClearType text
 //! and 4x SSAA / SDF anti-aliased vector graphics.
 
@@ -1889,13 +1889,13 @@ mod win_imp {
         limit_for_work, position, was_just_dismissed_by_same_click, Popup, PopupOrigin,
         PopupPhase, PopupPoint, PopupWorkRect,
     };
-    use std::cell::RefCell;
+    use std::{cell::RefCell, rc::Rc};
     use std::collections::hash_map::Entry;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::time::Instant;
-    use tauri::Manager;
+    use crate::desktop::App;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
@@ -1917,14 +1917,14 @@ mod win_imp {
                 VK_SPACE, VK_UP,
             },
             WindowsAndMessaging::{
-                AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow,
-                GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, KillTimer,
+                CreateWindowExW, DefWindowProcW, DestroyWindow,
+                GetCursorPos, GetForegroundWindow, GetWindowRect, KillTimer,
                 LoadCursorW, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
-                SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow, ASFW_ANY,
-                CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW,
+                SetWindowPos, ShowWindow, UpdateLayeredWindow,
+                CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW,
                 IDC_HAND, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WA_INACTIVE,
                 WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP,
-                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_TIMER,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_SETCURSOR, WM_TIMER,
                 WNDCLASSEXW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_POPUP,
             },
@@ -2118,13 +2118,13 @@ mod win_imp {
         None,
         Present(PresentPlan),
         CopyProxy {
-            app: tauri::AppHandle,
+            app: App,
             revision: String,
             id: String,
             notice_msg: &'static str,
         },
         Select {
-            app: tauri::AppHandle,
+            app: App,
             revision: String,
             id: String,
             hide_hwnd: Option<HWND>,
@@ -2139,7 +2139,7 @@ mod win_imp {
     }
 
     struct NativePopupState {
-        app: tauri::AppHandle,
+        app: App,
         hwnd: HWND,
         visible: bool,
         tracking_leave: bool,
@@ -2166,6 +2166,7 @@ mod win_imp {
 
     thread_local! {
         static HOST_HWND: RefCell<HWND> = const { RefCell::new(null_mut()) };
+        static POPUP_STATE: RefCell<Option<Rc<RefCell<NativePopupState>>>> = const { RefCell::new(None) };
         static CLASS_REGISTERED: RefCell<bool> = const { RefCell::new(false) };
     }
 
@@ -2206,7 +2207,15 @@ mod win_imp {
         (work, scale)
     }
 
-    fn ensure_hwnd(app: &tauri::AppHandle) -> Option<HWND> {
+    // Only one popup exists on the host thread. Never borrow a raw Rust
+    // pointer from a window message. Keep each in-flight callback alive even
+    // across a reentrant DestroyWindow (clipboard, focus, nested dialogs).
+    fn popup_state(hwnd: HWND) -> Option<Rc<RefCell<NativePopupState>>> {
+        if HOST_HWND.with(|h| *h.borrow() != hwnd) { return None; }
+        POPUP_STATE.with(|s| s.borrow().clone())
+    }
+
+    fn ensure_hwnd(app: &App) -> Option<HWND> {
         let existing = HOST_HWND.with(|h| *h.borrow());
         if !existing.is_null() {
             return Some(existing);
@@ -2235,7 +2244,7 @@ mod win_imp {
             }
         }
 
-        let state = Box::new(RefCell::new(NativePopupState {
+        let state = Rc::new(RefCell::new(NativePopupState {
             app: app.clone(),
             hwnd: null_mut(),
             visible: false,
@@ -2265,7 +2274,6 @@ mod win_imp {
             last_auto_dismiss_at: None,
             last_auto_dismiss_cursor: None,
         }));
-        let raw_state = Box::into_raw(state);
         let title_w: Vec<u16> = WINDOW_TITLE.encode_utf16().collect();
         let hwnd = unsafe {
             CreateWindowExW(
@@ -2280,15 +2288,12 @@ mod win_imp {
                 null_mut(),
                 null_mut(),
                 hinst,
-                raw_state.cast(),
+                null(),
             )
         };
-        if hwnd.is_null() {
-            unsafe {
-                drop(Box::from_raw(raw_state));
-            }
-            return None;
-        }
+        if hwnd.is_null() { return None; }
+        state.borrow_mut().hwnd = hwnd;
+        POPUP_STATE.with(|s| *s.borrow_mut() = Some(state));
         HOST_HWND.with(|h| *h.borrow_mut() = hwnd);
         Some(hwnd)
     }
@@ -2679,42 +2684,15 @@ mod win_imp {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == WM_NCCREATE {
-            let cs = lparam as *const CREATESTRUCTW;
-            if !cs.is_null() {
-                let cell_ptr = (*cs).lpCreateParams as *const RefCell<NativePopupState>;
-                if !cell_ptr.is_null() {
-                    if let Ok(mut st) = (*cell_ptr).try_borrow_mut() {
-                        st.hwnd = hwnd;
-                    }
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, cell_ptr as isize);
-                }
-            }
+        let Some(held) = popup_state(hwnd) else {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-
-        let cell_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const RefCell<NativePopupState>;
-        if cell_ptr.is_null() {
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-        }
-
+        };
         if msg == WM_NCDESTROY {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            HOST_HWND.with(|h| {
-                if *h.borrow() == hwnd {
-                    *h.borrow_mut() = null_mut();
-                }
-            });
-            // All Win32 calls drop RefCell borrows beforehand, so try_borrow_mut succeeds;
-            // guarding prevents UB even under unexpected OS re-entry during teardown.
-            let can_drop = (*cell_ptr).try_borrow_mut().is_ok();
-            if can_drop {
-                drop(Box::from_raw(cell_ptr as *mut RefCell<NativePopupState>));
-            }
-            return 0;
+            HOST_HWND.with(|h| *h.borrow_mut() = null_mut());
+            POPUP_STATE.with(|s| s.borrow_mut().take());
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-
-        let cell = &*cell_ptr;
+        let cell = held.as_ref();
         match msg {
             WM_MOUSEMOVE => {
                 let (need_track, plan) = {
@@ -3099,42 +3077,17 @@ mod win_imp {
         }
     }
 
-    /// Lightweight pre-creation of the hidden Win32 HWND on the UI thread (<1ms, zero WebView2).
-    pub fn prewarm(app: &tauri::AppHandle) {
+    /// Lightweight pre-creation of the hidden Win32 HWND on the UI thread (<1ms).
+    pub fn prewarm(app: &App) {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        let _ = app.post_ui(move || {
             let _ = ensure_hwnd(&a);
         });
     }
 
-    pub fn show(app: &tauri::AppHandle, rect: tauri::Rect, point: tauri::PhysicalPosition<f64>) {
+    pub fn show(app: &App, cursor: PopupPoint) {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let fallback_point = match (rect.position, rect.size) {
-                (tauri::Position::Physical(p), tauri::Size::Physical(s))
-                    if s.width > 0 && s.height > 0 && s.width <= 1024 && s.height <= 1024 =>
-                {
-                    Some(PopupPoint {
-                        x: f64::from(p.x) + f64::from(s.width) * 0.5,
-                        y: f64::from(p.y) + f64::from(s.height) * 0.5,
-                    })
-                }
-                _ => None,
-            };
-            let cursor = if point.x.is_finite()
-                && point.y.is_finite()
-                && (point.x != 0.0 || point.y != 0.0)
-            {
-                PopupPoint {
-                    x: point.x,
-                    y: point.y,
-                }
-            } else if let Some(fb) = fallback_point {
-                fb
-            } else {
-                PopupPoint { x: 0.0, y: 0.0 }
-            };
-
+        let _ = app.post_ui(move || {
             let Some(hwnd) = ensure_hwnd(&a) else {
                 crate::desktop::tray_feedback(
                     &a,
@@ -3145,12 +3098,8 @@ mod win_imp {
                 );
                 return;
             };
-            let cell_ptr =
-                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<NativePopupState>;
-            if cell_ptr.is_null() {
-                return;
-            }
-            let cell = unsafe { &*cell_ptr };
+            let Some(held) = popup_state(hwnd) else { return; };
+            let cell = held.as_ref();
 
             // Second right-click toggle collapse (including same-click MouseDown auto-dismiss dedup).
             let now = Instant::now();
@@ -3200,7 +3149,7 @@ mod win_imp {
             // Snapshot menu state in a minimal critical section; NEVER hold `tray_state`
             // across any Win32 SendMessage / ShowWindow / UpdateLayeredWindow call.
             let (revision, nodes, theme_str, busy) = {
-                let host = a.state::<crate::desktop::Host>();
+                let host = a.host();
                 let native_busy = host.tray_native_busy();
                 let mut current = host.tray_state.lock().unwrap();
                 current.native_busy(native_busy);
@@ -3256,7 +3205,6 @@ mod win_imp {
                 KillTimer(hwnd, TIMER_NOTICE);
                 KillTimer(hwnd, TIMER_DISMISS);
                 render_and_commit(&plan);
-                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 SetWindowPos(
                     hwnd,
                     HWND_TOPMOST,
@@ -3289,26 +3237,22 @@ mod win_imp {
     /// Silently refresh an already-visible native tray popup (latency badges, mode/proxy/TUN
     /// switches, busy state, theme, and revision) while preserving the current submenu `path`
     /// and `scroll_y` (falling back to root only if the active `path` no longer exists).
-    pub fn refresh_if_visible(app: &tauri::AppHandle) {
+    pub fn refresh_if_visible(app: &App) {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        let _ = app.post_ui(move || {
             let hwnd = HOST_HWND.with(|h| *h.borrow());
             if hwnd.is_null() {
                 return;
             }
-            let cell_ptr =
-                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<NativePopupState>;
-            if cell_ptr.is_null() {
-                return;
-            }
-            let cell = unsafe { &*cell_ptr };
+            let Some(held) = popup_state(hwnd) else { return; };
+            let cell = held.as_ref();
             let visible = cell.try_borrow().is_ok_and(|st| st.visible);
             if !visible {
                 return;
             }
 
             let (revision, nodes, theme_str, busy) = {
-                let host = a.state::<crate::desktop::Host>();
+                let host = a.host();
                 let native_busy = host.tray_native_busy();
                 let mut current = host.tray_state.lock().unwrap();
                 current.native_busy(native_busy);
@@ -3350,17 +3294,15 @@ mod win_imp {
         });
     }
 
-    pub fn hide(app: &tauri::AppHandle) {
+    pub fn hide(app: &App) {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        let _ = app.post_ui(move || {
             let hwnd = HOST_HWND.with(|h| *h.borrow());
             if hwnd.is_null() {
                 return;
             }
-            let cell_ptr =
-                unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RefCell<NativePopupState>;
-            if !cell_ptr.is_null() {
-                let to_hide = unsafe { &*cell_ptr }
+            if let Some(cell) = popup_state(hwnd) {
+                let to_hide = cell
                     .try_borrow_mut()
                     .ok()
                     .and_then(|mut st| st.hide_state(false, None, Instant::now()));
@@ -3374,22 +3316,17 @@ mod win_imp {
         });
     }
 
-    pub fn destroy(app: &tauri::AppHandle) {
-        let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let hwnd = HOST_HWND.with(|h| *h.borrow());
-            if !hwnd.is_null() {
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
-            }
-            let _ = &a;
-        });
+    /// Called on the owner thread as the message pump shuts down.
+    pub(crate) fn destroy() {
+        let hwnd = HOST_HWND.with(|h| *h.borrow());
+        if !hwnd.is_null() {
+            unsafe { DestroyWindow(hwnd); }
+        }
     }
 }
 
 #[cfg(all(windows, feature = "desktop"))]
-pub use win_imp::{destroy, hide, prewarm, refresh_if_visible, show};
+pub(crate) use win_imp::{destroy, hide, prewarm, refresh_if_visible, show};
 
 // ============================================================================
 // 5. Cross-Platform Unit Tests + Real-Pixel 2x PNG Self-Check Preview Export

@@ -1,13 +1,7 @@
-# Kat Windows Client Core v0.8.35
+# Kat Windows Client Core v0.8.36
 
-Windows Client Core 独立发布版（`core_sequence 1796108000`，`gui_compatibility >=0.2.34, <0.3.0`；配套 Kat-Client v0.2.57，Linux Server 保持最新 v0.8.4）。
+适用于 Windows x64 客户端，内核序号 `1797395000`。更新清单保持最低客户端版本 `>=0.2.34`，取消原先的 `<0.3.0` 上限。后续仍按签名、平台、协议、能力、工作区版本、受保护序号和文件摘要校验，不代表未来所有协议都自动兼容。
 
-## 主要更新
-- 新增只读 IPC 接口 `resources.read`（`{"kind":"rule_set","name":...}`）：返回规则集加载时保留的不可变快照（格式、类型、总条数、条目、更新时间），不触发下载、不重新读取磁盘；单次最多 2 万条或 4 MiB，超出时 `truncated: true` 并给出完整总数；二进制 mrs/srs 规则集只返回条数。
-- 快照与实际用于匹配的索引来自同一份源：从缓存恢复时核对完整 SHA-256，摘要缺失或不符即重新解析。
-- 内核未运行、规则集不存在、尚未加载成功分别返回 `core_not_running`、`unsupported`、`resource_read_failed`。
-- 路由与规则匹配逻辑未变。
+使用 Kat-Client v0.2.59 的用户可先在设置里更新 Windows 内核，再升级 WinUI 客户端。Kat-Client v0.3.0 安装器也内置同一份 v0.8.36，无需重复更新。更新前请保存未提交的更改，更新时连接会短暂中断。
 
-## 说明
-- 本次未变更 Linux Server（保持 latest `v0.8.4`）与 Kat-Manager（保持 latest `v0.1.4`）。
-- 仅含 Ed25519 离线清单签名（`key_id 0afa646ee76f17d8`），不含 Authenticode 代码签名。
+复用 v0.8.35 的 Go 逻辑，重新构建版本与源码标识；不改代理协议、路由或配置格式。此附件不是 Linux 服务端，节点不必升级。Windows Core 源码见 shui1iao/Kat-Client 的 v0.3.0 对应 core/ 目录，签名清单记录源码指纹，Kat-Server 仅承载独立 Windows 发布附件。产品使用 Ed25519 清单授权，不是 Authenticode 代码签名。

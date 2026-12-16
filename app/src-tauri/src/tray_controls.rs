@@ -156,7 +156,7 @@ pub fn format_proxy_env(
 }
 
 #[cfg(windows)]
-pub fn set_clipboard_text(text: &str) -> crate::error::Result<()> {
+pub(crate) fn set_clipboard_text(owner: windows_sys::Win32::Foundation::HWND, text: &str) -> crate::error::Result<()> {
     use crate::error::Error;
     use windows_sys::Win32::{
         Foundation::{GlobalFree, HGLOBAL},
@@ -174,7 +174,9 @@ pub fn set_clipboard_text(text: &str) -> crate::error::Result<()> {
     unsafe {
         let mut opened = false;
         for attempt in 0..5 {
-            if OpenClipboard(std::ptr::null_mut()) != 0 {
+            // EmptyClipboard assigns ownership to this HWND. A NULL owner
+            // can make SetClipboardData fail after losing the previous text.
+            if !owner.is_null() && OpenClipboard(owner) != 0 {
                 opened = true;
                 break;
             }
@@ -184,10 +186,6 @@ pub fn set_clipboard_text(text: &str) -> crate::error::Result<()> {
         }
         if !opened {
             return Err(Error::new("CLIPBOARD_FAILED", "无法打开系统剪贴板"));
-        }
-        if EmptyClipboard() == 0 {
-            CloseClipboard();
-            return Err(Error::new("CLIPBOARD_FAILED", "无法清空系统剪贴板"));
         }
         let hmem: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if hmem.is_null() {
@@ -202,6 +200,11 @@ pub fn set_clipboard_text(text: &str) -> crate::error::Result<()> {
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
         GlobalUnlock(hmem);
+        if EmptyClipboard() == 0 {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return Err(Error::new("CLIPBOARD_FAILED", "无法清空系统剪贴板"));
+        }
         if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
             GlobalFree(hmem);
             CloseClipboard();
@@ -493,10 +496,8 @@ impl MenuState {
         Some(token)
     }
     pub fn finish_headless(&mut self, token: &str) {
-        if self.pending.as_deref() == Some(token) {
+        if self.headless_busy && self.pending.as_deref() == Some(token) {
             self.pending = None;
-        }
-        if self.headless_busy {
             self.headless_busy = false;
             self.changed();
         }
@@ -648,7 +649,9 @@ impl MenuState {
     }
 
     pub fn acknowledge(&mut self, id: &str) -> crate::error::Result<()> {
-        if self.pending.as_deref() != Some(id) {
+        // A native headless operation has no UI delivery receipt. Only its
+        // owning drop guard may release that lease, never a late UI frame.
+        if self.headless_busy || self.pending.as_deref() != Some(id) {
             return Err(crate::error::Error::new(
                 "TRAY_DELIVERY_STALE",
                 "托盘操作的接收凭据已失效；不会执行或重放旧操作",
@@ -903,48 +906,8 @@ mod screenshot_export {
 }
 
 #[cfg(test)]
-mod command_acl_parity {
-    use std::collections::BTreeSet;
-    fn list(s: &str, start: &str, end: &str) -> BTreeSet<String> {
-        s.split_once(start)
-            .unwrap()
-            .1
-            .split_once(end)
-            .unwrap()
-            .0
-            .split(',')
-            .map(|s| s.trim().trim_matches('"').to_owned())
-            .filter(|s| !s.is_empty())
-            .collect()
-    }
-    #[test]
-    fn every_registered_command_has_manifest_and_host_acl() {
-        let registered = list(include_str!("desktop.rs"), "tauri::generate_handler![", "]");
-        let manifest = list(include_str!("../build.rs"), ".commands(&[", "]");
-        let allowed = list(
-            include_str!("../permissions/host.toml"),
-            "commands.allow = [",
-            "]",
-        );
-        assert_eq!(registered.len(), 26);
-        assert_eq!(registered, manifest);
-        assert_eq!(registered, allowed);
-        for c in ["core_restart", "tray_sync", "lan_addresses"] {
-            assert!(registered.contains(c));
-        }
-        let capability: serde_json::Value =
-            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
-        let permissions = capability["permissions"].as_array().unwrap();
-        for c in [
-            "host-controls",
-            "core:event:allow-listen",
-            "core:event:allow-unlisten",
-        ] {
-            assert!(permissions.iter().any(|p| p == c));
-        }
-        assert!(!permissions.iter().any(|p| p == "core:event:allow-emit"));
-    }
-}
+#[path = "../tests/command_acl.rs"]
+mod command_acl_parity;
 
 #[cfg(test)]
 mod smart_restore_tests {
@@ -1160,6 +1123,10 @@ mod tray_destroy_headless_tests {
         assert!(state.headless_busy());
         assert!(state.is_busy());
         assert!(state.begin_headless().is_none(), "second concurrent begin_headless must be rejected");
+        assert_eq!(state.acknowledge(&tok).unwrap_err().code, "TRAY_DELIVERY_STALE");
+        state.finish_headless("stale");
+        assert!(state.headless_busy());
+        assert_eq!(state.pending.as_deref(), Some(tok.as_str()));
         state.finish_headless(&tok);
         assert!(!state.headless_busy());
         assert!(state.pending.is_none());

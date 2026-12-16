@@ -1,5 +1,5 @@
-#[cfg(any(all(windows, feature = "desktop"), test))]
-mod acrylic;
+#[cfg(all(windows, feature = "desktop"))]
+mod winui_bundle;
 pub mod acl_grant;
 pub mod apply_policy;
 pub mod cli_parse;

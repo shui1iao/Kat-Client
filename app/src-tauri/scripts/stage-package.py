@@ -49,6 +49,9 @@ def prepare(a):
             require(info['machine'] == 'AMD64' and (name == 'kat-client-core.exe' or info['subsystem'] == 'WINDOWS_GUI'), 'wrong PE role: ' + name)
         if name in receipt:
             require(receipt[name] == hashes[name], 'role differs from pinned build inputs: ' + name)
+    # A dev host must never reach the issuer as the approved desktop role.
+    runpy.run_path(str(ROOT/'scripts/bundle-winui.py'))['embedded'](
+        a.bin_dir/'Kat.WinUI.kui', a.payload/'kat-desktop.exe')
     build_id = json.loads((a.payload/'BUILD-IDENTITY.json').read_bytes())
     for name in ('kat-desktop.exe', 'kat-client-core.exe'):
         require(build_id['executables'][name] == hashes[name], 'build identity differs from final bytes: ' + name)

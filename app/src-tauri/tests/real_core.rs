@@ -9,8 +9,17 @@ async fn actual_core_protocol_document_entries_and_shutdown(){
  std::fs::create_dir_all(&workspace).unwrap();
  let s=Supervisor::spawn_fixed(&peer,&workspace).await.unwrap();let hello=s.hello().await.unwrap();assert_eq!(hello["protocol"],1);assert!(hello["capabilities"].as_array().unwrap().iter().any(|c|c=="logs.v1"));assert_eq!(hello["build_commit"],std::env::var("KAT_ACTUAL_CORE_COMMIT").expect("Controller final Ready build_commit is required"));
  assert!(!hello["capabilities"].as_array().unwrap().iter().any(|c|c=="network.egress.v1"));
- assert_eq!(s.request("network.egress.set",json!({"enabled":false,"ipv4_if_index":null,"ipv6_if_index":null,"bootstrap_dns":[]}),T).await.unwrap_err().code,"unsupported_platform");
- let empty=s.request("logs.get",json!({}),T).await.unwrap();assert!(empty["entries"].as_array().unwrap().is_empty());assert_eq!(empty["next_seq"],0);assert_eq!(s.request("logs.get",json!({"limit":501}),T).await.unwrap_err().code,"invalid_params");
+ assert_eq!(s.request("network.egress.set",json!({"enabled":false,"ipv4_if_index":null,"ipv6_if_index":null,"bootstrap_dns":[]}),T).await.unwrap_err().code,"invalid_params");
+ assert_eq!(s.request("network.egress.set",json!({"schema":3,"enabled":false,"ipv4_if_index":null,"ipv6_if_index":null,"system_dns":[]}),T).await.unwrap_err().code,"unsupported_platform");
+ // The core now reports its own successful stdio observations from the first RPC.
+ let initial=s.request("logs.get",json!({}),T).await.unwrap();
+ assert_eq!(initial["instance"],hello["instance"]);assert_eq!(initial["dropped"],0);
+ let rows=initial["entries"].as_array().unwrap();assert!(!rows.is_empty());
+ for (i,r) in rows.iter().enumerate(){assert_eq!(r["seq"],i+1);assert_eq!(r["event"],"runtime.observation");assert_eq!(r["runtime"]["protocol"],"stdio");}
+ assert_eq!(initial["next_seq"],rows.len());
+ let empty=s.request("logs.get",json!({"instance":initial["instance"],"after":initial["next_seq"]}),T).await.unwrap();
+ assert!(empty["entries"].as_array().unwrap().is_empty());assert_eq!(empty["next_seq"],initial["next_seq"]);
+ assert_eq!(s.request("logs.get",json!({"limit":501}),T).await.unwrap_err().code,"invalid_params");
  let before=s.request("document.get",Value::Null,T).await.unwrap();let mut text=before["text"].as_str().unwrap().to_string();
  let valid=s.request("document.validate",json!({"text":text}),T).await.unwrap();assert_eq!(valid["valid"],true);
  assert!(s.request("document.apply",json!({"text":"{"}),T).await.is_err());

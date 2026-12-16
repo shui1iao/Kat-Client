@@ -17,14 +17,30 @@ use std::{
     },
     time::Duration,
 };
-use tauri::{tray::TrayIconBuilder, Emitter, Manager};
 
-#[derive(Clone, Copy)]
-enum FirstSurface { Verified, Solid(bool) }
+#[path = "win32_ui.rs"]
+mod win32_ui;
+use win32_ui::ensure_tray;
+
+pub(crate) type App = Arc<AppContext>;
+
+pub(crate) struct AppContext {
+    host: Host,
+    updates: software_updates::State,
+    ui: win32_ui::Ui,
+}
+
+impl AppContext {
+    pub(crate) fn host(&self) -> &Host { &self.host }
+    fn updates(&self) -> &software_updates::State { &self.updates }
+}
+
+#[path = "native_ui.rs"]
+mod native_ui;
+use native_ui::NativeEvents;
 
 pub(super) struct Host {
     pub(super) tray_state: std::sync::Mutex<crate::tray_controls::MenuState>,
-    tray: std::sync::Mutex<Option<tauri::tray::TrayIcon>>,
     core: Option<Supervisor>,
     core_error: Error,
     network: Arc<NetworkController>,
@@ -33,18 +49,15 @@ pub(super) struct Host {
     events: Arc<std::sync::Mutex<crate::safe_log::Ring>>,
     settings: std::sync::Mutex<crate::preferences::DesktopPreferences>,
     settings_lock: std::sync::Mutex<()>,
-    window_memory: std::sync::Mutex<crate::window_geometry::Persistence>,
-    pending_maximize: AtomicBool,
-    pending_reveal: AtomicBool,
-    first_surface: std::sync::Mutex<Option<FirstSurface>>,
-    retry_first_load: AtomicBool,
+    native: native_ui::Bridge,
     control: tokio::sync::Mutex<()>,
+    // Startup elevation intentionally releases control during authorization.
+    // Serialize only TUN intent writers across that gap, never quit or proxy.
+    tun_intent: tokio::sync::Mutex<()>,
+    starting: AtomicBool,
     store: crate::user_store::Store,
-    main_hidden: std::sync::Mutex<Option<bool>>,
-    tray_hidden: AtomicBool,
-    creating_main: AtomicBool,
     hotkeys: crate::hotkeys::HotkeyManager,
-    _instance: std::sync::Mutex<Option<crate::windows::identity::Handle>>,
+    _instance: crate::windows::identity::Handle,
 }
 
 impl Host {
@@ -55,16 +68,18 @@ impl Host {
             .record(event, result.as_ref().err().map(|e| e.code.as_str()));
     }
     pub(super) fn tray_native_busy(&self) -> bool {
-        self.lifecycle.tray_native_busy()
+        self.starting.load(Ordering::SeqCst) || self.native.disconnected() || self.lifecycle.tray_native_busy()
     }
     fn ensure_not_app_restarting(&self) -> Result<()> {
+        if self.native.disconnected() || self.lifecycle.quitting.load(Ordering::SeqCst) {
+            return Err(Error::new("CORE_BUSY", "应用正在退出"));
+        }
         self.lifecycle.ensure_not_app_restarting()
     }
 }
 
-#[tauri::command]
 async fn core_request(
-    state: tauri::State<'_, Host>,
+    state: &Host,
     method: String,
     params: Option<Value>,
 ) -> Result<Value> {
@@ -180,48 +195,40 @@ async fn core_request(
     result
 }
 
-#[tauri::command]
-async fn update_recover(app: tauri::AppHandle) -> Result<()> {
+async fn update_recover(app: App) -> Result<()> {
     software_updates::recover(&app).await
 }
-#[tauri::command]
-fn update_state(app: tauri::AppHandle) -> software_updates::View {
+fn update_state(app: App) -> software_updates::View {
     software_updates::view(&app)
 }
-#[tauri::command]
-fn update_check(app: tauri::AppHandle) -> Result<()> {
+fn update_check(app: App) -> Result<()> {
     software_updates::check(app)
 }
-#[tauri::command]
-fn update_download(app: tauri::AppHandle, offer: String) -> Result<()> {
+fn update_download(app: App, offer: String) -> Result<()> {
     software_updates::download(app, offer)
 }
-#[tauri::command]
-fn update_install(app: tauri::AppHandle, offer: String) -> Result<()> {
+fn update_install(app: App, offer: String) -> Result<()> {
     software_updates::install(&app, &offer)
 }
-#[tauri::command]
-fn update_cancel(app: tauri::AppHandle, offer: String) -> Result<()> {
+fn update_cancel(app: App, offer: String) -> Result<()> {
     software_updates::cancel(&app, &offer)
 }
-#[tauri::command]
-async fn update_settings(app: tauri::AppHandle, auto_check: bool) -> Result<()> {
+async fn update_settings(app: App, auto_check: bool) -> Result<()> {
     tokio::task::spawn_blocking(move || software_updates::settings(&app, auto_check))
         .await
         .map_err(|_| Error::new("SETTINGS_IO", "更新设置保存任务被中断"))?
 }
-#[tauri::command]
-fn update_handoff_reply(app: tauri::AppHandle, nonce: String, accepted: bool) -> Result<()> {
+fn update_handoff_reply(app: App, nonce: String, accepted: bool) -> Result<()> {
     software_updates::answer(&app, &nonce, accepted)
 }
-#[tauri::command]
-fn update_dismiss(app: tauri::AppHandle) {
+fn update_dismiss(app: App) {
     software_updates::dismiss(&app)
 }
 
-async fn restart_kernel(app: &tauri::AppHandle, state: &Host) -> Result<()> {
+async fn restart_kernel(app: &App, state: &Host) -> Result<()> {
+    let _tun = state.tun_intent.try_lock().map_err(|_| Error::new("CORE_BUSY", "请先完成 TUN 操作"))?;
     let _reset = state.lifecycle.begin_restart_kernel()?;
-    let _ = app.emit("kernel-restarting", true);
+    let _ = app.native_event("kernel-restarting", true);
     let result = async {
         let _control = state.control.lock().await;
         state.ensure_not_app_restarting()?;
@@ -230,46 +237,48 @@ async fn restart_kernel(app: &tauri::AppHandle, state: &Host) -> Result<()> {
         {
             return Err(Error::new("CORE_BUSY", "应用退出或安装正在进行中"));
         }
-        let intent = crate::preferences::intent(&state.store)?;
+        let intent = if cfg!(feature = "winui-embedded") {
+            crate::preferences::intent(&state.store)?
+        } else {
+            // Preserve this process's live proxy across a kernel restart only.
+            crate::preferences::NetworkIntent {
+                system_proxy: state.network.status().await?.system_proxy.enabled,
+                tun: false,
+            }
+        };
         crate::lifecycle::restart(state.network.as_ref(), intent).await
     }
     .await;
     state.record(crate::safe_log::HostEvent::Core, &result);
-    let _ = app.emit("kernel-restarting", false);
-    let _ = app.emit("network-changed", ());
+    let _ = app.native_event("kernel-restarting", false);
+    let _ = app.native_event("network-changed", ());
     result
 }
 
-#[tauri::command]
-async fn core_restart(app: tauri::AppHandle, state: tauri::State<'_, Host>) -> Result<()> {
-    restart_kernel(&app, &state).await
+async fn core_restart(app: App, state: &Host) -> Result<()> {
+    restart_kernel(&app, state).await
 }
 
-#[tauri::command]
 async fn network_status(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Host>,
+    state: &Host,
 ) -> Result<NetworkStatus> {
-    sync_main_window_visibility(&app, false);
     state.network.status().await
 }
 
-#[tauri::command]
 async fn lan_addresses() -> Result<Vec<String>> {
     tokio::task::spawn_blocking(crate::lan::addresses)
         .await
         .map_err(|_| Error::new("ADAPTER_QUERY", "查询局域网地址任务中断"))?
 }
 
-#[tauri::command]
-async fn system_proxy_set(state: tauri::State<'_, Host>, enabled: bool) -> Result<NetworkStatus> {
+async fn system_proxy_set(state: &Host, enabled: bool) -> Result<NetworkStatus> {
     let _control = state.control.lock().await;
     state.ensure_not_app_restarting()?;
     let id = state.events.lock().unwrap().begin("proxy.set");
     let started = std::time::Instant::now();
     let result: Result<NetworkStatus> = async {
         let status = state.network.proxy_set(enabled).await?;
-        {
+        if cfg!(feature = "winui-embedded") {
             let _intent = state.settings_lock.lock().unwrap();
             crate::preferences::set_intent(&state.store, Some(enabled), None).map_err(|_| {
                 Error::new(
@@ -293,14 +302,20 @@ async fn system_proxy_set(state: tauri::State<'_, Host>, enabled: bool) -> Resul
     result
 }
 
-#[tauri::command]
 async fn tun_set(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Host>,
+    app: App,
+    state: &Host,
     enabled: bool,
 ) -> Result<NetworkStatus> {
+    let _tun = state.tun_intent.lock().await;
     let _control = state.control.lock().await;
     state.ensure_not_app_restarting()?;
+    // Reject unsupported launch paths before entering the TUN state machine:
+    // a failed handover can legitimately restore the system proxy on installed builds.
+    if !cfg!(feature = "winui-embedded") {
+        return Err(Error::new("INSTALL_USE_SETUP", "TUN 需要签名安装版"));
+    }
+    if enabled { crate::windows::security::require_installed()?; }
     let id = state.events.lock().unwrap().begin("tun.set");
     let started = std::time::Instant::now();
     let result: Result<NetworkStatus> = async {
@@ -344,16 +359,15 @@ async fn tun_set(
     result
 }
 
-#[tauri::command]
-async fn network_service_install(_state: tauri::State<'_, Host>) -> Result<NetworkStatus> {
+async fn network_service_install(_state: &Host) -> Result<NetworkStatus> {
     Err(Error::new(
         "INSTALL_USE_SETUP",
         "请使用 Kat Setup 安装或更新；新版支持安全交接，旧版首次升级需正常退出",
     ))
 }
 
-#[tauri::command]
-async fn network_service_uninstall(state: tauri::State<'_, Host>) -> Result<NetworkStatus> {
+async fn network_service_uninstall(state: &Host) -> Result<NetworkStatus> {
+    let _tun = state.tun_intent.try_lock().map_err(|_| Error::new("CORE_BUSY", "请先完成 TUN 操作"))?;
     let _control = state.control.lock().await;
     state.ensure_not_app_restarting()?;
     if state
@@ -365,15 +379,15 @@ async fn network_service_uninstall(state: tauri::State<'_, Host>) -> Result<Netw
         return Err(Error::new("INSTALL_BUSY", "服务安装或卸载操作正在进行中"));
     }
     let _guard = FlagReset(&state.lifecycle.installing);
+    crate::windows::security::require_installed()?;
     let r = state.network.install(true).await;
     state.record(crate::safe_log::HostEvent::Service, &r);
     r
 }
 
-#[tauri::command]
-async fn desktop_settings_get(app: tauri::AppHandle) -> Result<crate::preferences::SettingsReply> {
+async fn desktop_settings_get(app: App) -> Result<crate::preferences::SettingsReply> {
     tokio::task::spawn_blocking(move || {
-        let state = app.state::<Host>();
+        let state = app.host();
         let _lock = state.settings_lock.lock().unwrap();
         let mut reply = crate::windows::autostart::get(&state.store)?;
         reply.hotkey_errors = state.hotkeys.errors();
@@ -383,10 +397,9 @@ async fn desktop_settings_get(app: tauri::AppHandle) -> Result<crate::preference
     .map_err(|_| Error::new("SETTINGS_IO", "读取桌面偏好设置任务中断"))?
 }
 
-#[tauri::command]
 async fn desktop_settings_set(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Host>,
+    app: App,
+    state: &Host,
     patch: crate::preferences::Patch,
 ) -> Result<crate::preferences::SettingsReply> {
     state.ensure_not_app_restarting()?;
@@ -394,17 +407,16 @@ async fn desktop_settings_set(
     let hotkeys_changed = patch.hotkeys.is_some();
     let a = app.clone();
     let reply = tokio::task::spawn_blocking(move || -> Result<crate::preferences::SettingsReply> {
-        let st = a.state::<Host>();
+        let st = a.host();
         let _lock = st.settings_lock.lock().unwrap();
+        st.ensure_not_app_restarting()?;
+        if !cfg!(feature = "winui-embedded") && patch.launch_at_login.is_some() {
+            return Err(Error::new("INSTALL_USE_SETUP", "登录启动需要签名安装版"));
+        }
         let result = crate::windows::autostart::set(&st.store, patch);
         st.record(crate::safe_log::HostEvent::Settings, &result);
         let mut reply = result?;
         *st.settings.lock().unwrap() = reply.preferences.clone();
-        if !reply.preferences.remember_window {
-            let mut mem = st.window_memory.lock().unwrap();
-            mem.debounce.cancel();
-            mem.pending_disk = None;
-        }
         reply.hotkey_errors = if hotkeys_changed {
             st.hotkeys.apply(&reply.preferences.hotkeys)
         } else {
@@ -426,17 +438,14 @@ async fn desktop_settings_set(
     Ok(reply)
 }
 
-#[tauri::command(rename_all = "snake_case")]
-fn tray_sync(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, Host>,
+// Native sessions enter here only after pipe and top-level HWND authentication.
+fn sync_tray(
+    app: &App,
+    state: &Host,
     snapshot: Option<crate::tray_controls::Snapshot>,
     listener_ready: Option<bool>,
     delivery_ack: Option<String>,
 ) -> Result<()> {
-    if window.label() != "main" {
-        return Err(Error::new("CALLER_DENIED", "仅主窗口可同步托盘状态"));
-    }
     if snapshot.as_ref().is_some_and(|s| !s.valid()) {
         return Err(Error::new("INVALID_PARAMS", "托盘状态快照格式无效"));
     }
@@ -453,33 +462,32 @@ fn tray_sync(
     }
     drop(current);
     if resend {
-        let _ = window.emit("network-changed", ());
+        let _ = app.native_event("network-changed", ());
     }
-    crate::tray_native::refresh_if_visible(window.app_handle());
-    sync_main_window_visibility(window.app_handle(), resend);
+    crate::tray_native::refresh_if_visible(app);
     Ok(())
 }
 
 pub(super) fn tray_copy_proxy_native(
-    app: &tauri::AppHandle,
+    app: &App,
     revision: &str,
     id: &str,
 ) -> Result<()> {
-    let state = app.state::<Host>();
+    let state = app.host();
     let copy_cmd = {
         let mut current = state.tray_state.lock().unwrap();
         current.native_busy(state.tray_native_busy());
         current.select_copy_proxy(revision, id)?
     };
     if let Some(cmd) = copy_cmd {
-        crate::tray_controls::set_clipboard_text(&cmd)?;
+        crate::tray_controls::set_clipboard_text(app.clipboard_owner(), &cmd)?;
         return Ok(());
     }
     Err(Error::new("ACTION_DENIED", "该托盘菜单项不是复制代理命令项"))
 }
 
-pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: String) {
-    let state = app.state::<Host>();
+pub(super) fn tray_select_native(app: &App, revision: String, id: String) {
+    let state = app.host();
     let result: Result<()> = (|| {
         if id.len() > 128 || revision.len() > 20 {
             return Err(Error::new("INVALID_PARAMS", "托盘菜单选项标识无效"));
@@ -489,13 +497,18 @@ pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: S
             return Ok(());
         }
         if id == "quit" {
-            quit(app.clone());
-            return Ok(());
+            // The WinUI shell owns unsaved changes and operation confirmations.
+            // An unavailable queue must not turn a request into an implicit yes.
+            if state.native.disconnected() {
+                quit(app.clone());
+                return Ok(());
+            }
+            return app.native_event("native-quit-request", ());
         }
         if state.tray_native_busy() {
             return Err(Error::new("CORE_BUSY", "生命周期操作尚未完成，请查看主窗口"));
         }
-        let has_main = app.get_webview_window("main").is_some();
+        let has_main = state.native.ready() && state.tray_state.lock().unwrap().listener_ready;
         if !has_main {
             let headless_action = {
                 let mut current = state.tray_state.lock().unwrap();
@@ -505,7 +518,7 @@ pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: S
             if let Some((token, action)) = headless_action {
                 crate::tray_native::refresh_if_visible(app);
                 let a = app.clone();
-                tauri::async_runtime::spawn(async move {
+                tokio::spawn(async move {
                     let _guard = HeadlessTrayGuard {
                         app: a.clone(),
                         token,
@@ -521,7 +534,7 @@ pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: S
                 current.native_busy(state.tray_native_busy());
                 let delivery = current.select(&revision, &id)?;
                 if let Some(delivery) = &delivery {
-                    if app.emit_to("main", "tray-action", delivery).is_err() {
+                    if app.native_event("tray-action", delivery).is_err() {
                         current.pending = None;
                         return Err(Error::new(
                             "TRAY_DELIVERY_FAILED",
@@ -544,11 +557,11 @@ pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: S
     }
 }
 
-fn spawn_delivery_timeout(app: tauri::AppHandle, delivery_id: String) {
-    tauri::async_runtime::spawn(async move {
+fn spawn_delivery_timeout(app: App, delivery_id: String) {
+    tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let expired = {
-            let state = app.state::<Host>();
+            let state = app.host();
             let mut current = state.tray_state.lock().unwrap();
             if current.pending.as_deref() == Some(delivery_id.as_str()) {
                 current.pending = None;
@@ -570,26 +583,25 @@ fn spawn_delivery_timeout(app: tauri::AppHandle, delivery_id: String) {
 }
 
 struct HeadlessTrayGuard {
-    app: tauri::AppHandle,
+    app: App,
     token: String,
 }
 
 impl Drop for HeadlessTrayGuard {
     fn drop(&mut self) {
-        let state = self.app.state::<Host>();
+        let state = self.app.host();
         state.tray_state.lock().unwrap().finish_headless(&self.token);
         crate::tray_native::refresh_if_visible(&self.app);
     }
 }
 
-fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAction) {
+fn handle_hotkey_action(app: App, action: crate::hotkeys::HotkeyAction) {
     use crate::hotkeys::HotkeyAction;
     if action == HotkeyAction::ToggleWindow {
         let a = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let is_shown = a.get_webview_window("main").is_some_and(|w| {
-                w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
-            });
+        let _ = app.post_ui(move || {
+            let (visible, minimized) = a.host().native.visibility();
+            let is_shown = visible && !minimized;
             if is_shown {
                 hide_main_to_tray(&a);
             } else {
@@ -599,13 +611,13 @@ fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAct
         return;
     }
 
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<Host>();
+    tokio::spawn(async move {
+        let state = app.host();
         if state.tray_native_busy() || state.lifecycle.quitting.load(Ordering::SeqCst) {
             return;
         }
 
-        let main_ready = app.get_webview_window("main").is_some()
+        let main_ready = state.native.ready()
             && state.tray_state.lock().unwrap().listener_ready;
 
         if main_ready {
@@ -643,12 +655,12 @@ fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAct
                 },
             };
 
-            let delivered = if app.get_webview_window("main").is_some() {
+            let delivered = if state.native.ready() {
                 let mut current = state.tray_state.lock().unwrap();
                 if current.listener_ready {
                     match current.deliver_action(tray_action.clone()) {
                         Ok(delivery) => {
-                            if app.emit_to("main", "tray-action", &delivery).is_ok() {
+                            if app.native_event("tray-action", &delivery).is_ok() {
                                 Some(delivery.delivery_id)
                             } else {
                                 current.pending = None;
@@ -667,14 +679,21 @@ fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAct
 
             if let Some(delivery_id) = delivered {
                 spawn_delivery_timeout(app.clone(), delivery_id);
-                return;
+            } else {
+                // Never bypass the live editor's draft/busy checks on a full
+                // pipe, a closed listener, or a concurrent window transition.
+                tray_feedback(&app, Error::new("TRAY_DELIVERY_FAILED", "快捷键未送达，请在主窗口重试"));
             }
+            return;
         }
-
         // Headless path: serialize via begin_headless() + state.control.lock().await before
         // reading live network status so rapid double-presses never read stale state or jitter.
-        let Some(token) = state.tray_state.lock().unwrap().begin_headless() else {
-            return;
+        let token = {
+            let mut current = state.tray_state.lock().unwrap();
+            current.native_busy(state.tray_native_busy());
+            if current.listener_ready || current.is_busy() { return; }
+            let Some(token) = current.begin_headless() else { return; };
+            token
         };
         crate::tray_native::refresh_if_visible(&app);
         let _guard = HeadlessTrayGuard {
@@ -711,20 +730,20 @@ fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAct
                 .await;
             }
             HotkeyAction::ToggleSystemProxy => {
-                execute_toggle_proxy_headless(&app, &state).await;
+                execute_toggle_proxy_headless(&app, state).await;
             }
             HotkeyAction::ToggleTun => {
-                execute_toggle_tun_headless(&app, &state).await;
+                execute_toggle_tun_headless(&app, state).await;
             }
         }
     });
 }
 
-pub(super) fn tray_feedback(app: &tauri::AppHandle, error: Error) {
-    let state = app.state::<Host>();
+pub(super) fn tray_feedback(app: &App, error: Error) {
+    let state = app.host();
     state.record::<()>(crate::safe_log::HostEvent::Tray, &Err(error.clone()));
     let ready = state.tray_state.lock().unwrap().listener_ready;
-    let _ = app.emit_to("main", "tray-menu-error", error.clone());
+    let _ = app.native_event("tray-menu-error", error.clone());
     show_main(app);
     if !ready {
         crate::windows::installed_handoff::message(&error.message);
@@ -733,33 +752,28 @@ pub(super) fn tray_feedback(app: &tauri::AppHandle, error: Error) {
 
 
 async fn select_file(
-    app: tauri::AppHandle,
+    app: App,
     kind: crate::windows::dialogs::Kind,
 ) -> Result<Option<std::path::PathBuf>> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let a = app.clone();
-    app.run_on_main_thread(move || {
-        let owner = a
-            .get_webview_window("main")
-            .and_then(|w| w.hwnd().ok())
-            .map(|h| h.0)
-            .unwrap_or(std::ptr::null_mut());
-        let _ = tx.send(crate::windows::dialogs::select(owner, kind));
+    app.post_ui(move || {
+        let _ = tx.send(a.host().native.owner()
+            .and_then(|owner| crate::windows::dialogs::select(owner, kind)));
     })
     .map_err(|_| Error::new("FILE_DIALOG", "无法打开系统文件选择对话框"))?;
     rx.await
         .map_err(|_| Error::new("FILE_DIALOG", "系统文件选择对话框操作中断"))?
 }
 
-#[tauri::command]
 async fn document_import(
-    app: tauri::AppHandle,
+    app: App,
 ) -> Result<Option<crate::document_files::ImportedDocument>> {
     let path = select_file(app.clone(), crate::windows::dialogs::Kind::Import).await?;
     let a = app.clone();
     tokio::task::spawn_blocking(move || {
         let result = crate::windows::dialogs::import(path);
-        a.state::<Host>()
+        a.host()
             .record(crate::safe_log::HostEvent::Import, &result);
         result
     })
@@ -767,10 +781,9 @@ async fn document_import(
     .map_err(|_| Error::new("FILE_DIALOG", "导入配置文件任务中断"))?
 }
 
-#[tauri::command]
 async fn document_export(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Host>,
+    app: App,
+    state: &Host,
 ) -> Result<crate::document_files::Saved> {
     let _guard = state.control.lock().await;
     let core = state.core.as_ref().ok_or_else(|| state.core_error.clone())?;
@@ -786,7 +799,7 @@ async fn document_export(
     let a = app.clone();
     tokio::task::spawn_blocking(move || {
         let result = crate::windows::dialogs::save_document(path, &saved);
-        a.state::<Host>()
+        a.host()
             .record(crate::safe_log::HostEvent::Export, &result);
         result
     })
@@ -794,10 +807,9 @@ async fn document_export(
     .map_err(|_| Error::new("FILE_DIALOG", "导出配置文件任务中断"))?
 }
 
-#[tauri::command]
-async fn workspace_open(app: tauri::AppHandle) -> Result<crate::document_files::Opened> {
+async fn workspace_open(app: App) -> Result<crate::document_files::Opened> {
     tokio::task::spawn_blocking(move || {
-        let state = app.state::<Host>();
+        let state = app.host();
         let result = crate::windows::dialogs::workspace_open(&state.store);
         state.record(crate::safe_log::HostEvent::Workspace, &result);
         result
@@ -851,30 +863,28 @@ async fn diagnostic(state: &Host) -> crate::diagnostics::DiagnosticReply {
     reply
 }
 
-#[tauri::command]
 async fn diagnostics_get(
-    state: tauri::State<'_, Host>,
+    state: &Host,
 ) -> Result<crate::diagnostics::DiagnosticReply> {
-    Ok(diagnostic(&state).await)
+    Ok(diagnostic(state).await)
 }
 
-#[tauri::command]
 async fn diagnostics_export(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, Host>,
+    app: App,
+    state: &Host,
 ) -> Result<crate::document_files::Saved> {
     let path = select_file(app.clone(), crate::windows::dialogs::Kind::DiagnosticExport).await?;
     if path.is_none() {
         return Ok(crate::document_files::Saved { saved: false });
     }
-    let mut reply = diagnostic(&state).await;
+    let mut reply = diagnostic(state).await;
     reply.bound_export();
     let bytes = serde_json::to_vec_pretty(&reply)
         .map_err(|_| Error::new("DIAGNOSTIC_FIELD_REJECTED", "无法序列化安全诊断报告"))?;
     let a = app.clone();
     tokio::task::spawn_blocking(move || {
         let result = crate::windows::dialogs::save(path, &bytes, 1024 * 1024);
-        a.state::<Host>()
+        a.host()
             .record(crate::safe_log::HostEvent::Diagnostics, &result);
         result
     })
@@ -882,345 +892,14 @@ async fn diagnostics_export(
     .map_err(|_| Error::new("FILE_DIALOG", "导出诊断报告任务中断"))?
 }
 
-pub(super) fn prepare_uac_window(app: &tauri::AppHandle) {
+pub(super) fn prepare_uac_window(app: &App) {
+    // The owner is already bound to the authenticated child by native_ready.
     show_main(app);
-    if let Some(w) = app.get_webview_window("main") {
-        crate::windows::identity::set_uac_owner(w.hwnd().map(|h| h.0 as isize).unwrap_or(0));
-    }
 }
 
-/// UI-thread-only in-memory capture: queries HWND placement without performing any disk I/O.
-fn capture_window_slot_on_ui_thread(app: &tauri::AppHandle, cancel_debounce: bool) -> bool {
-    let state = app.state::<Host>();
-    let mut memory = state.window_memory.lock().unwrap();
-    if cancel_debounce {
-        memory.debounce.cancel();
-    }
-    if !state.settings.lock().unwrap().remember_window {
-        return false;
-    }
-    let captured = (|| -> Result<Option<crate::window_geometry::WindowState>> {
-        let w = app
-            .get_webview_window("main")
-            .ok_or_else(|| Error::new("WINDOW_MISSING", "主窗口当前不可用"))?;
-        let hwnd = w
-            .hwnd()
-            .map_err(|_| Error::new("WINDOW_FAILED", "无法查询主窗口句柄"))?
-            .0;
-        crate::windows::window_state::capture(hwnd)
-    })();
-    match captured {
-        Ok(Some(saved)) => {
-            let force_max = state.pending_maximize.load(Ordering::SeqCst);
-            memory.stage_capture(saved, force_max)
-        }
-        Ok(None) => false,
-        Err(e) => {
-            drop(memory);
-            state.record::<()>(crate::safe_log::HostEvent::Settings, &Err(e));
-            false
-        }
-    }
-}
-
-fn flush_pending_window_slot(app: &tauri::AppHandle) {
-    let state = app.state::<Host>();
-    let pending = state.window_memory.lock().unwrap().take_pending_disk();
-    if let Some(saved) = pending {
-        let res = crate::window_geometry::save(&state.store, &saved);
-        if res.is_err() {
-            state.record(crate::safe_log::HostEvent::Settings, &res);
-        }
-    }
-}
-
-/// Captures coordinates on the UI thread into memory slot and flushes asynchronously on a blocking worker.
-fn save_window_now(app: &tauri::AppHandle) {
-    if capture_window_slot_on_ui_thread(app, true) {
-        let a = app.clone();
-        tauri::async_runtime::spawn_blocking(move || flush_pending_window_slot(&a));
-    }
-}
-
-/// Safe cross-thread window persistence for background/update tasks: hops to UI thread to read HWND,
-/// then writes to disk via `spawn_blocking`.
-pub(super) async fn save_window_async(app: &tauri::AppHandle) {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let a = app.clone();
-    if app
-        .run_on_main_thread(move || {
-            let staged = capture_window_slot_on_ui_thread(&a, true);
-            let _ = tx.send(staged);
-        })
-        .is_ok()
-    {
-        if rx.await.unwrap_or(false) {
-            let a2 = app.clone();
-            let _ = tokio::task::spawn_blocking(move || flush_pending_window_slot(&a2)).await;
-        }
-    }
-}
-
-fn set_webview_memory_low(w: &tauri::WebviewWindow, low: bool) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    };
-    use windows_core::Interface;
-    let level = if low {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-    } else {
-        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-    };
-    let _ = w.with_webview(move |wv| unsafe {
-        if let Ok(core) = wv.controller().CoreWebView2() {
-            if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
-                let _ = core19.SetMemoryUsageTargetLevel(level);
-            }
-        }
-    });
-}
-
-fn sync_main_window_visibility(app: &tauri::AppHandle, force: bool) {
-    let Some(w) = app.get_webview_window("main") else {
-        return;
-    };
-    let hidden = crate::acrylic::main_window_hidden(w.is_visible().ok(), w.is_minimized().ok());
-    let changed = {
-        let state = app.state::<Host>();
-        let mut last = state.main_hidden.lock().unwrap();
-        if force {
-            *last = None;
-        }
-        crate::acrylic::take_hidden_change(&mut last, hidden)
-    };
-    if let Some(hidden) = changed {
-        set_webview_memory_low(&w, hidden);
-        crate::acrylic::sync_visibility(&w, hidden);
-        let _ = app.emit_to("main", crate::acrylic::MAIN_WINDOW_HIDDEN_EVENT, hidden);
-    }
-}
-
-fn present_main_window_on_ui_thread(app: &tauri::AppHandle) {
-    let Some(w) = app.get_webview_window("main") else {
-        return;
-    };
-    let state = app.state::<Host>();
-    if state.tray_hidden.load(Ordering::SeqCst) { return; }
-    set_webview_memory_low(&w, false);
-    if w.is_minimized().unwrap_or(false) {
-        let _ = w.unminimize();
-    }
-    if state.pending_maximize.swap(false, Ordering::SeqCst) {
-        let _ = w.maximize();
-    }
-    let _ = w.show();
-    let _ = w.set_focus();
-    sync_main_window_visibility(app, true);
-}
-
-// Called on the UI thread. Both orders are possible: document commit before
-// native geometry restoration, or after it. Neither alone may show the window.
-fn finish_first_show(app: &tauri::AppHandle) {
-    let state = app.state::<Host>();
-    if state.creating_main.load(Ordering::SeqCst) || !state.pending_reveal.load(Ordering::SeqCst)
-        || state.tray_hidden.load(Ordering::SeqCst) { return; }
-    let Some(surface) = state.first_surface.lock().unwrap().take() else { return; };
-    if let FirstSurface::Solid(dark) = surface {
-        let Some(w) = app.get_webview_window("main") else { return; };
-        if crate::acrylic::solid_first(&w, dark).is_err() { return; }
-    }
-    state.pending_reveal.store(false, Ordering::SeqCst);
-    state.retry_first_load.store(false, Ordering::SeqCst);
-    present_main_window_on_ui_thread(app);
-}
-
-// A broken bundle must remain recoverable. The watchdog never shows the empty
-// WebView; another explicit tray click retries navigation instead.
-fn watch_first_load(app: &tauri::AppHandle) {
-    let a = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        let st = a.state::<Host>();
-        if st.pending_reveal.load(Ordering::SeqCst) && !st.tray_hidden.load(Ordering::SeqCst)
-            && !st.lifecycle.quitting.load(Ordering::SeqCst) {
-            st.retry_first_load.store(true, Ordering::SeqCst);
-            crate::windows::installed_handoff::message("Kat 主界面尚未就绪。若仍未打开，可再点托盘图标重新加载界面。代理连接不受影响。");
-        }
-    });
-}
-
-fn queue_window_save(app: &tauri::AppHandle) {
-    sync_main_window_visibility(app, false);
-    let state = app.state::<Host>();
-    if !state.settings.lock().unwrap().remember_window {
-        return;
-    }
-    if !state
-        .window_memory
-        .lock()
-        .unwrap()
-        .debounce
-        .changed(std::time::Instant::now())
-    {
-        return;
-    }
-    let a = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let mut delay = Duration::from_millis(500);
-        loop {
-            tokio::time::sleep(delay).await;
-            let tick = a
-                .state::<Host>()
-                .window_memory
-                .lock()
-                .unwrap()
-                .debounce
-                .poll(std::time::Instant::now());
-            match tick {
-                crate::window_geometry::Poll::Idle => break,
-                crate::window_geometry::Poll::Wait(d) => delay = d,
-                crate::window_geometry::Poll::Save => {
-                    save_window_async(&a).await;
-                    break;
-                }
-            }
-        }
-    });
-}
-
-fn build_main_window(
-    app: &tauri::AppHandle,
-) -> std::result::Result<tauri::WebviewWindow, Box<dyn std::error::Error>> {
-    let config = app
-        .config()
-        .app
-        .windows
-        .first()
-        .ok_or("缺少主窗口配置")?;
-    let window = tauri::WebviewWindowBuilder::from_config(app, config)?
-        .on_page_load(|w, payload| {
-            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                let s = w.state::<Host>();
-                s.tray_state.lock().unwrap().listener_ready = false;
-                *s.main_hidden.lock().unwrap() = None;
-            }
-        })
-        .transparent(true)
-        .on_navigation(|url| {
-            url.scheme() == "tauri"
-                || (url.scheme() == "http" && url.host_str() == Some("tauri.localhost"))
-        })
-        .icon(window_image())?
-        .visible(false)
-        .build()?;
-    crate::windows::identity::set_uac_owner(window.hwnd().map(|h| h.0 as isize).unwrap_or(0));
-    crate::acrylic::install(&window);
-    let settings = app.state::<Host>().settings.lock().unwrap().clone();
-    if settings.remember_window {
-        let result = crate::windows::window_state::restore(&window, &app.state::<Host>().store);
-        match result {
-            Ok((max, corrupt)) => {
-                if let Some(e) = corrupt {
-                    app.state::<Host>()
-                        .record::<()>(crate::safe_log::HostEvent::Settings, &Err(e));
-                }
-                app.state::<Host>()
-                    .pending_maximize
-                    .store(max, Ordering::SeqCst);
-            }
-            Err(e) => {
-                app.state::<Host>()
-                    .record::<()>(crate::safe_log::HostEvent::Settings, &Err(e));
-                let _ = crate::windows::window_state::apply_default(&window);
-            }
-        }
-    } else if let Err(e) = crate::windows::window_state::apply_default(&window) {
-        app.state::<Host>()
-            .record::<()>(crate::safe_log::HostEvent::Settings, &Err(e));
-    }
-    window.on_window_event({
-        let a = app.clone();
-        move |e| match e {
-            tauri::WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                if !a.state::<Host>().lifecycle.admit_close_window() {
-                    show_main(&a);
-                    return;
-                }
-                save_window_now(&a);
-                if a.state::<Host>().settings.lock().unwrap().close_action
-                    == crate::preferences::CloseAction::Quit
-                {
-                    quit(a.clone());
-                } else {
-                    let _ = close_to_tray(&a);
-                }
-                sync_main_window_visibility(&a, false);
-            }
-            tauri::WindowEvent::Moved(_)
-            | tauri::WindowEvent::Resized(_)
-            | tauri::WindowEvent::ScaleFactorChanged { .. } => queue_window_save(&a),
-            tauri::WindowEvent::Focused(_) => sync_main_window_visibility(&a, false),
-            _ => {}
-        }
-    });
-    Ok(window)
-}
-
-pub(super) fn show_main(app: &tauri::AppHandle) {
+pub(super) fn show_main(app: &App) {
     crate::tray_native::hide(app);
-    let state = app.state::<Host>();
-    state.tray_hidden.store(false, Ordering::SeqCst);
-    if app.get_webview_window("main").is_some() {
-        if state.pending_reveal.load(Ordering::SeqCst) {
-            if state.retry_first_load.swap(false, Ordering::SeqCst) {
-                if let Some(w) = app.get_webview_window("main") { let _ = w.reload(); }
-                watch_first_load(app);
-            } else {
-                let a = app.clone();
-                let _ = app.run_on_main_thread(move || finish_first_show(&a));
-            }
-            return;
-        }
-        let a = app.clone();
-        let _ = app.run_on_main_thread(move || present_main_window_on_ui_thread(&a));
-        return;
-    }
-    if state
-        .creating_main
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
-    state.pending_reveal.store(true, Ordering::SeqCst);
-    let a = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let built_ok = build_main_window(&a).is_ok();
-        let a2 = a.clone();
-        let _ = a.run_on_main_thread(move || {
-            let st = a2.state::<Host>();
-            st.creating_main.store(false, Ordering::SeqCst);
-            if built_ok {
-                finish_first_show(&a2);
-                watch_first_load(&a2);
-            } else {
-                st.pending_reveal.store(false, Ordering::SeqCst);
-                st.record::<()>(
-                    crate::safe_log::HostEvent::Tray,
-                    &Err(Error::new("WINDOW_FAILED", "无法重新创建主窗口")),
-                );
-            }
-        });
-    });
-}
-
-fn tray_image() -> tauri::image::Image<'static> {
-    tauri::image::Image::new(include_bytes!("../icons/icon-32.rgba"), 32, 32)
-}
-fn window_image() -> tauri::image::Image<'static> {
-    tauri::image::Image::new(include_bytes!("../icons/icon-128.rgba"), 128, 128)
+    let _ = app.host().native.present(true);
 }
 
 pub(crate) fn refresh_shell_icons() {
@@ -1236,86 +915,13 @@ pub(crate) fn refresh_shell_icons() {
     }
 }
 
-fn ensure_tray(app: &tauri::AppHandle) -> bool {
-    let state = app.state::<Host>();
-    let mut held = state.tray.lock().unwrap();
-    if let Some(tray) = held.as_ref() {
-        if tray.set_icon(Some(tray_image())).is_ok() {
-            return true;
-        }
-        state.record::<()>(
-            crate::safe_log::HostEvent::Tray,
-            &Err(Error::new("TRAY_ICON_FAILED", "系统托盘图标不可用")),
-        );
-    }
-    held.take();
-    app.remove_tray_by_id("kat-main");
-    let built = (|| -> tauri::Result<tauri::tray::TrayIcon> {
-        TrayIconBuilder::with_id("kat-main")
-            .tooltip("Kat")
-            .icon(tray_image())
-            .show_menu_on_left_click(false)
-            .on_tray_icon_event(|tray, event| {
-                if let tauri::tray::TrayIconEvent::Click {
-                    button: tauri::tray::MouseButton::Right,
-                    button_state: tauri::tray::MouseButtonState::Up,
-                    rect,
-                    position,
-                    ..
-                } = &event
-                {
-                    crate::tray_native::show(tray.app_handle(), *rect, *position);
-                    return;
-                }
-                if let tauri::tray::TrayIconEvent::Click {
-                    button: tauri::tray::MouseButton::Left,
-                    button_state: tauri::tray::MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    let app = tray.app_handle();
-                    let mode = app.state::<Host>().settings.lock().unwrap().tray_click;
-                    let (vis, min) = if let Some(w) = app.get_webview_window("main") {
-                        (
-                            w.is_visible().unwrap_or(false),
-                            w.is_minimized().unwrap_or(false),
-                        )
-                    } else {
-                        (false, false)
-                    };
-                    match crate::preferences::tray_action(mode, true, vis, min) {
-                        crate::preferences::TrayAction::Show => show_main(app),
-                        crate::preferences::TrayAction::Hide => hide_main_to_tray(app),
-                        crate::preferences::TrayAction::Ignore => {}
-                    }
-                }
-            })
-            .build(app)
-    })()
-    .map_err(|_| Error::new("TRAY_CREATE_FAILED", "无法创建系统通知区域图标"));
-    let result = crate::tray_lifecycle::verified(built, |tray| {
-        tray.set_icon(Some(tray_image()))
-            .map_err(|_| Error::new("TRAY_ICON_FAILED", "无法刷新系统通知区域图标"))
-    });
-    state.record(crate::safe_log::HostEvent::Tray, &result);
-    match result {
-        Ok(tray) => {
-            *held = Some(tray);
-            true
-        }
-        Err(_) => {
-            app.remove_tray_by_id("kat-main");
-            false
-        }
-    }
-}
-
 async fn apply_proxy_set_locked(state: &Host, enabled: bool) -> Result<()> {
     state.ensure_not_app_restarting()?;
     let id = state.events.lock().unwrap().begin("proxy.set");
     let started = std::time::Instant::now();
     let r: Result<()> = async {
         state.network.proxy_set(enabled).await?;
+        if !cfg!(feature = "winui-embedded") { return Ok(()); }
         let _intent = state.settings_lock.lock().unwrap();
         crate::preferences::set_intent(&state.store, Some(enabled), None).map_err(|_| {
             Error::new(
@@ -1338,8 +944,14 @@ async fn apply_proxy_set_locked(state: &Host, enabled: bool) -> Result<()> {
     r
 }
 
-async fn apply_tun_set_locked(app: &tauri::AppHandle, state: &Host, enabled: bool) -> Result<()> {
+async fn apply_tun_set_locked(app: &App, state: &Host, enabled: bool) -> Result<()> {
     state.ensure_not_app_restarting()?;
+    // Reject unsupported launch paths before entering the TUN state machine:
+    // a failed handover can legitimately restore the system proxy on installed builds.
+    if !cfg!(feature = "winui-embedded") {
+        return Err(Error::new("INSTALL_USE_SETUP", "TUN 需要签名安装版"));
+    }
+    if enabled { crate::windows::security::require_installed()?; }
     let id = state.events.lock().unwrap().begin("tun.set");
     let started = std::time::Instant::now();
     let r: Result<()> = async {
@@ -1383,7 +995,7 @@ async fn apply_tun_set_locked(app: &tauri::AppHandle, state: &Host, enabled: boo
     r
 }
 
-async fn execute_toggle_proxy_headless(app: &tauri::AppHandle, state: &Host) {
+async fn execute_toggle_proxy_headless(app: &App, state: &Host) {
     let outcome: Result<bool> = {
         let _control = state.control.lock().await;
         match state.network.status().await {
@@ -1401,14 +1013,15 @@ async fn execute_toggle_proxy_headless(app: &tauri::AppHandle, state: &Host) {
                 .lock()
                 .unwrap()
                 .apply_headless_result(&crate::tray_controls::Action::SystemProxy { enabled });
-            let _ = app.emit("network-changed", ());
+            let _ = app.native_event("network-changed", ());
         }
         Err(e) => tray_feedback(app, e),
     }
 }
 
-async fn execute_toggle_tun_headless(app: &tauri::AppHandle, state: &Host) {
+async fn execute_toggle_tun_headless(app: &App, state: &Host) {
     let outcome: Result<bool> = {
+        let _tun = state.tun_intent.lock().await;
         let _control = state.control.lock().await;
         match state.network.status().await {
             Ok(status) => {
@@ -1427,25 +1040,26 @@ async fn execute_toggle_tun_headless(app: &tauri::AppHandle, state: &Host) {
                 .lock()
                 .unwrap()
                 .apply_headless_result(&crate::tray_controls::Action::Tun { enabled });
-            let _ = app.emit("network-changed", ());
+            let _ = app.native_event("network-changed", ());
         }
         Err(e) => tray_feedback(app, e),
     }
 }
 
-async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray_controls::Action) {
+async fn execute_tray_action_headless(app: App, action: crate::tray_controls::Action) {
     use crate::tray_controls::Action;
-    let state = app.state::<Host>();
+    let state = app.host();
     let result: Result<()> = match &action {
         Action::SystemProxy { enabled } => {
             let _control = state.control.lock().await;
-            apply_proxy_set_locked(&state, *enabled).await
+            apply_proxy_set_locked(state, *enabled).await
         }
         Action::Tun { enabled } => {
+            let _tun = state.tun_intent.lock().await;
             let _control = state.control.lock().await;
-            apply_tun_set_locked(&app, &state, *enabled).await
+            apply_tun_set_locked(&app, state, *enabled).await
         }
-        Action::RestartCore => restart_kernel(&app, &state).await,
+        Action::RestartCore => restart_kernel(&app, state).await,
         Action::RestartApp => restart_app(app.clone()),
         Action::CopyProxyEnv { shell } => {
             let (http_port, socks_port) = {
@@ -1454,13 +1068,13 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
             };
             crate::tray_controls::format_proxy_env(shell, http_port, socks_port)
                 .ok_or_else(|| Error::new("INVALID_PARAMS", "不支持的终端类型"))
-                .and_then(|cmd| crate::tray_controls::set_clipboard_text(&cmd))
+                .and_then(|cmd| crate::tray_controls::set_clipboard_text(app.clipboard_owner(), &cmd))
         }
         Action::Quit => {
             quit(app.clone());
             Ok(())
         }
-        Action::Mode { mode } => apply_headless_document_change(&app, &state, |doc| {
+        Action::Mode { mode } => apply_headless_document_change(&app, state, |doc| {
             let first_group = doc
                 .get("kernel")
                 .and_then(|k| k.get("groups"))
@@ -1492,7 +1106,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
             group,
             member,
             unpin,
-        } => apply_headless_document_change(&app, &state, |doc| {
+        } => apply_headless_document_change(&app, state, |doc| {
             if let Some(gs) = doc
                 .get_mut("kernel")
                 .and_then(|k| k.get_mut("groups"))
@@ -1527,7 +1141,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
                 .lock()
                 .unwrap()
                 .apply_headless_result(&action);
-            let _ = app.emit("network-changed", ());
+            let _ = app.native_event("network-changed", ());
         }
         Err(e) => {
             tray_feedback(&app, e);
@@ -1536,7 +1150,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
 }
 
 async fn apply_headless_document_change(
-    app: &tauri::AppHandle,
+    app: &App,
     state: &Host,
     mutate: impl FnOnce(&mut Value) -> bool,
 ) -> Result<()> {
@@ -1573,45 +1187,39 @@ async fn apply_headless_document_change(
     Ok(())
 }
 
-fn minimize_reachable(app: &tauri::AppHandle) {
-    if app.get_webview_window("main").is_none() {
-        let _ = build_main_window(app);
-    }
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show().and_then(|_| w.minimize());
-        sync_main_window_visibility(app, false);
+fn hide_main_to_tray(app: &App) {
+    if let Err(e) = close_to_tray(app) {
+        tray_feedback(app, e);
     }
 }
 
-fn hide_main_window_to_tray(app: &tauri::AppHandle, w: &tauri::WebviewWindow) -> tauri::Result<()> {
-    let state = app.state::<Host>();
-    w.hide()?;
-    state.tray_hidden.store(true, Ordering::SeqCst);
-    crate::tray_native::hide(app);
-    Ok(())
-}
-
-fn hide_main_to_tray(app: &tauri::AppHandle) {
-    save_window_now(app);
-    let _ = close_to_tray(app);
-    sync_main_window_visibility(app, false);
-}
-
-fn close_to_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let w = app
-        .get_webview_window("main")
-        .ok_or(tauri::Error::WindowNotFound)?;
+// Tray operations run on the Win32 UI thread; never strand an invisible window
+// when Explorer refuses the tray icon.
+fn close_to_tray(app: &App) -> Result<()> {
+    let state = app.host();
+    if !state.lifecycle.admit_close_window() {
+        show_main(app);
+        return Ok(());
+    }
     crate::tray_lifecycle::hide_or_minimize(
         ensure_tray(app),
-        || hide_main_window_to_tray(app, &w),
-        || w.show().and_then(|_| w.minimize()),
+        || {
+            crate::tray_native::hide(app);
+            state.native.present(false)
+        },
+        || state.native.minimize(),
     )
 }
 
 // Fixed installed-current-image relaunch only. Never force-kill core or release
 // the singleton lock if `control.lock()` times out or `prepare_app_restart` fails!
-fn restart_app(app: tauri::AppHandle) -> Result<()> {
-    let state = app.state::<Host>();
+fn restart_app(app: App) -> Result<()> {
+    let state = app.host();
+    state.ensure_not_app_restarting()?;
+    if !cfg!(feature = "winui-embedded") {
+        return Err(Error::new("INSTALL_RELAUNCH", "免安装版请先退出，再手动打开 Kat.exe"));
+    }
+    let _tun = state.tun_intent.try_lock().map_err(|_| Error::new("CORE_BUSY", "请先完成 TUN 操作"))?;
     if let Err(e) = state.lifecycle.begin_restart_app() {
         show_main(&app);
         return Err(e);
@@ -1622,33 +1230,17 @@ fn restart_app(app: tauri::AppHandle) -> Result<()> {
             .try_lock()
             .map_err(|_| Error::new("CORE_BUSY", "桌面设置尚未保存完成，请稍后重启应用"))?;
         crate::preferences::intent(&state.store)?;
-        crate::windows::identity::require_normal_user()?;
-        let root = crate::windows::security::require_installed()?;
-        let mut env = app.env();
-        let exe = tauri::process::current_binary(&env)
-            .map_err(|_| Error::new("HOST_PATH", "无法确认当前应用路径，已取消重启"))?;
-        if !exe.is_file() || !crate::windows::security::same_path(&exe, &root.join("kat-desktop.exe"))
-        {
-            return Err(Error::new(
-                "INSTALL_RELAUNCH",
-                "当前程序不是已安装的 Kat 主程序，已取消重启",
-            ));
-        }
-        env.args_os.truncate(1);
-        Ok(env)
+        crate::windows::update_handoff::ensure_start_allowed()
     })();
-    let env = match admitted {
-        Ok(env) => env,
-        Err(e) => {
-            state.lifecycle.app_restarting.store(false, Ordering::SeqCst);
-            show_main(&app);
-            return Err(e);
-        }
-    };
-    save_window_now(&app);
-    let _ = app.emit("app-restarting", true);
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<Host>();
+    if let Err(e) = admitted {
+        state.lifecycle.app_restarting.store(false, Ordering::SeqCst);
+        show_main(&app);
+        return Err(e);
+    }
+    drop(_tun); // app_restarting now excludes further intent mutations.
+    let _ = app.native_event("app-restarting", true);
+    tokio::spawn(async move {
+        let state = app.host();
         let result = async {
             let _control = tokio::time::timeout(Duration::from_secs(3), state.control.lock())
                 .await
@@ -1658,44 +1250,39 @@ fn restart_app(app: tauri::AppHandle) -> Result<()> {
                         "原生网络操作尚未完成，已取消应用重启并保留当前会话",
                     )
                 })?;
+            // Reuse the installed-image handoff: the successor proves ready
+            // before cleanup and cannot touch the network until THIS parent
+            // exits. Dropping an uncommitted Pending cancels it on every error.
+            let mut next = tokio::task::spawn_blocking(|| {
+                #[cfg(feature = "winui-embedded")]
+                crate::winui_bundle::verify_host()?;
+                crate::windows::installed_handoff::prepare()
+            }).await.map_err(|_| Error::new("INSTALL_RELAUNCH", "重启准备任务中断"))??;
+            crate::windows::update_handoff::ensure_start_allowed()?;
             crate::lifecycle::prepare_app_restart(state.network.as_ref()).await?;
-            flush_pending_window_slot(&app);
-            let a = app.clone();
-            app.run_on_main_thread(move || {
-                let state = a.state::<Host>();
-                state.lifecycle.quitting.store(true, Ordering::SeqCst);
-                state.update_listener_stop.store(true, Ordering::SeqCst);
-                state.hotkeys.shutdown();
-                crate::tray_native::destroy(&a);
-                let mut instance = state._instance.lock().unwrap();
-                crate::safe_archive::flush();
-                a.cleanup_before_exit();
-                drop(instance.take());
-                tauri::process::restart(&env);
-            })
-            .map_err(|_| {
-                Error::new(
-                    "WINDOW_FAILED",
-                    "无法安排应用重启，窗口已保留；请检查网络和内核状态后重试",
-                )
-            })?;
+            next.commit()?;
+            state.lifecycle.quitting.store(true, Ordering::SeqCst);
+            state.update_listener_stop.store(true, Ordering::SeqCst);
+            state.hotkeys.shutdown();
+            crate::safe_archive::flush();
+            app.finish();
             Ok(())
         }
         .await;
         state.record(crate::safe_log::HostEvent::Core, &result);
         if let Err(e) = result {
             state.lifecycle.app_restarting.store(false, Ordering::SeqCst);
-            let _ = app.emit("app-restarting", false);
-            let _ = app.emit("app-restart-failed", e);
-            let _ = app.emit("network-changed", ());
+            let _ = app.native_event("app-restarting", false);
+            let _ = app.native_event("app-restart-failed", e);
+            let _ = app.native_event("network-changed", ());
             show_main(&app);
         }
     });
     Ok(())
 }
 
-fn quit(app: tauri::AppHandle) {
-    let state = app.state::<Host>();
+fn quit(app: App) {
+    let state = app.host();
     match state.lifecycle.begin_quit() {
         QuitAdmission::ShowMainBlocked => {
             show_main(&app);
@@ -1704,9 +1291,8 @@ fn quit(app: tauri::AppHandle) {
         QuitAdmission::AlreadyQuitting => return,
         QuitAdmission::Admitted => {}
     }
-    save_window_now(&app);
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<Host>();
+    tokio::spawn(async move {
+        let state = app.host();
         let _control = state.control.lock().await;
         if state.lifecycle.app_restarting.load(Ordering::SeqCst) {
             state.lifecycle.quitting.store(false, Ordering::SeqCst);
@@ -1724,96 +1310,48 @@ fn quit(app: tauri::AppHandle) {
         );
         if let Err(e) = result {
             state.lifecycle.quitting.store(false, Ordering::SeqCst);
-            let _ = app.emit(
+            let _ = app.native_event(
                 "network-recovery-required",
                 crate::tun_diagnostics::safe_event(&e),
             );
             show_main(&app);
             return;
         }
-        flush_pending_window_slot(&app);
-        state.hotkeys.shutdown();
-        crate::tray_native::destroy(&app);
+        // No in-flight preference transaction may re-register a hotkey after
+        // shutdown or leave a half-written login preference on normal exit.
+        {
+            let _settings = state.settings_lock.lock().unwrap();
+            state.hotkeys.shutdown();
+        }
         state.update_listener_stop.store(true, Ordering::SeqCst);
         crate::safe_archive::flush();
-        app.exit(0);
+        app.finish();
     });
 }
 
-#[tauri::command]
-fn window_action(app: tauri::AppHandle, action: String) -> Result<Option<crate::acrylic::Snapshot>> {
-    let w = app
-        .get_webview_window("main")
-        .ok_or_else(|| Error::new("WINDOW_MISSING", "主窗口当前不可用"))?;
-    let result = match action.as_str() {
+fn window_action(app: App, action: String) -> Result<()> {
+    match action.as_str() {
         "backdrop-light" | "backdrop-dark" => {
-            crate::acrylic::request(&w, action == "backdrop-dark")
-                .map_err(|_| Error::new("WINDOW_FAILED", "无法刷新窗口背景材质"))?;
-            app.state::<Host>()
-                .tray_state
-                .lock()
-                .unwrap()
-                .theme(if action == "backdrop-dark" {
-                    "dark"
-                } else {
-                    "light"
-                });
+            app.host().tray_state.lock().unwrap().theme(
+                if action == "backdrop-dark" { "dark" } else { "light" },
+            );
             crate::tray_native::refresh_if_visible(&app);
-            return Ok(None);
         }
-        "drag" => w.start_dragging(),
-        "minimize" => w.minimize(),
-        "maximize" => {
-            if w.is_maximized().unwrap_or(false) {
-                w.unmaximize()
-            } else {
-                w.maximize()
-            }
-        }
-        "close" => {
-            if !app.state::<Host>().lifecycle.admit_close_window() {
-                show_main(&app);
-                return Ok(None);
-            }
-            save_window_now(&app);
-            if app.state::<Host>().settings.lock().unwrap().close_action
+        "close-to-tray" | "close" => {
+            if action == "close" && app.host().settings.lock().unwrap().close_action
                 == crate::preferences::CloseAction::Quit
             {
-                quit(app.clone());
-                return Ok(None);
+                quit(app);
             } else {
-                close_to_tray(&app)
+                return close_to_tray(&app);
             }
         }
-        "first-backdrop-light" | "first-backdrop-dark" => {
-            let state = app.state::<Host>();
-            if state.creating_main.load(Ordering::SeqCst) || !state.pending_reveal.load(Ordering::SeqCst) {
-                return Ok(None);
-            }
-            return Ok(crate::acrylic::prepare_first(&w, action.ends_with("-dark")));
-        }
-        "ready" | "ready-solid-light" | "ready-solid-dark" => {
-            let state = app.state::<Host>();
-            if state.pending_reveal.load(Ordering::SeqCst) {
-                *state.first_surface.lock().unwrap() = Some(if action == "ready" { FirstSurface::Verified }
-                    else { FirstSurface::Solid(action.ends_with("-dark")) });
-                finish_first_show(&app);
-            }
-            return Ok(None);
-        }
-        "show" => {
-            show_main(&app);
-            return Ok(None);
-        }
-        "quit" => {
-            quit(app);
-            return Ok(None);
-        }
-        "restart-app" => return restart_app(app).map(|_| None),
+        "show" => show_main(&app),
+        "quit" => quit(app),
+        "restart-app" => return restart_app(app),
         _ => return Err(Error::new("ACTION_DENIED", "不支持的窗口操作")),
-    };
-    sync_main_window_visibility(&app, false);
-    result.map(|_| None).map_err(|_| Error::new("WINDOW_FAILED", "窗口操作执行失败"))
+    }
+    Ok(())
 }
 
 pub fn run() {
@@ -1829,404 +1367,384 @@ pub fn run() {
             return;
         }
     }
-    let built = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            update_recover,
-            update_state,
-            update_check,
-            update_download,
-            update_install,
-            update_cancel,
-            update_settings,
-            update_handoff_reply,
-            update_dismiss,
-            core_request,
-            core_restart,
-            network_status,
-            system_proxy_set,
-            tun_set,
-            network_service_install,
-            network_service_uninstall,
-            window_action,
-            desktop_settings_get,
-            desktop_settings_set,
-            tray_sync,
-            document_import,
-            document_export,
-            workspace_open,
-            diagnostics_get,
-            diagnostics_export,
-            lan_addresses
-        ])
-        .setup(move |app| {
-            if let Err(e) = crate::windows::identity::require_normal_user() {
-                if e.code == "GUI_ELEVATED" {
-                    crate::windows::identity::leave_elevated_launch();
-                }
-                return Err(Box::<dyn std::error::Error>::from(e));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build();
+    let started = runtime.is_ok_and(|runtime| {
+        let result = {
+            let _entered = runtime.enter();
+            run_session(&runtime, installed_handoff, autostart_launch)
+        };
+        // Network shutdown has already committed before the pump returns.
+        // Do not wait indefinitely on a blocking UI-disconnect warning dialog.
+        runtime.shutdown_background();
+        result.is_ok()
+    });
+    if !started {
+        crate::windows::installed_handoff::message(
+            "Kat 窗口初始化失败，请以普通用户身份从完整的应用目录重新打开 Kat。",
+        );
+    }
+}
+
+fn run_session(
+    runtime: &tokio::runtime::Runtime,
+    installed_handoff: bool,
+    autostart_launch: bool,
+) -> Result<()> {
+    if let Err(e) = crate::windows::identity::require_normal_user() {
+        if e.code == "GUI_ELEVATED" {
+            crate::windows::identity::leave_elevated_launch();
+        }
+        return Err(e);
+    }
+    crate::windows::update_handoff::ensure_start_allowed()?;
+    let instance = match crate::windows::identity::single_instance() {
+        Ok(i) => i,
+        Err(e) if e.code == "ALREADY_RUNNING" => {
+            crate::windows::identity::wake_existing();
+            if installed_handoff {
+                crate::windows::installed_handoff::message(
+                    "网络服务已安装，但另一 Kat 实例占用了当前用户入口。请先退出其它 Kat 窗口，再从开始菜单打开已安装版；不会启动第二个网络控制器。",
+                );
             }
-            crate::windows::update_handoff::ensure_start_allowed()?;
-            let instance = match crate::windows::identity::single_instance() {
-                Ok(i) => i,
-                Err(e) if e.code == "ALREADY_RUNNING" => {
-                    crate::windows::identity::wake_existing();
-                    if installed_handoff {
-                        crate::windows::installed_handoff::message(
-                            "网络服务已安装，但另一 Kat 实例占用了当前用户入口。请先退出其它 Kat 窗口，再从开始菜单打开已安装版；不会启动第二个网络控制器。",
-                        );
+            std::process::exit(0);
+        }
+        Err(e) => return Err(e),
+    };
+    // Arm activation before slow installed-image and cache verification.
+    let wake_event = crate::windows::identity::create_wake_event();
+    #[cfg(feature = "winui-embedded")]
+    crate::winui_bundle::verify_host()?;
+    let (window, ui) = win32_ui::Window::create()?;
+    let workspace = crate::windows::identity::workspace()?;
+    let store = crate::user_store::Store::new(workspace.clone())?;
+    let updates = software_updates::State::new(&store)?;
+    let loaded = crate::preferences::load(&store);
+    let settings_error = loaded.as_ref().err().cloned();
+    let settings = loaded.unwrap_or_default();
+    crate::safe_archive::init_user(&store, settings.log_retention_days);
+    // The portable developer build must not replay or replace a signed
+    // installation's network intent, autostart registration or update resume.
+    let intent = if cfg!(feature = "winui-embedded") {
+        crate::preferences::intent(&store)
+    } else { Ok(crate::preferences::NetworkIntent::default()) };
+    let intent_error = intent.as_ref().err().cloned();
+    let last = intent.unwrap_or_default();
+    let (core, core_error) = runtime.block_on(async {
+        let result = async {
+            Supervisor::spawn_fixed(&crate::supervisor::sibling_core()?, &workspace).await
+        }
+        .await;
+        match result {
+            Ok(c) => (Some(c), Error::new("CORE_UNAVAILABLE", "本地内核当前不可用")),
+            Err(e) => (None, e),
+        }
+    });
+    let network = Arc::new(NetworkController::new(workspace, core.clone())?);
+    let events = network.events.clone();
+    let n = network.clone();
+    let should_show = installed_handoff
+        || crate::preferences::initially_visible(
+            &settings,
+            autostart_launch,
+            settings_error.is_some() || intent_error.is_some() || core.is_none(),
+        );
+    let (native, output) = native_ui::Bridge::new(should_show);
+    let worker = runtime.handle().clone();
+    let app: App = Arc::new_cyclic(|weak: &std::sync::Weak<AppContext>| {
+        let hk_app = weak.clone();
+        let hotkeys = crate::hotkeys::HotkeyManager::new(move |action| {
+            // RegisterHotKey uses a dedicated native message thread.
+            let _entered = worker.enter();
+            if let Some(app) = hk_app.upgrade() { handle_hotkey_action(app, action); }
+        });
+        let host = Host {
+            tray_state: std::sync::Mutex::new(crate::tray_controls::MenuState::default()),
+            core: core.clone(),
+            core_error,
+            network: network.clone(),
+            lifecycle: LifecycleFlags::new(),
+            update_listener_stop: Arc::new(AtomicBool::new(false)),
+            events: events.clone(),
+            settings: std::sync::Mutex::new(settings.clone()),
+            settings_lock: std::sync::Mutex::new(()),
+            native,
+            control: tokio::sync::Mutex::new(()),
+            tun_intent: tokio::sync::Mutex::new(()),
+            starting: AtomicBool::new(true),
+            store,
+            hotkeys,
+            _instance: instance,
+        };
+        AppContext { host, updates, ui }
+    });
+    let handle = app.clone();
+    let quit_weak = Arc::downgrade(&app);
+    network.set_quit_notice(move |waiting| {
+        let Some(quit_handle) = quit_weak.upgrade() else { return; };
+        let _ = quit_handle.native_event("quit-cleanup-pending", waiting);
+        if waiting {
+            show_main(&quit_handle);
+        }
+    });
+    let monitor_handle = handle.clone();
+    tokio::spawn(network.clone().monitor(move |e| {
+        let _ = monitor_handle.native_event(
+            "network-recovery-required",
+            crate::tun_diagnostics::safe_event(&e),
+        );
+        let _ = monitor_handle.native_event("network-changed", ());
+    }));
+    if let Some(c) = core.clone() {
+        let e = events.clone();
+        tokio::spawn(async move {
+            let (mut instance, mut after) = (0u64, 0u64);
+            let mut changes = c.life();
+            loop {
+                changes.borrow_and_update();
+                let child = c.snapshot();
+                let mut life = child.life();
+                if matches!(*life.borrow(), Life::Exited(_)) {
+                    if !child.same_instance(&c.snapshot()) {
+                        continue;
                     }
-                    std::process::exit(0);
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                    continue;
                 }
-                Err(e) => return Err(e.into()),
-            };
-            let workspace = app.path().app_local_data_dir()?;
-            let store = crate::user_store::Store::new(workspace.clone())?;
-            app.manage(software_updates::State::new(&store)?);
-            let loaded = crate::preferences::load(&store);
-            let settings_error = loaded.as_ref().err().cloned();
-            let settings = loaded.unwrap_or_default();
-            crate::safe_archive::init_user(&store, settings.log_retention_days);
-            let intent = crate::preferences::intent(&store);
-            let intent_error = intent.as_ref().err().cloned();
-            let last = intent.unwrap_or_default();
-            let (core, core_error) = tauri::async_runtime::block_on(async {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {},
+                    r = life.changed() => { if r.is_err() { break; } continue; }
+                }
+                if c.in_transition()
+                    || child.update_pending()
+                    || !child.same_instance(&c.snapshot())
+                    || matches!(*life.borrow(), Life::Exited(_))
+                {
+                    continue;
+                }
                 let result = async {
-                    Supervisor::spawn_fixed(&crate::supervisor::sibling_core()?, &workspace).await
+                    let v = child
+                        .request(
+                            "logs.get",
+                            serde_json::json!({"instance": instance, "after": after, "limit": 500}),
+                            Duration::from_secs(3),
+                        )
+                        .await?;
+                    let current = v["instance"]
+                        .as_u64()
+                        .ok_or_else(|| Error::new("CORE_LOGS_REJECTED", "缺少内核日志实例号"))?;
+                    let entries = crate::safe_log::core_entries(&v)
+                        .map_err(|_| Error::new("CORE_LOGS_REJECTED", "内核安全日志格式无效"))?;
+                    if current != instance {
+                        instance = current;
+                        after = 0;
+                    }
+                    for entry in entries {
+                        if entry.seq > after {
+                            after = entry.seq;
+                            crate::safe_archive::enqueue(&entry);
+                        }
+                    }
+                    Ok::<(), Error>(())
                 }
                 .await;
-                match result {
-                    Ok(c) => (Some(c), Error::new("CORE_UNAVAILABLE", "本地内核当前不可用")),
-                    Err(e) => (None, e),
-                }
-            });
-            let network = Arc::new(NetworkController::new(workspace, core.clone())?);
-            let events = network.events.clone();
-            let n = network.clone();
-            let handle = app.handle().clone();
-            let quit_handle = handle.clone();
-            network.set_quit_notice(move |waiting| {
-                let _ = quit_handle.emit("quit-cleanup-pending", waiting);
-                if waiting {
-                    show_main(&quit_handle);
-                }
-            });
-            let monitor_handle = handle.clone();
-            tauri::async_runtime::spawn(network.clone().monitor(move |e| {
-                let _ = monitor_handle.emit(
-                    "network-recovery-required",
-                    crate::tun_diagnostics::safe_event(&e),
-                );
-                let _ = monitor_handle.emit("network-changed", ());
-            }));
-            if let Some(c) = core.clone() {
-                let e = events.clone();
-                tauri::async_runtime::spawn(async move {
-                    let (mut instance, mut after) = (0u64, 0u64);
-                    let mut changes = c.life();
-                    loop {
-                        changes.borrow_and_update();
-                        let child = c.snapshot();
-                        let mut life = child.life();
-                        if matches!(*life.borrow(), Life::Exited(_)) {
-                            if !child.same_instance(&c.snapshot()) {
-                                continue;
-                            }
-                            if changes.changed().await.is_err() {
-                                break;
-                            }
-                            continue;
-                        }
-                        tokio::select! {
-                            _ = tokio::time::sleep(Duration::from_millis(500)) => {},
-                            r = life.changed() => { if r.is_err() { break; } continue; }
-                        }
-                        if c.in_transition()
-                            || child.update_pending()
-                            || !child.same_instance(&c.snapshot())
-                            || matches!(*life.borrow(), Life::Exited(_))
-                        {
-                            continue;
-                        }
-                        let result = async {
-                            let v = child
-                                .request(
-                                    "logs.get",
-                                    serde_json::json!({"instance": instance, "after": after, "limit": 500}),
-                                    Duration::from_secs(3),
-                                )
-                                .await?;
-                            let current = v["instance"]
-                                .as_u64()
-                                .ok_or_else(|| Error::new("CORE_LOGS_REJECTED", "缺少内核日志实例号"))?;
-                            let entries = crate::safe_log::core_entries(&v)
-                                .map_err(|_| Error::new("CORE_LOGS_REJECTED", "内核安全日志格式无效"))?;
-                            if current != instance {
-                                instance = current;
-                                after = 0;
-                            }
-                            for entry in entries {
-                                if entry.seq > after {
-                                    after = entry.seq;
-                                    crate::safe_archive::enqueue(&entry);
-                                }
-                            }
-                            Ok::<(), Error>(())
-                        }
-                        .await;
-                        if let Err(err) = result {
-                            if !c.in_transition()
-                                && !child.update_pending()
-                                && child.same_instance(&c.snapshot())
-                                && !matches!(*life.borrow(), Life::Exited(_))
-                                && !matches!(
-                                    err.code.as_str(),
-                                    "CORE_EXITED"
-                                        | "CORE_UPDATE_IN_PROGRESS"
-                                        | "CORE_MUTATION_UNCERTAIN"
-                                )
-                            {
-                                e.lock()
-                                    .unwrap()
-                                    .record(crate::safe_log::HostEvent::Diagnostics, Some("LOG_COLLECTION_FAILED"));
-                            }
-                        }
+                if let Err(err) = result {
+                    if !c.in_transition()
+                        && !child.update_pending()
+                        && child.same_instance(&c.snapshot())
+                        && !matches!(*life.borrow(), Life::Exited(_))
+                        && !matches!(
+                            err.code.as_str(),
+                            "CORE_EXITED"
+                                | "CORE_UPDATE_IN_PROGRESS"
+                                | "CORE_MUTATION_UNCERTAIN"
+                        )
+                    {
+                        e.lock()
+                            .unwrap()
+                            .record(crate::safe_log::HostEvent::Diagnostics, Some("LOG_COLLECTION_FAILED"));
                     }
-                });
-            }
-            let retention_days = settings.log_retention_days;
-            tauri::async_runtime::spawn(async move {
-                if crate::windows::scm::query().is_ok_and(|(_, running, _)| running) {
-                    let _ = crate::windows::service_client::call(
-                        crate::service_protocol::ServiceRequest::LogRetention {
-                            days: retention_days,
-                        },
-                    )
-                    .await;
                 }
-            });
-            let hotkeys = crate::hotkeys::HotkeyManager::new({
-                let hk_app = app.handle().clone();
-                move |action| handle_hotkey_action(hk_app.clone(), action)
-            });
-            let _ = hotkeys.apply(&settings.hotkeys);
-            app.manage(Host {
-                tray_state: std::sync::Mutex::new(crate::tray_controls::MenuState::default()),
-                tray: std::sync::Mutex::new(None),
-                core,
-                core_error,
-                network,
-                lifecycle: LifecycleFlags::new(),
-                update_listener_stop: Arc::new(AtomicBool::new(false)),
-                events,
-                settings: std::sync::Mutex::new(settings.clone()),
-                settings_lock: std::sync::Mutex::new(()),
-                window_memory: std::sync::Mutex::new(crate::window_geometry::Persistence::default()),
-                pending_maximize: AtomicBool::new(false),
-                pending_reveal: AtomicBool::new(false),
-                first_surface: std::sync::Mutex::new(None),
-                retry_first_load: AtomicBool::new(false),
-                control: tokio::sync::Mutex::new(()),
-                store,
-                main_hidden: std::sync::Mutex::new(None),
-                tray_hidden: AtomicBool::new(false),
-                creating_main: AtomicBool::new(false),
-                hotkeys,
-                _instance: std::sync::Mutex::new(Some(instance)),
-            });
-            if let Some(c) = &app.state::<Host>().core {
-                let c = c.clone();
-                let mut life = c.life();
-                tauri::async_runtime::spawn(async move {
-                    loop {
-                        if matches!(*life.borrow(), Life::Exited(_)) {
-                            let state = handle.state::<Host>();
-                            let _control = state.control.lock().await;
-                            if state.lifecycle.allow_crash_recovery()
-                                && matches!(*c.life().borrow(), Life::Exited(_))
-                            {
-                                let original = match c.life().borrow().clone() {
-                                    Life::Exited(e) => Some(e),
-                                    _ => None,
-                                };
-                                let recovered = if n.has_owned_tun_session() {
-                                    n.recover_failed_core().await
-                                } else {
-                                    n.cleanup().await
-                                };
-                                if let Some(e) = original {
-                                    let _ = handle.emit(
-                                        "network-recovery-required",
-                                        crate::tun_diagnostics::safe_event(&e),
-                                    );
-                                }
-                                if let Err(e) = recovered {
-                                    state.record::<()>(
-                                        crate::safe_log::HostEvent::Recovery,
-                                        &Err(e.clone()),
-                                    );
-                                    let _ = handle.emit(
-                                        "network-recovery-required",
-                                        crate::tun_diagnostics::safe_event(&e),
-                                    );
-                                }
-                                let _ = handle.emit("network-changed", ());
-                            }
-                        }
-                        if life.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                });
             }
-            app.state::<Host>()
-                .events
-                .lock()
-                .unwrap()
-                .record(crate::safe_log::HostEvent::Started, None);
-            crate::safe_log::component(
-                "component.started",
-                crate::log_context::Component::Gui,
-                "startup",
-                crate::log_context::Phase::Commit,
-                None,
-                None,
-            );
-            crate::safe_log::component(
-                "component.ready",
-                crate::log_context::Component::Gui,
-                "startup",
-                crate::log_context::Phase::Complete,
-                None,
-                None,
-            );
-            let (window_ready_tx, window_ready_rx) = tokio::sync::oneshot::channel::<()>();
-            let startup_settings_err = settings_error.clone();
-            let startup_intent_err = intent_error.clone();
-            let a = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let state = a.state::<Host>();
-                let _control = state.control.lock().await;
-                let result = if let Some(e) = startup_settings_err.or(startup_intent_err) {
-                    Err(e)
-                } else if let Some(c) = &state.core {
-                    if let Err(e) = c.hello().await {
-                        c.shutdown().await;
-                        Err(e)
-                    } else {
-                        let migration = crate::windows::autostart::migrate_owned(&state.store);
-                        let recovery = match migration {
-                            Ok(()) => {
-                                crate::lifecycle::trace("startup.cleanup", state.network.cleanup())
-                                    .await
-                            }
-                            Err(e) => Err(e),
+        });
+    }
+    let retention_days = settings.log_retention_days;
+    tokio::spawn(async move {
+        if crate::windows::scm::query().is_ok_and(|(_, running, _)| running) {
+            let _ = crate::windows::service_client::call(
+                crate::service_protocol::ServiceRequest::LogRetention {
+                    days: retention_days,
+                },
+            )
+            .await;
+        }
+    });
+    let _ = app.host().hotkeys.apply(&settings.hotkeys);
+    if let Some(c) = &app.host().core {
+        let c = c.clone();
+        let mut life = c.life();
+        tokio::spawn(async move {
+            loop {
+                if matches!(*life.borrow(), Life::Exited(_)) {
+                    let state = handle.host();
+                    let _control = state.control.lock().await;
+                    if state.lifecycle.allow_crash_recovery()
+                        && matches!(*c.life().borrow(), Life::Exited(_))
+                    {
+                        let original = match c.life().borrow().clone() {
+                            Life::Exited(e) => Some(e),
+                            _ => None,
                         };
-                        if let Err(e) = recovery {
-                            Err(e)
+                        let recovered = if n.has_owned_tun_session() {
+                            n.recover_failed_core().await
                         } else {
-                            match software_updates::keep_core_stopped(&state.store) {
-                                Ok(true) => Ok(false),
-                                Ok(false) => {
-                                    crate::lifecycle::startup_base(
-                                        state.network.as_ref(),
-                                        crate::preferences::startup_plan(last),
-                                    )
-                                    .await
-                                }
-                                Err(e) => Err(e),
-                            }
+                            n.cleanup().await
+                        };
+                        if let Some(e) = original {
+                            let _ = handle.native_event(
+                                "network-recovery-required",
+                                crate::tun_diagnostics::safe_event(&e),
+                            );
                         }
+                        if let Err(e) = recovered {
+                            state.record::<()>(
+                                crate::safe_log::HostEvent::Recovery,
+                                &Err(e.clone()),
+                            );
+                            let _ = handle.native_event(
+                                "network-recovery-required",
+                                crate::tun_diagnostics::safe_event(&e),
+                            );
+                        }
+                        let _ = handle.native_event("network-changed", ());
                     }
-                } else {
-                    Err(state.core_error.clone())
-                };
-                let need_tun = matches!(result, Ok(true));
-                if !need_tun {
-                    state.record(crate::safe_log::HostEvent::Startup, &result);
                 }
-                drop(_control);
-                let _ = a.emit("network-changed", ());
-                let _ = window_ready_rx.await;
-                if let Err(e) = &result {
-                    let _ = a.emit(
-                        "network-recovery-required",
-                        crate::tun_diagnostics::safe_event(e),
-                    );
-                    show_main(&a);
+                if life.changed().await.is_err() {
+                    break;
                 }
-                let _ = a.emit("network-changed", ());
-                if need_tun {
-                    software_updates::set_startup_tun_pending(&a, true);
-                }
-                let _ = software_updates::confirm_install(a.clone());
-            });
-            if installed_handoff {
-                refresh_shell_icons();
             }
-            if let Ok(wake_ev) = crate::windows::identity::create_wake_event() {
-                let wake_app = app.handle().clone();
-                std::thread::spawn(move || {
-                    while crate::windows::identity::wait_wake_event(&wake_ev) {
-                        show_main(&wake_app);
-                    }
-                });
-            }
-            let should_show = installed_handoff
-                || crate::preferences::initially_visible(
-                    &settings,
-                    autostart_launch,
-                    settings_error.is_some()
-                        || intent_error.is_some()
-                        || app.state::<Host>().core.is_none(),
-                );
-            if should_show {
-                app.state::<Host>()
-                    .pending_reveal
-                    .store(true, Ordering::SeqCst);
-                app.state::<Host>().creating_main.store(true, Ordering::SeqCst);
-                let _window = build_main_window(app.handle())?;
-                app.state::<Host>().creating_main.store(false, Ordering::SeqCst);
-                finish_first_show(app.handle());
-                watch_first_load(app.handle());
-            } else {
-                app.state::<Host>()
-                    .tray_hidden
-                    .store(true, Ordering::SeqCst);
-            }
-            let _ = window_ready_tx.send(());
-            Ok(())
-        })
-        .build(tauri::generate_context!());
-    let built = match built {
-        Ok(a) => a,
-        Err(_) => {
-            crate::windows::installed_handoff::message(
-                "Kat 窗口初始化失败，请从开始菜单或 Program Files 已安装目录以普通身份重新打开 Kat。",
-            );
+        });
+    }
+    app.host()
+        .events
+        .lock()
+        .unwrap()
+        .record(crate::safe_log::HostEvent::Started, None);
+    crate::safe_log::component(
+        "component.started",
+        crate::log_context::Component::Gui,
+        "startup",
+        crate::log_context::Phase::Commit,
+        None,
+        None,
+    );
+    let (window_ready_tx, window_ready_rx) = tokio::sync::oneshot::channel::<()>();
+    let startup_settings_err = settings_error.clone();
+    let startup_intent_err = intent_error.clone();
+    let a = app.clone();
+    tokio::spawn(async move {
+        let state = a.host();
+        let _control = state.control.lock().await;
+        // Do not replay network intent, consume update-resume or confirm a
+        // new install if unpack, authenticated handshake or shell init fails.
+        if window_ready_rx.await.is_err() || state.ensure_not_app_restarting().is_err() {
+            state.starting.store(false, Ordering::SeqCst);
             return;
         }
-    };
-    built.run(|app, event| match event {
-        tauri::RunEvent::Ready => {
-            if !ensure_tray(app) {
-                minimize_reachable(app);
+        crate::safe_log::component(
+            "component.ready",
+            crate::log_context::Component::Gui,
+            "startup",
+            crate::log_context::Phase::Complete,
+            None,
+            None,
+        );
+        let result = if let Some(e) = startup_settings_err.or(startup_intent_err) {
+            Err(e)
+        } else if let Some(c) = &state.core {
+            if let Err(e) = c.hello().await {
+                c.shutdown().await;
+                Err(e)
+            } else {
+                // The unpacked Kat.exe is not the registered login image.
+                // Never move a user's existing Run entry to the dev copy.
+                let migration = if cfg!(feature = "winui-embedded") {
+                    let _settings = state.settings_lock.lock().unwrap();
+                    crate::windows::autostart::migrate_owned(&state.store)
+                } else {
+                    Ok(())
+                };
+                let recovery = match migration {
+                    Ok(()) => {
+                        crate::lifecycle::trace("startup.cleanup", state.network.cleanup())
+                            .await
+                    }
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = recovery {
+                    Err(e)
+                } else {
+                    match if cfg!(feature = "winui-embedded") { software_updates::keep_core_stopped(&state.store) } else { Ok(false) } {
+                        Ok(true) => Ok(false),
+                        Ok(false) => {
+                            crate::lifecycle::startup_base(
+                                state.network.as_ref(),
+                                crate::preferences::startup_plan(last),
+                            )
+                            .await
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
             }
-            crate::tray_native::prewarm(app);
-            software_updates::start(app.clone());
+        } else {
+            Err(state.core_error.clone())
+        };
+        let need_tun = matches!(result, Ok(true));
+        if !need_tun {
+            state.record(crate::safe_log::HostEvent::Startup, &result);
         }
-        tauri::RunEvent::ExitRequested { api, .. } => {
-            let st = app.state::<Host>();
-            if st.tray_hidden.load(Ordering::SeqCst)
-                && !st.lifecycle.quitting.load(Ordering::SeqCst)
-            {
-                api.prevent_exit();
-                return;
-            }
-            if !st.lifecycle.quitting.load(Ordering::SeqCst) {
-                api.prevent_exit();
-                quit(app.clone());
-            }
+        // Publish this before releasing control: an explicit Off racing the
+        // first frame must win over any later restore (including after UAC).
+        if need_tun {
+            software_updates::set_startup_tun_pending(&a, true);
         }
-        _ => {}
+        state.starting.store(false, Ordering::SeqCst);
+        drop(_control);
+        if state.ensure_not_app_restarting().is_err() { return; }
+        if let Err(e) = &result {
+            let _ = a.native_event(
+                "network-recovery-required",
+                crate::tun_diagnostics::safe_event(e),
+            );
+            show_main(&a);
+        }
+        let _ = a.native_event("network-changed", ());
+        crate::tray_native::refresh_if_visible(&a);
+        if cfg!(feature = "winui-embedded") { let _ = software_updates::confirm_install(a.clone()); }
     });
+    if installed_handoff {
+        refresh_shell_icons();
+    }
+    if let Ok(wake_ev) = wake_event {
+        let wake_app = app.clone();
+        std::thread::spawn(move || {
+            while crate::windows::identity::wait_wake_event(&wake_ev) {
+                show_main(&wake_app);
+            }
+        });
+    }
+    let session = tokio::spawn(native_ui::run(app.clone(), output, window_ready_tx));
+    window.pump(&app);
+    if !app.host().native.disconnected() {
+        // The pump exits on committed cleanup, not on receipt of the exit
+        // event by WinUI. Give its writer and the contained child a bounded
+        // chance to finish before runtime/job teardown.
+        runtime.block_on(async { let _ = tokio::time::timeout(Duration::from_secs(2), session).await; });
+    }
+    if !app.host().native.initialized() && !app.host().lifecycle.app_restarting.load(Ordering::SeqCst) {
+        return Err(Error::new("UI_SPAWN", "主窗口未能完成初始化"));
+    }
+    Ok(())
 }

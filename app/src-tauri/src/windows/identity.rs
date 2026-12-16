@@ -91,15 +91,61 @@ pub fn wake_existing(){unsafe{
  windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(Some(visit),0);
 }}
 
-// Only the real main window registered by this GUI can own an elevation prompt.
-static UAC_OWNER:std::sync::atomic::AtomicIsize=std::sync::atomic::AtomicIsize::new(0);
-pub fn set_uac_owner(hwnd:isize){UAC_OWNER.store(hwnd,std::sync::atomic::Ordering::SeqCst);}
-pub fn uac_owner()->windows_sys::Win32::Foundation::HWND{unsafe{
- use windows_sys::Win32::UI::WindowsAndMessaging::*;
- let hwnd=UAC_OWNER.load(std::sync::atomic::Ordering::SeqCst) as windows_sys::Win32::Foundation::HWND;
- let mut pid=0;GetWindowThreadProcessId(hwnd,&mut pid);
- if hwnd.is_null()||IsWindow(hwnd)==0||pid!=std::process::id(){return std::ptr::null_mut();}
- if IsWindowVisible(hwnd)==0{return std::ptr::null_mut();}
- if IsIconic(hwnd)!=0{ShowWindow(hwnd,SW_RESTORE);}
- BringWindowToTop(hwnd);SetForegroundWindow(hwnd);hwnd
-}}
+// Only the verified top-level window in our own authenticated UI child can
+// own dialogs. Pin the process identity through reuse of any numeric PID/HWND.
+#[cfg(feature = "desktop")]
+struct NativeOwner { pid: u32, process: Handle, hwnd: usize }
+#[cfg(feature = "desktop")]
+static NATIVE_OWNER: std::sync::Mutex<Option<NativeOwner>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "desktop")]
+impl NativeOwner {
+    fn valid(&self) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let hwnd = self.hwnd as HWND;
+        let mut pid = 0;
+        unsafe {
+            !hwnd.is_null() && IsWindow(hwnd) != 0 && GetAncestor(hwnd, GA_ROOT) == hwnd
+                && GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid == self.pid
+                && WaitForSingleObject(self.process.0, 0) == WAIT_TIMEOUT
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn bind_native_owner(pid: u32, stamp: u64, hwnd: usize) -> Result<()> {
+    let process = open_verified(pid, stamp, &current()?)?;
+    let owner = NativeOwner { pid, process, hwnd };
+    let mut slot = NATIVE_OWNER.lock().unwrap();
+    if slot.is_some() || !owner.valid() {
+        return Err(Error::new("UI_IDENTITY", "无法核对主窗口进程身份"));
+    }
+    *slot = Some(owner);
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn clear_native_owner() {
+    NATIVE_OWNER.lock().unwrap().take();
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn native_owner() -> Option<(HWND, u32)> {
+    let held = NATIVE_OWNER.lock().unwrap();
+    held.as_ref().filter(|w| w.valid()).map(|w| (w.hwnd as HWND, w.pid))
+}
+
+pub fn uac_owner() -> HWND {
+    #[cfg(feature = "desktop")]
+    if let Some((hwnd, _)) = native_owner() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 {
+                if IsIconic(hwnd) != 0 { ShowWindowAsync(hwnd, SW_RESTORE); }
+                SetForegroundWindow(hwnd);
+                return hwnd;
+            }
+        }
+    }
+    std::ptr::null_mut()
+}

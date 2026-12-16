@@ -1,7 +1,21 @@
+use std::{env, path::PathBuf, process::Command};
+
 fn main() {
- if std::env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("windows") && std::env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
-  let attrs=tauri_build::Attributes::new().windows_attributes(tauri_build::WindowsAttributes::new().window_icon_path("icons/icon.ico")).app_manifest(tauri_build::AppManifest::new().commands(&["update_recover","update_state","update_check","update_download","update_install","update_cancel","update_settings","update_handoff_reply","update_dismiss","core_request","core_restart","tray_sync","network_status","system_proxy_set","tun_set","network_service_install","network_service_uninstall","window_action","desktop_settings_get","desktop_settings_set","document_import","document_export","workspace_open","diagnostics_get","diagnostics_export","lan_addresses"]));
-  println!("cargo:rerun-if-changed=icons/icon.ico");
-  tauri_build::try_build(attrs).expect("Kat local IPC permissions build failed");
- }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || env::var_os("CARGO_FEATURE_DESKTOP").is_none()
+    {
+        return;
+    }
+    for resource in ["icons/icon.ico", "Kat.manifest", "Kat.rc"] {
+        println!("cargo:rerun-if-changed={resource}");
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("Kat.res");
+    let status = Command::new("llvm-rc")
+        .args(["/no-preprocess", "/FO"])
+        .arg(&out)
+        .arg("Kat.rc")
+        .status()
+        .expect("llvm-rc required for Kat resources");
+    assert!(status.success(), "failed to compile Kat resources");
+    println!("cargo:rustc-link-arg-bin=kat-desktop={}", out.display());
 }

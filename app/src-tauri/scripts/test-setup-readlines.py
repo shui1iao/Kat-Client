@@ -8,7 +8,7 @@ import argparse,json,os,re,shlex,subprocess,unittest
 R=Path(__file__).resolve().parents[3]
 S=R/'app/src-tauri';OLD=R/'integration-evidence/comprehensive-20261029/native/setup-installer';E=R/'integration-evidence/comprehensive-20261029/native/setup-readline-fix'
 script=(S/'scripts/Kat-Setup.nsi').read_text();bridge=(S/'src/windows/setup_bridge.rs').read_text()
-textfunc=(OLD/'toolchain/nsis/root/usr/share/nsis/Include/TextFunc.nsh').read_text()
+textfunc=(Path(os.environ.get('NSISDIR', '/usr/share/nsis'))/'Include/TextFunc.nsh').read_text()
 macro=textfunc.split('!macro TrimNewLines_\n',1)[1].split('!macroend',1)[0]
 core=macro[macro.index('StrCpy $1 0'):macro.index('Pop $2')]
 ops=[shlex.split(x.strip(),posix=False)for x in core.splitlines()if x.strip()]
@@ -78,13 +78,15 @@ class Regression(unittest.TestCase):
         self.assertIn('然后重新运行安装程序',feedback)
         self.assertIn('if uninstall{"卸载阶段"}else{"安装阶段"}',feedback)
     def test_08_arp_icon_size_are_helper_owned_and_transactional(self):
-        arp=(S/'src/windows/installed_app.rs').read_text();install=(S/'src/windows/installer.rs').read_text()
+        arp=(S/'src/windows/installed_app.rs').read_text();install=re.sub(r'\s+', '', (S/'src/windows/installer.rs').read_text())
         self.assertIn('root.join("kat-desktop.exe")',arp)
         self.assertIn('("EstimatedSize",estimated)',arp)
         self.assertIn('installed_size_kib(root,runtime)?',arp)
         self.assertIn('"DisplayIcon","EstimatedSize"',arp)
         self.assertIn('super::installed_app::register(&self.root,&self.runtime)?',install)
-        self.assertIn('super::installed_app::restore(&super::installed_app::Snapshot(None))?',install)
+        self.assertIn('super::installed_app::unregister()?',install)
+        self.assertIn('fnunregister()->Result<()>{restore(&Snapshot(None))}',re.sub(r'\s+', '', arp))
+        self.assertIn('super::installed_app::restore(&apps)',install)
         self.assertNotIn('WriteRegStr',script) # no duplicate/elevated NSIS authority
     def test_05_no_move_and_normal_token_checks_remain(self):
         self.assertIn('crate::install_location::select(p.to_str(),r)?',bridge)

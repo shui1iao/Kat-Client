@@ -2,18 +2,18 @@
   "members": [
     {
       "path": "BUILDING.md",
-      "bytes": 808,
-      "sha256": "8eae9c6fc64fdcdb13f492fe91ad32b820f82495b4c890005d70c6e38502743e"
+      "bytes": 2332,
+      "sha256": "85335e7352d6bfd4cbd0bc16b549e4d68e718fd814b8ca9da805874cc793285f"
     },
     {
       "path": "README.md",
-      "bytes": 7438,
-      "sha256": "88aca99bd03d8b8752215c499967d047e55c761b853050ceca6af96297e9c4ec"
+      "bytes": 7580,
+      "sha256": "a7a7dff97af524c01a1205467b5bc2af7743d1c14153c0a00b92f4cf7e71ca33"
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 1378,
-      "sha256": "af687fe36ff044514eabedf788132fd4987687db2f5d81f1da0849b9ea80080e"
+      "bytes": 1883,
+      "sha256": "0f7524d32ff819bd73dfa73a99f0433bf40c2799cfdc738f80be67ef3edadffb"
     },
     {
       "path": "RIGHTS.md",
@@ -22,8 +22,8 @@
     },
     {
       "path": "VALIDATION.md",
-      "bytes": 916,
-      "sha256": "6d1fa74bfb9901db8482afbc52f17c0501d6474abdfd5a5c9a047bcc515b86f9"
+      "bytes": 2674,
+      "sha256": "e15b3870ad356b84951dd8e5f074cda7555c4844775d60f471bc0d2580a573d8"
     },
     {
       "path": "app/build.mjs",
@@ -42,8 +42,8 @@
     },
     {
       "path": "app/package.json",
-      "bytes": 647,
-      "sha256": "264f768f9e2e7805d22a228087dfe1f4c5ffd46580be8bd5ceec68229404685e"
+      "bytes": 646,
+      "sha256": "7bbf917281d0629fa9bddcd292c164bfbb4f7bc1262dd55ac2b077c29ea85ef5"
     },
     {
       "path": "app/public/fonts/NOTICE.txt",
@@ -67,18 +67,28 @@
     },
     {
       "path": "app/src-tauri/Cargo.lock",
-      "bytes": 116786,
-      "sha256": "d1b65a9ce32c4787f0bd2f17c54f47a29236041d8a36dea799e80c39951e299e"
+      "bytes": 39625,
+      "sha256": "9d0d1c0059e164216a8b851b531f9551af13f8796e3ef641c2643b692b9a6b53"
     },
     {
       "path": "app/src-tauri/Cargo.toml",
-      "bytes": 2905,
-      "sha256": "c28d4a217c5f69b367848c06fa43598d5d901ab50860cb81903773e7d12906dd"
+      "bytes": 2606,
+      "sha256": "1c390b09fec3c6074ffc55b6a939b2d49e3acb2be4ac05807285d9d24e6033fa"
+    },
+    {
+      "path": "app/src-tauri/Kat.manifest",
+      "bytes": 1199,
+      "sha256": "7bccf9cdd35e0a35c584a02af184c0160162d645f2747f682ff9fc93aca6cb21"
+    },
+    {
+      "path": "app/src-tauri/Kat.rc",
+      "bytes": 449,
+      "sha256": "4d2cf29d2d1f02d20df5c4fac78ce73d8461c18b12c026203e10b4a8f0d8aa8e"
     },
     {
       "path": "app/src-tauri/build.rs",
-      "bytes": 940,
-      "sha256": "3e7e7254c92c4d4e7564eec9eb83d82b38dcf3c776a99d88598c199807a603ca"
+      "bytes": 758,
+      "sha256": "9c117dc030e0100c35ea9a0c10dc7b72f10de01e387fb649a067040fcef15581"
     },
     {
       "path": "app/src-tauri/capabilities/main.json",
@@ -87,8 +97,8 @@
     },
     {
       "path": "app/src-tauri/distribution/FRONTEND-THIRD-PARTY-NOTICES.txt",
-      "bytes": 19611,
-      "sha256": "c2874025fd5c80cddcf7cd51eb19f19fb43ca8911dfa81dbd89f561796bc2d17"
+      "bytes": 171499,
+      "sha256": "6a6e96cad07dd48a95886c09f81f545b7c2d252719cec8733e5f771352daed2d"
     },
     {
       "path": "app/src-tauri/distribution/GO-THIRD-PARTY-NOTICES.txt",
@@ -97,8 +107,8 @@
     },
     {
       "path": "app/src-tauri/distribution/README-WINDOWS.txt",
-      "bytes": 268,
-      "sha256": "9c6eb44f2320822b6d4e240e84b3dfbfd98b23139fca853e5f1bf4865e000bc6"
+      "bytes": 267,
+      "sha256": "fa463bce21eff5b1b399214f9f7ff3834657243a9fc0e7ad17e8f2a1106cfc33"
     },
     {
       "path": "app/src-tauri/distribution/RUST-THIRD-PARTY-NOTICES.txt",
@@ -3882,8 +3892,8 @@
     },
     {
       "path": "app/src-tauri/scripts/INSTALLER-PACKAGING.md",
-      "bytes": 5364,
-      "sha256": "db6adc13e778a3bc4f725df6a49ad8216ffece608fe0490c8e53edceca57fbee"
+      "bytes": 7619,
+      "sha256": "d451122e142d3b5f6be23c56564eecd3d60ab3325d2d386cbc891df4c6adf71e"
     },
     {
       "path": "app/src-tauri/scripts/Kat-Setup.nsi",
@@ -3897,8 +3907,13 @@
     },
     {
       "path": "app/src-tauri/scripts/build-windows.sh",
-      "bytes": 3210,
-      "sha256": "6e59e17f745b70f8efbec4ae5480902e9ae232d51dd9226e9508868fba761927"
+      "bytes": 3798,
+      "sha256": "1a9420d0430a7c8c19606cf75de77b02a187e88725c7cb15a1c83f94473d05e7"
+    },
+    {
+      "path": "app/src-tauri/scripts/bundle-winui.py",
+      "bytes": 6839,
+      "sha256": "2e9b7620ceb23863e8c42373fe97bcfe56270004bbf970f425ec8e35f5dacb73"
     },
     {
       "path": "app/src-tauri/scripts/capture-uninstaller.py",
@@ -3922,8 +3937,8 @@
     },
     {
       "path": "app/src-tauri/scripts/stage-package.py",
-      "bytes": 6825,
-      "sha256": "78e6742532ba8335253e77aac5dd074a67bf6f38722084304b1b5eb9551635ea"
+      "bytes": 7033,
+      "sha256": "c832c7a64338e980b94afdab108fc4456f1a20416bc3f919354b6a62c0058f62"
     },
     {
       "path": "app/src-tauri/scripts/test-package-inputs.py",
@@ -3932,13 +3947,13 @@
     },
     {
       "path": "app/src-tauri/scripts/test-setup-finish.py",
-      "bytes": 4810,
-      "sha256": "51ce15f53c1a25a8247d537e674fd7efadee44ad001238829087c44e2cf21311"
+      "bytes": 4777,
+      "sha256": "9c6ad4ff240fd870f07648c2d85dc9aeb50020f968c056f42085e1cc8c1cf257"
     },
     {
       "path": "app/src-tauri/scripts/test-setup-readlines.py",
-      "bytes": 8541,
-      "sha256": "357e976c048d5d806573d671e24892a54f19ca618694cd08818b0067e5cfd179"
+      "bytes": 8711,
+      "sha256": "dca1b67cf595bfb54bc6dc179ea089b42669f5164db8a48d1267d66576269e32"
     },
     {
       "path": "app/src-tauri/scripts/verify-package.py",
@@ -4022,13 +4037,13 @@
     },
     {
       "path": "app/src-tauri/src/desktop.rs",
-      "bytes": 85181,
-      "sha256": "976ac8cec2d527dc0dc62c4ea5b122782af1101584effb846ab3d5388ca35375"
+      "bytes": 66206,
+      "sha256": "3ad65d9af57df8a7889f595529143595781d37fb18b1d6f1da6e179f597938a0"
     },
     {
       "path": "app/src-tauri/src/desktop_update.rs",
-      "bytes": 49317,
-      "sha256": "c3e8dbab671dc02a0ae6bcc3b4edb941451259b0821122d3ae6f55132bb6344a"
+      "bytes": 51826,
+      "sha256": "fb4e6844e13906d1273b428ba2ef773e4797ad5a2460b1aeb14198f4c37d327a"
     },
     {
       "path": "app/src-tauri/src/diagnostics.rs",
@@ -4107,8 +4122,8 @@
     },
     {
       "path": "app/src-tauri/src/lib.rs",
-      "bytes": 1562,
-      "sha256": "c134e80f940834b26a17683161392da0fd33b4dd4cd665783e000fcba8f99498"
+      "bytes": 1556,
+      "sha256": "76ca9a755639a901b5b660b68a5c09fc4b3b4bf4ee3e24a6c0890ad5f012da5e"
     },
     {
       "path": "app/src-tauri/src/lifecycle.rs",
@@ -4124,6 +4139,11 @@
       "path": "app/src-tauri/src/main.rs",
       "bytes": 413,
       "sha256": "e8f049ad5cd42461dd3ce5104ef4f2b53225dc7058586994cf37641f1f401ed7"
+    },
+    {
+      "path": "app/src-tauri/src/native_ui.rs",
+      "bytes": 20608,
+      "sha256": "468859ee58431cbf48e4b45f8b899650e52acb7f9981b27b61f7f09becd0ebfe"
     },
     {
       "path": "app/src-tauri/src/ownership.rs",
@@ -4147,8 +4167,8 @@
     },
     {
       "path": "app/src-tauri/src/safe_log.rs",
-      "bytes": 37274,
-      "sha256": "ad5faa7e14fa01b53ee7af934937de98548387f58affd21a104bbaa37383179a"
+      "bytes": 37399,
+      "sha256": "61a33f09c13b72e951ea831a5c482a57dd1888d4f97ca52f91f0c13b68c72ea4"
     },
     {
       "path": "app/src-tauri/src/service_protocol.rs",
@@ -4192,18 +4212,18 @@
     },
     {
       "path": "app/src-tauri/src/tray_controls.rs",
-      "bytes": 40943,
-      "sha256": "ba9c97e231674014937e3a208316bee33a4d97dca3e568001c598f8855166126"
+      "bytes": 40088,
+      "sha256": "931d17cd98ec8a23bbc1ca58a92d8b72e796793862c321c7cf1c4f77f5a6ec4f"
     },
     {
       "path": "app/src-tauri/src/tray_lifecycle.rs",
-      "bytes": 1842,
-      "sha256": "d18cf7e59c87efe9ab4d980c9d2f643dd4e5dfd1560c51cccb12d8d4614490a7"
+      "bytes": 1974,
+      "sha256": "77139d2ebd2751b5cbd838c7941ce4afef5c10c875de042ba2c0d1fd47da33ee"
     },
     {
       "path": "app/src-tauri/src/tray_native.rs",
-      "bytes": 146475,
-      "sha256": "bb202a89696e84e9bf5519424c79a4d4236ec13d2f3e06081cb37c53e56bcea5"
+      "bytes": 143992,
+      "sha256": "181742755ea997c6409a7a5ff3686ee58ba66a9b636040d341c646364c077d8a"
     },
     {
       "path": "app/src-tauri/src/tray_popup.rs",
@@ -4244,6 +4264,11 @@
       "path": "app/src-tauri/src/watchdog_control.rs",
       "bytes": 1901,
       "sha256": "34533a640dbbdd3bf91d4ee7aa529fb37b3bcba3e2677b0208fa80ba1e5eae90"
+    },
+    {
+      "path": "app/src-tauri/src/win32_ui.rs",
+      "bytes": 8699,
+      "sha256": "80e8769628824817e72fb04cb3d940191fa614b3d5e71dfd257e0e858287841d"
     },
     {
       "path": "app/src-tauri/src/window_geometry.rs",
@@ -4287,8 +4312,8 @@
     },
     {
       "path": "app/src-tauri/src/windows/identity.rs",
-      "bytes": 9406,
-      "sha256": "0eaaab89a918e3e5aca28102e6e0fb270dce975efd4aa49a9f5f273a5676e0fd"
+      "bytes": 10642,
+      "sha256": "3fc846afbe070b6c8ad4cd6996cbedfa84f32c045c5104467ed4b27f41e586ff"
     },
     {
       "path": "app/src-tauri/src/windows/install_location.rs",
@@ -4327,8 +4352,8 @@
     },
     {
       "path": "app/src-tauri/src/windows/mod.rs",
-      "bytes": 845,
-      "sha256": "afaab6165bff9a5e76042c67f11324d7a840eca580b9e6dd697a4ecde0199238"
+      "bytes": 798,
+      "sha256": "c2cf7b5c6dae3b8a42a67bc6be47b68d756cde2964b89f1238accf0925050b50"
     },
     {
       "path": "app/src-tauri/src/windows/netapi.rs",
@@ -4431,14 +4456,19 @@
       "sha256": "dc9975696de3a760acafa4b541381fe0c9067703f9273d23621d5f6e24e04481"
     },
     {
+      "path": "app/src-tauri/src/winui_bundle.rs",
+      "bytes": 23067,
+      "sha256": "a1329093402bdf539a4ce8673ba76daeeca91a0de3b5aaa4acd242b9f74ae965"
+    },
+    {
       "path": "app/src-tauri/tauri.conf.json",
-      "bytes": 862,
-      "sha256": "ab2cfc6c04d8e08360e84f6797d051c459969be1d289d0d0fc38489d653f8131"
+      "bytes": 861,
+      "sha256": "6b346c9b80b2094256ea5f91e5879eaea6268de8da3cb01a0c70756eea4f0f76"
     },
     {
       "path": "app/src-tauri/tests/command_acl.rs",
-      "bytes": 3336,
-      "sha256": "0e00c17a0c996cec92f984bb720a1bf698c1e5b9b56f39b07da3ca6caa784593"
+      "bytes": 2083,
+      "sha256": "5738a2922af631e51e7416aad5d6d2a924def7fcaaf85693db1cde833b50bcd8"
     },
     {
       "path": "app/src-tauri/tests/control_contract.rs",
@@ -4462,13 +4492,13 @@
     },
     {
       "path": "app/src-tauri/tests/r1_r2_regression.rs",
-      "bytes": 31126,
-      "sha256": "c46eb72765b8b63aa79a2060ea272fbb9df260d29d3b889cb3aa50e09523b63c"
+      "bytes": 31125,
+      "sha256": "c2eff5e1a79fb1d28d3b88e5dc7be4a6754682eb8c7797e3ee2054c844704fc3"
     },
     {
       "path": "app/src-tauri/tests/real_core.rs",
-      "bytes": 13626,
-      "sha256": "a0dc5b0a94e1764c0d26765738cce16f9b2ce6f3705b55515441a3f8a9dddb4c"
+      "bytes": 14396,
+      "sha256": "8f90aefc32c4c09cb4a211e469fa443a22674622662cc524690feef6e4d83daf"
     },
     {
       "path": "app/src-tauri/tests/supervisor.rs",
@@ -5476,6 +5506,331 @@
       "sha256": "b50e03bdb7d4c346dec1d53550533631bf2a928b1705560f4bc6574c4a607f81"
     },
     {
+      "path": "app/winui/Kat.Native.csproj",
+      "bytes": 4348,
+      "sha256": "3ff0bd98b61d50f9f1ab43f4363ad436e390e62d840c5ceaabfa74ecc6373738"
+    },
+    {
+      "path": "app/winui/Pages/ConfigImport.cs",
+      "bytes": 8547,
+      "sha256": "18dea3fda7d2531fb4b6cf0130b645e81ec42136b6cd1767a9c91b7bf26405ef"
+    },
+    {
+      "path": "app/winui/Pages/ConfigMihomo.cs",
+      "bytes": 7711,
+      "sha256": "f7949587f93519dc7f24ddde80289e3039d848d09fe6c675c5713d7f6f1d2927"
+    },
+    {
+      "path": "app/winui/Pages/ConfigPage.cs",
+      "bytes": 36136,
+      "sha256": "f74b71117b0894c1eecb585f2f12b9ece6e0524ce1f932bcb1be0c17c25aa484"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsDetail.cs",
+      "bytes": 7848,
+      "sha256": "5b2139c611d356ebaa02d542eb6d1961bbf260996a46c68ca06c430216e70c76"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsIcons.cs",
+      "bytes": 7342,
+      "sha256": "9547064c1e8d7bf63724a042b6ef222bb4a0cf78566f236f6fd6100133c927be"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsList.cs",
+      "bytes": 11670,
+      "sha256": "9d2f463972dcd9c7716c2d1c62da04cfbd8407f6bb6f8e8eabed4e46d8a69054"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsPage.cs",
+      "bytes": 17716,
+      "sha256": "7d21f66e12fe34e9ec2a782b66a845e85485b7a6976c7bf4bcd5cfbe66da766e"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsPoll.cs",
+      "bytes": 1892,
+      "sha256": "60e04ad104c7b8dfc2e3415e9b044707dfb782310f9316b8bf0a36c47e7fef60"
+    },
+    {
+      "path": "app/winui/Pages/ConnectionsView.cs",
+      "bytes": 18361,
+      "sha256": "28091a0f4b18f1647d7912311c201a44f651b9f9752f0a40f3f72dfbe1f1357b"
+    },
+    {
+      "path": "app/winui/Pages/DnsPage.cs",
+      "bytes": 9455,
+      "sha256": "31b95dd4949b15d2b72c48ac9181576919a72802ca4651443a8adb992b0893c9"
+    },
+    {
+      "path": "app/winui/Pages/DnsQuery.cs",
+      "bytes": 9060,
+      "sha256": "270c15b94a4d3810803ab89ae268656bd1be4e7769aec2b2c5540d97774d2d2b"
+    },
+    {
+      "path": "app/winui/Pages/DnsRecords.cs",
+      "bytes": 15534,
+      "sha256": "887e492df1671e6b351d4c60244acc8ceb6913b858432240836c96610d80db43"
+    },
+    {
+      "path": "app/winui/Pages/DnsSettings.cs",
+      "bytes": 16596,
+      "sha256": "cb21e685dcc5b65a45802f401cec550fc3361e1cc908df47bf41e12f4d926929"
+    },
+    {
+      "path": "app/winui/Pages/LogsBatch.cs",
+      "bytes": 1545,
+      "sha256": "ad5688f82176f5d492c1539b1b0f5ad07550d85e53f6b53c86549d0fbaa8d63e"
+    },
+    {
+      "path": "app/winui/Pages/LogsData.cs",
+      "bytes": 13022,
+      "sha256": "a3e54692f5e37bb711cab9de494568712e2a160385b7f3a2af731c2b965f3780"
+    },
+    {
+      "path": "app/winui/Pages/LogsPage.cs",
+      "bytes": 14897,
+      "sha256": "1d9e610354cb50b7df4b934efb413a3d94f736ac5eb5ceb5b4d174dc88568ea0"
+    },
+    {
+      "path": "app/winui/Pages/NodesCards.cs",
+      "bytes": 17110,
+      "sha256": "901304df9b8d02b56649056856331039cf1af1069107e3444a2f5a4879ed54c5"
+    },
+    {
+      "path": "app/winui/Pages/NodesEditor.cs",
+      "bytes": 17557,
+      "sha256": "228e1daa39a670d1c1b2af6e66e5a691358d9c89df2df7692651d6dff5c8b91f"
+    },
+    {
+      "path": "app/winui/Pages/NodesImport.cs",
+      "bytes": 12518,
+      "sha256": "6d2646f2e6d95eb37c74deb81aaba37783424117d1e1918e7edc90c2ce2d5119"
+    },
+    {
+      "path": "app/winui/Pages/NodesPage.cs",
+      "bytes": 18153,
+      "sha256": "cf8f15d9520f3b06bda3d03789b2214b21ba9b1e03b0e7270f0f9c5743f709e5"
+    },
+    {
+      "path": "app/winui/Pages/NodesSubscriptions.cs",
+      "bytes": 16807,
+      "sha256": "c66b8d034e7c77a7c44bf6c6fd38daa0f51d03137a9c8545a5278d498eb0d47f"
+    },
+    {
+      "path": "app/winui/Pages/OverviewCharts.cs",
+      "bytes": 20421,
+      "sha256": "b8840da6d9fa8d12ed2ef35d62ceadf4344691b10b57cc21d83301c05a9e7202"
+    },
+    {
+      "path": "app/winui/Pages/OverviewDiagnostics.cs",
+      "bytes": 15132,
+      "sha256": "5dddc055b81b20bc7a971cae64b6e9da311b19e3827e077af6431841579050dc"
+    },
+    {
+      "path": "app/winui/Pages/OverviewPage.cs",
+      "bytes": 17733,
+      "sha256": "f075b422c510feeaaea840120931fe7d4d6b2d64883ee84257bc78eaf4bcfa82"
+    },
+    {
+      "path": "app/winui/Pages/OverviewTraffic.cs",
+      "bytes": 21093,
+      "sha256": "23f11bd42c1b2445dedbff28b8468706e8520135b59b4a35579de68e3caa33d9"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesDocument.cs",
+      "bytes": 13984,
+      "sha256": "ba414014e1778a481b31de56ebd0544c126b73499b401628cae4fe65c56d5b9b"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesEditor.cs",
+      "bytes": 17318,
+      "sha256": "7d8798384a80959366cd8d20dc230ae41580399d15da3b7f389f337a7575fc8a"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesIcons.cs",
+      "bytes": 5664,
+      "sha256": "5bf3b55ca414c6801b36c31f0fbb40e0258218e29a073cfe6f4e7e4902d3e193"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesMembers.cs",
+      "bytes": 12831,
+      "sha256": "8b0576cc5b2930fed28af7aa4368342ce7b6ebb02fd0de14f1f56a9914e591c8"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesPage.cs",
+      "bytes": 21966,
+      "sha256": "d80fac1f7e191f09ed4db03dfbac3d5048696a509abc0bd4bfc6d4df94ff923e"
+    },
+    {
+      "path": "app/winui/Pages/PoliciesStatus.cs",
+      "bytes": 12845,
+      "sha256": "898db871cb3cfe86b0e55869f255150d7be7df745fc84b7c64808805e073c03a"
+    },
+    {
+      "path": "app/winui/Pages/ProxyVirtual.cs",
+      "bytes": 7269,
+      "sha256": "86f855cc348d5ae8bbc1f379fed36b8f0bac3518bba06affd57e99badc9b40f3"
+    },
+    {
+      "path": "app/winui/Pages/RulesEditor.cs",
+      "bytes": 12101,
+      "sha256": "9feb6b4a65a077489cd25e41a6e7099c3a4bf350255db4c16306fd769a2466c9"
+    },
+    {
+      "path": "app/winui/Pages/RulesFromFlow.cs",
+      "bytes": 3928,
+      "sha256": "808fb2b944c1b5475feb13de4f9243ac0bb9b47eccab58abaacd49969c55be2e"
+    },
+    {
+      "path": "app/winui/Pages/RulesJudge.cs",
+      "bytes": 6144,
+      "sha256": "842bba57080a1dd2a31f0bdb0f96a7b97b75b2ddaf2d70c92ad008d4eb9a4898"
+    },
+    {
+      "path": "app/winui/Pages/RulesModel.cs",
+      "bytes": 13805,
+      "sha256": "0d6607e788eb70e20b25603fc3b54590c43801b5f6c8c237d21480422024249f"
+    },
+    {
+      "path": "app/winui/Pages/RulesPage.cs",
+      "bytes": 17526,
+      "sha256": "4036330d379c1831e35e0478c551da075644d088caa684c88f12ccf1d4bcda85"
+    },
+    {
+      "path": "app/winui/Pages/RulesReader.cs",
+      "bytes": 8323,
+      "sha256": "5e3e4ef19686111ae480465b94ed3ed51b36f21db5a1d1339bf6da45e8d79451"
+    },
+    {
+      "path": "app/winui/Pages/RulesResources.cs",
+      "bytes": 11030,
+      "sha256": "64eab77e115056e9c90a6455e6f236bfb542724a9805dfc1953c097f3529e2d4"
+    },
+    {
+      "path": "app/winui/Pages/SettingsDiagnostics.cs",
+      "bytes": 4429,
+      "sha256": "bf5993cee04c6fdf2bc0c5aa382c3515f64dcef84fc4034b403d2dbf267bfd14"
+    },
+    {
+      "path": "app/winui/Pages/SettingsNetwork.cs",
+      "bytes": 15113,
+      "sha256": "6cfe095c760d9628c45613311f96690b5608aeec2f8ae1c50a3bfc29ba670a68"
+    },
+    {
+      "path": "app/winui/Pages/SettingsPage.cs",
+      "bytes": 15492,
+      "sha256": "c0ce0b341c948352cf9805f2c6eeeb6dc4719981a862624297a3f6351c6d797d"
+    },
+    {
+      "path": "app/winui/Pages/SettingsServices.cs",
+      "bytes": 10716,
+      "sha256": "5131b13e12711163a1d50e41a1b2272a90eef967b49ec06430e50675f799d51a"
+    },
+    {
+      "path": "app/winui/Pages/SettingsSniff.cs",
+      "bytes": 6223,
+      "sha256": "71cdcbee68dcb1da6a82aa7bd8cbb8ed2f30f7a142aceb2ecbed6ca3f0444483"
+    },
+    {
+      "path": "app/winui/Pages/SettingsUpdates.cs",
+      "bytes": 11371,
+      "sha256": "7dcdfb1327da5f999b03e8cdd7d0e7a324666e8c64651307feaaac1a7d5a9fd1"
+    },
+    {
+      "path": "app/winui/Program.cs",
+      "bytes": 1831,
+      "sha256": "bd6f07efa95ea3e0705e826617a8398cbf8974e88f219ca6b732466bf4a7b5a9"
+    },
+    {
+      "path": "app/winui/Shared/Codec.cs",
+      "bytes": 12026,
+      "sha256": "038ddefb1465d5bbf8d7c18a00f81b94fde1cd3b4bd4fdb62aa5b9ca91433fef"
+    },
+    {
+      "path": "app/winui/Shared/CodecEditor.cs",
+      "bytes": 2494,
+      "sha256": "06a1a446059a6faba6a07b86e90e397e3e5c92d5516da69f90f0567fef6f7e76"
+    },
+    {
+      "path": "app/winui/Shared/CodecPatch.cs",
+      "bytes": 12844,
+      "sha256": "49b9d434fb6d442207c19ae29988a62a12c32ed9672f2537e0387e211c6ac67d"
+    },
+    {
+      "path": "app/winui/Shared/CodecYaml.cs",
+      "bytes": 13217,
+      "sha256": "b93606207ac9061c95b15c5bdc74ca06b5c423917903c355ec4f51b2ba40f537"
+    },
+    {
+      "path": "app/winui/Shared/KatPage.cs",
+      "bytes": 8070,
+      "sha256": "7f24419ebfa5a0d33cb57e3a3a19187e987d71fb81ddfe8d48e4117e99e93ba3"
+    },
+    {
+      "path": "app/winui/Shared/Wire.cs",
+      "bytes": 7910,
+      "sha256": "df7f85f56709402a4c28d071087ef0b0f18d0624e9ccfdf3c3771194f2a1e346"
+    },
+    {
+      "path": "app/winui/Shell/Events.cs",
+      "bytes": 8326,
+      "sha256": "64ee37967514c648214fb0802cf74681087cf76eed0af13ef7c2d6c45e4e00b1"
+    },
+    {
+      "path": "app/winui/Shell/KatIcons.cs",
+      "bytes": 5556,
+      "sha256": "c707c40f048ee092a2db0800c6f6d3a09fe71cc597ed9385f441c31dc12cbe86"
+    },
+    {
+      "path": "app/winui/Shell/KatMaterial.cs",
+      "bytes": 2584,
+      "sha256": "b5346be8cf6e1eb3415a4cd7b28d87d390ca933317c8d0fa94098a16d60c998c"
+    },
+    {
+      "path": "app/winui/Shell/Navigation.cs",
+      "bytes": 19916,
+      "sha256": "d5638a8167b9c3c11fd4cbdc8f0644edd3a827913c4983006c00b89812101b1a"
+    },
+    {
+      "path": "app/winui/Shell/Network.cs",
+      "bytes": 6077,
+      "sha256": "c6353fd0ab7c5581b0006abdb25a5127b0b61163cfde4da8f805c7bf09f0bbdc"
+    },
+    {
+      "path": "app/winui/Shell/Session.cs",
+      "bytes": 14641,
+      "sha256": "f983f0b0dc980244d5c3065bdea740c0bbd2180a540b9f949f664e87f438d26c"
+    },
+    {
+      "path": "app/winui/Shell/Telemetry.cs",
+      "bytes": 3952,
+      "sha256": "a64b9e02cd513bd0a323c7f9182923525a8f2bd758d0ca977fae9ce90496c78c"
+    },
+    {
+      "path": "app/winui/Shell/Updates.cs",
+      "bytes": 6511,
+      "sha256": "0bdba296bca5ec30850fc23d6cd1253d7c3d0f0c02a58db5763f3e39c958a92e"
+    },
+    {
+      "path": "app/winui/Shell/Window.cs",
+      "bytes": 15630,
+      "sha256": "4d8f120aa16c17f43411ff73eb98f5273a851624a48eaff16d776112c504bb57"
+    },
+    {
+      "path": "app/winui/app.manifest",
+      "bytes": 790,
+      "sha256": "56c5f3b6e88bf54c6ccf908a8ea5552af230260c8ce1e2657496674b0d61a93e"
+    },
+    {
+      "path": "app/winui/merge-manifest.py",
+      "bytes": 1273,
+      "sha256": "485eed10bce02da64c47949c03c234bb0b4e9325405148f97a37dc9f508d8e5d"
+    },
+    {
+      "path": "app/winui/publish-linux.sh",
+      "bytes": 1702,
+      "sha256": "175c86b5fc6a0203b0db2e542bdbad3d6af4f4c4791a31f33428430a8dc86cd3"
+    },
+    {
       "path": "core/.gitignore",
       "bytes": 27,
       "sha256": "09d8898be8e4feabbf87910996755e62f9b9ad6d58ee4441e6cc18dad4d51392"
@@ -5487,8 +5842,8 @@
     },
     {
       "path": "core/RELEASE_NOTES.md",
-      "bytes": 1124,
-      "sha256": "68c415243e001c7c5fbc044cf61ac6f744c888460bbee788cc134aa46760d52b"
+      "bytes": 990,
+      "sha256": "d7ea7d9cf1458741a25e571b59b588e765fff243640522676ef35931d44d908d"
     },
     {
       "path": "core/THIRD_PARTY_NOTICES.md",
@@ -8747,8 +9102,8 @@
     },
     {
       "path": "release-config.json",
-      "bytes": 262,
-      "sha256": "5c19befed506fb724d4115b26c00f56ed60d5240fc2b082d44b560a7b6720c99"
+      "bytes": 261,
+      "sha256": "f3a319b2dc67f2cbb4e4eab6908d2ff13771df8c63f83c0fd361d0fc12bd7377"
     },
     {
       "path": "ui-evidence/dns-cache-browser-results.json",
