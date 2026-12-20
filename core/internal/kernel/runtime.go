@@ -24,6 +24,12 @@ type ClientStatusView struct {
 	Providers  []ProviderView
 }
 
+// ActiveFlowCounts reads the same counters as ClientStatusView without
+// materializing traffic, probe or provider details for the trend sampler.
+func (s *Server) ActiveFlowCounts() (int64, int64) {
+	return s.tcpFlows.Load(), s.counters.UDP.Load()
+}
+
 func (s *Server) ClientStatusView() ClientStatusView {
 	k := s.core
 	up, down, _ := k.reg.Rate()

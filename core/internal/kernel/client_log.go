@@ -11,6 +11,7 @@ import (
 // ClientLogEvent contains only allowlisted facts from a real kernel log call.
 // No original line, free-form error, destination or configuration is retained.
 type ClientLogEvent struct {
+	Detail     *EventDetail
 	Diagnostic *outbound.Diagnostic
 	Time       time.Time
 	Level      string
@@ -77,6 +78,7 @@ func safeClientLog(now time.Time, lv logLevel, line []byte) (ClientLogEvent, boo
 	}
 	e := ClientLogEvent{Time: now, Level: lv.String(), Event: event}
 	if event == "process_attribution_failed" || event == "process_rule_skipped" {
+		var a AttributionEvidence
 		seen := map[string]bool{}
 		for _, field := range strings.Fields(fields) {
 			k, v, ok := strings.Cut(field, "=")
@@ -85,6 +87,12 @@ func safeClientLog(now time.Time, lv logLevel, line []byte) (ClientLogEvent, boo
 			}
 			seen[k] = true
 			switch k {
+			case "network":
+				a.Network = v
+			case "stage":
+				a.Stage = v
+			case "method":
+				a.Method = v
 			case "reason":
 				e.Reason = v
 			case "rule":
@@ -117,7 +125,10 @@ func safeClientLog(now time.Time, lv logLevel, line []byte) (ClientLogEvent, boo
 				return ClientLogEvent{}, false
 			}
 		}
-		return e, ValidAttributionLog(e)
+		if seen["network"] || seen["stage"] || seen["method"] {
+			e.Detail = &EventDetail{Attribution: &a}
+		}
+		return e, ValidAttributionLog(e) && e.Detail.ValidFor(e.Event, e.Code)
 	}
 	if event == "failure" {
 		// All failure reasons are compile-time constants in failureLabels. Never
@@ -134,6 +145,9 @@ func safeClientLog(now time.Time, lv logLevel, line []byte) (ClientLogEvent, boo
 				}
 			}
 		}
+	}
+	if event == "group_switch" || e.Code == "stream_io" {
+		addEventDetail(&e, fields)
 	}
 	return e, true
 }

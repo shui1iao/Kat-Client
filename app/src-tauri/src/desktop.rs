@@ -869,7 +869,16 @@ async fn diagnostics_export(
     }
     let mut reply = diagnostic(&state).await;
     reply.bound_export();
+    // bound_export measures compact bytes. Preserve all retained evidence if
+    // indentation alone would push the file above the dialog's 1 MiB cap.
     let bytes = serde_json::to_vec_pretty(&reply)
+        .and_then(|pretty| {
+            if pretty.len() > 1024 * 1024 {
+                serde_json::to_vec(&reply)
+            } else {
+                Ok(pretty)
+            }
+        })
         .map_err(|_| Error::new("DIAGNOSTIC_FIELD_REJECTED", "无法序列化安全诊断报告"))?;
     let a = app.clone();
     tokio::task::spawn_blocking(move || {

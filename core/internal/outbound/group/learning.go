@@ -37,6 +37,11 @@ func (g *autoGroup) InheritLearning(previous Group) {
 		g.st[i] = s
 	}
 	g.cur, g.curSince, g.cold = old.cur, old.curSince, old.cold
+	if g.cfg.fixed == old.cfg.fixed {
+		g.effective = old.effective
+	} else {
+		g.resetEffectiveLocked()
+	}
 	g.hasRound, g.lastRound = old.hasRound, old.lastRound
 	if old.completeRound {
 		g.markCompleteLocked()

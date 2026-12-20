@@ -203,6 +203,11 @@ func (g *autoGroup) lbPick(src netip.Addr, key string, udp bool, allowed func(in
 	c := g.lbOrderLocked(src, key, udp, now, allowed)
 	if len(c) > 0 {
 		g.cur = c[0]
+		if g.cfg.fixedIndex < 0 {
+			g.effective = g.cur
+		} else if !udp {
+			g.observeFixedLocked(g.cur == g.cfg.fixedIndex, triggerReselect)
+		}
 	}
 	return c
 }

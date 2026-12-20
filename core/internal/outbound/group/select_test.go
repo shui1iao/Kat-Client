@@ -79,11 +79,7 @@ func TestSelectSwitchOnlyAffectsNewConnections(t *testing.T) {
 	if sw := switches(ev); len(sw) != 1 || sw[0] != "a>b" {
 		t.Fatalf("switch events = %v", sw)
 	}
-	for _, e := range ev.all() {
-		if len(e) != 7 || e[1] != "group" || e[2] != "pick" || e[3] != "from" || e[5] != "to" {
-			t.Fatalf("event fields = %v (must be exactly group/from/to)", e)
-		}
-	}
+	assertSwitchEvent(t, ev, 0, "pick", "a", "b", "select", "manual")
 }
 
 func TestSelectUnknownNameError(t *testing.T) {

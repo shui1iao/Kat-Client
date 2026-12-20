@@ -128,8 +128,10 @@ func TestSmartOnlyNewBusinessPerformanceCanPromote(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			c := newFakeClock()
 			dwell := outbound.Duration(30 * time.Second)
-			g := newAuto(t, Options{Type: TypeSmart, Damping: &DampingOptions{MinDwell: &dwell}, Smart: &SmartOptions{Scope: scope}}, members(newFake("a"), newFake("b")), c, nil, nil)
+			ev := &eventLog{}
+			g := newAuto(t, Options{Type: TypeSmart, Damping: &DampingOptions{MinDwell: &dwell}, Smart: &SmartOptions{Scope: scope}}, members(newFake("a"), newFake("b")), c, nil, ev)
 			v2Round(g, c, 300*ms_, 400*ms_)
+			assertSwitchEvent(t, ev, 0, "g", "", "a", "smart", "initial", "after_ms", "300")
 			key := siteKey("business.test", 443, "tcp")
 			g.sites.ensure(key, c.Now(), 0)
 			c.Advance(time.Minute)
@@ -151,6 +153,7 @@ func TestSmartOnlyNewBusinessPerformanceCanPromote(t *testing.T) {
 			if g.Current() != "b" {
 				t.Fatal("real Write/Read performance did not promote", g.gate)
 			}
+			assertSwitchEvent(t, ev, 1, "g", "a", "b", "smart", "passive", "before_ms", "300", "after_ms", "10")
 			if scope == "site" && g.sites.get(key, c.Now()).current != 1 {
 				t.Fatal("site performance did not learn")
 			}

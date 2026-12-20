@@ -203,7 +203,9 @@ func (h *Host) statusLocked() any {
 		bd := readRuntimeMemoryBreakdown()
 		if priv, ws, ok := processMemorySnapshot(); ok {
 			memory = ws
-			bd["private_bytes"] = priv
+			if priv != nil {
+				bd["private_bytes"] = *priv
+			}
 			bd["working_set_bytes"] = ws
 		}
 		ms := h.server.MemoryStats()

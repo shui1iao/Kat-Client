@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/shui1iao/Kat/internal/clientcore"
 )
 
 type process struct {
@@ -46,7 +48,7 @@ func runCore(t *testing.T, exe string) *process {
 	}
 	go func() {
 		s := bufio.NewScanner(out)
-		s.Buffer(make([]byte, 64<<10), (2<<20)+2)
+		s.Buffer(make([]byte, 64<<10), clientcore.MaxFrame+2)
 		for s.Scan() {
 			p.lines <- append([]byte(nil), s.Bytes()...)
 		}
@@ -218,8 +220,20 @@ func TestRealProcessIPCFramesMethodsEOF(t *testing.T) {
 	})
 	t.Run("frame-limit", func(t *testing.T) {
 		p := runCore(t, exe)
-		frame := `{"id":"limit","method":"hello","padding":"` + strings.Repeat("x", 2<<20) + `"}` + "\n"
-		_, _ = io.WriteString(p.in, frame)
+		if clientcore.MaxFrame != 16<<20 {
+			t.Fatal("unexpected IPC contract")
+		}
+		// Use a valid hello padded with legal JSON whitespace. Rejecting an
+		// unknown field would not establish the frame size boundary.
+		const request = `{"id":"limit","method":"hello"}`
+		frame := request + strings.Repeat(" ", clientcore.MaxFrame-len(request))
+		if _, err := io.WriteString(p.in, frame+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		ok(t, p.read(t))
+		if _, err := io.WriteString(p.in, frame+" \n"); err != nil {
+			t.Fatal(err)
+		}
 		r := p.read(t)
 		if string(r["ok"]) != "false" || !bytes.Contains(r["error"], []byte("frame_too_large")) {
 			t.Fatal("oversized frame accepted")

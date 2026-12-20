@@ -1,0 +1,168 @@
+//! Fixed, event-specific facts only. Both IPC pages and persisted entries are
+//! untrusted. Do not pass through arbitrary fields or OS error descriptions.
+use crate::safe_log::LogEntry;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Detail {
+    Stream {
+        inbound: String,
+        outbound: String,
+        direction: String,
+        io_operation: String,
+        category: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        native: Option<u32>,
+        #[serde(default)]
+        drain: bool,
+    },
+    Attribution { network: String, stage: String, method: String },
+    Switch {
+        group_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from_id: Option<u64>,
+        to_id: u64,
+        policy: String,
+        trigger: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before_ms: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after_ms: Option<u32>,
+    },
+}
+
+fn allowed(values: &str, v: &str) -> bool {
+    values.split_ascii_whitespace().any(|known| known == v)
+}
+
+impl Detail {
+    pub fn valid_for(&self, entry: &LogEntry) -> bool {
+        if entry.runtime.is_some() || entry.process.is_some() || entry.tun.is_some() || entry.group.is_some() { return false; }
+        match self {
+            Self::Stream {inbound, outbound, direction, io_operation, category, ..} => {
+                entry.event == "failure" && entry.code.as_deref() == Some("stream_io")
+                && allowed("http socks5 shadowsocks anytls trojan tun unknown", inbound)
+                && allowed("direct socks5 shadowsocks anytls trojan http unknown", outbound)
+                && allowed("upload download response unknown", direction)
+                && allowed("read write close unknown", io_operation)
+                && allowed("unknown timeout canceled eof closed dns nxdomain nodata truncated_tcp tls_certificate tls_handshake authentication_rejected authentication_integrity protocol rejected unsupported os_error busy frame_limit invalid_json read_failed write_failed owner_changed binding_failed runtime_panic runtime_fatal runtime_oom discarded", category)
+            }
+            Self::Attribution {network, stage, method} => {
+                entry.event == "process_rule_skipped" && entry.code.is_none()
+                && allowed("tcp udp unknown", network)
+                && allowed("unknown canceled tuple_busy tuple_timeout owner_table owner_match owner_ambiguous open_process process_time process_alive read_image process_session recheck_table recheck http_origin query service", stage)
+                && allowed("unknown windows_local linux_local tun_tuple http_origin service", method)
+            }
+            Self::Switch {group_id, from_id, to_id, policy, trigger, before_ms, ..} => {
+                let valid_id = |v: u64| (1..(1u64 << 48)).contains(&v);
+                entry.event == "group_switch" && entry.code.is_none() && valid_id(*group_id) && valid_id(*to_id)
+                && from_id.is_none_or(valid_id) && (from_id.is_some() || before_ms.is_none())
+                && allowed("select url-test fallback smart load-balance", policy)
+                && allowed("manual initial probe passive failover reselect fixed unknown", trigger)
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row { seq: u64, detail: Detail }
+
+// Match only within this page, never against a cursor or another core instance.
+// Old cores have no side table; old hosts still see ordinary entries.
+pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
+    let Some(raw) = page.get("details") else { return Ok(()) };
+    let rows = raw.as_array().ok_or(())?;
+    if rows.len() > entries.len() {return Err(())}
+    let mut previous = 0;
+    for row in rows {
+        let Row{seq, detail} = Row::deserialize(row).map_err(|_| ())?;
+        if seq <= previous {return Err(())}
+        let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
+        if entries[i].detail.is_some() || !detail.valid_for(&entries[i]) {return Err(())}
+        entries[i].detail = Some(detail);
+        previous = seq;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryPoint {
+    unix_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    private_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    working_set_bytes: Option<u64>,
+    heap_alloc: u64,
+    goroutines: u64,
+    gc_cycles: u64,
+    active_tcp: u64,
+    active_udp: u64,
+}
+
+pub fn memory_trend(raw: &Value) -> Result<Vec<MemoryPoint>, ()> {
+    let rows = raw.as_array().filter(|v| v.len() <= 288).ok_or(())?;
+    rows.iter().map(|row| {
+        let p = MemoryPoint::deserialize(row).map_err(|_| ())?;
+        if p.unix_ms == 0 || [p.unix_ms, p.heap_alloc, p.goroutines, p.gc_cycles, p.active_tcp, p.active_udp,
+            p.private_bytes.unwrap_or(0), p.working_set_bytes.unwrap_or(0)].iter().any(|v| *v > 9_007_199_254_740_991) {return Err(())}
+        Ok(p)
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::safe_log::core_entries;
+    use serde_json::json;
+
+    #[test]
+    fn strict_page_binding_and_legacy_compatibility() {
+        let mut page = json!({"entries":[
+            {"seq":2,"time":"2026-12-20T15:26:34Z","level":"warn","event":"failure","code":"stream_io"},
+            {"seq":3,"time":"2026-12-20T15:26:35Z","level":"info","event":"group_switch"},
+            {"seq":4,"time":"2026-12-20T15:26:36Z","level":"info","event":"process_rule_skipped","rule":1,"reason":"denied","cause":"local_denied","win32":5}
+        ]});
+        assert!(core_entries(&page).unwrap().iter().all(|e| e.detail.is_none()));
+        page["details"] = json!([
+            {"seq":2,"detail":{"stream":{"inbound":"http","outbound":"direct","direction":"download","io_operation":"read","category":"os_error","native":10060}}},
+            {"seq":3,"detail":{"switch":{"group_id":53,"to_id":8,"policy":"smart","trigger":"initial","after_ms":42}}},
+            {"seq":4,"detail":{"attribution":{"stage":"open_process","method":"windows_local","network":"tcp"}}}
+        ]);
+        let mut reply = crate::diagnostics::DiagnosticReply::new(vec![]);
+        reply.logs(&page);
+        reply.bound_export();
+        let v = serde_json::to_value(reply).unwrap();
+        for i in 0..3 {
+            let stored = &v["core_events"][i];
+            assert_eq!(stored["seq"], page["details"][i]["seq"]);
+            assert!(stored["detail"].is_object());
+        }
+        assert_eq!(v["core_events"][0]["detail"]["stream"]["native"], 10060);
+        for pointer in ["/details/0/detail/stream/category", "/details/1/detail/switch/policy", "/details/2/detail/attribution/method"] {
+            let mut bad = page.clone();
+            *bad.pointer_mut(pointer).unwrap() = json!("private.example");
+            assert!(core_entries(&bad).is_err());
+        }
+        for seq in [1, 2, 4] {
+            let mut bad = page.clone();
+            bad["details"][1]["seq"] = json!(seq);
+            assert!(core_entries(&bad).is_err());
+        }
+        page["details"][1]["detail"]["switch"]["label"] = json!("private");
+        assert!(core_entries(&page).is_err());
+    }
+
+    #[test]
+    fn trend_is_numeric_and_bounded() {
+        let mut point = json!({"unix_ms":1700000000000_u64,"heap_alloc":3,"goroutines":2,"gc_cycles":1,"active_tcp":0,"active_udp":0});
+        assert!(memory_trend(&json!([])).unwrap().is_empty());
+        assert!(memory_trend(&Value::Array(vec![point.clone(); 288])).is_ok());
+        assert!(memory_trend(&Value::Array(vec![point.clone(); 289])).is_err());
+        point["target"] = json!("private");
+        assert!(memory_trend(&json!([point])).is_err());
+    }
+}

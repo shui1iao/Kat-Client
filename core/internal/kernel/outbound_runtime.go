@@ -359,7 +359,7 @@ func (s *Server) decide(ctx context.Context, network string, a Address, src neti
 	if ip, e := netip.ParseAddr(a.Host); e == nil && s.cfg.IPv6Disabled() && ip.Unmap().Is6() {
 		return d, "", direct.ErrIPv6Disabled
 	}
-	lookup, cause := processAttribution(ctx, network, a)
+	lookup, cause, evidence := processAttributionDetails(ctx, network, a)
 	m := route.Metadata{Network: network, Port: a.Port, Source: src, ProcessLookup: lookup, ProcessCause: cause}
 	if _, tun := tunFlowOf(ctx); tun || runtime.GOOS == "windows" && s.cfg.clientIPv6 != nil {
 		m.SkipUnavailableProcess = true
@@ -367,6 +367,14 @@ func (s *Server) decide(ctx context.Context, network string, a Address, src neti
 			fields := []string{"reason", a.Status, "rule", strconv.Itoa(a.Rule), "cause", procattr.SafeCause(a.Cause), "elapsed_ms", strconv.FormatUint(a.ElapsedMS, 10)}
 			if a.Win32 != 0 {
 				fields = append(fields, "win32", strconv.FormatUint(uint64(a.Win32), 10))
+			}
+			if s.cfg.clientLog != nil {
+				stage, method := evidence()
+				transport := network
+				if transport != "tcp" && transport != "udp" {
+					transport = "unknown"
+				}
+				fields = append(fields, "network", transport, "stage", stage, "method", method)
 			}
 			s.event("process_rule_skipped", fields...)
 		}
@@ -658,6 +666,14 @@ func eventLevel(line []byte) logLevel {
 func (s *Server) event(event string, fields ...string) {
 	if strings.HasSuffix(event, "_update_failed") {
 		s.failure(failRuleData, "outbound", -1)
+	}
+	if event == "group_switch" {
+		if s.cfg.clientLog != nil {
+			fields = privateSwitchFields(fields)
+		} else if len(fields) > 6 {
+			// Preserve the original group/from/to line for non-client sinks.
+			fields = fields[:6]
+		}
 	}
 	s.events.emit(time.Now(), event, fields...)
 }

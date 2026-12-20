@@ -89,7 +89,18 @@ var smallRelayBufPool = sync.Pool{
 }
 
 type readOnly struct{ io.Reader }
-type writeOnly struct{ io.Writer }
+type writeOnly struct {
+	io.Writer
+	failed bool
+}
+
+func (w *writeOnly) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if err != nil || n != len(p) {
+		w.failed = true
+	}
+	return n, err
+}
 
 func (s *Server) copy(dst, src net.Conn) error { return s.copyM(dst, src, meter{}) }
 
@@ -99,6 +110,13 @@ const spliceChunk = 64 << 10
 
 // copyM is copy with payload metering: m counts the bytes written to dst.
 func (s *Server) copyM(dst, src net.Conn, m meter) error {
+	_, err := s.copyStream(dst, src, m)
+	return err
+}
+
+// Return the operation only when the copy loop itself observed it. Keep
+// ReadFrom/splice and WriterTo (including WriteBuffers) unwrapped.
+func (s *Server) copyStream(dst, src net.Conn, m meter) (string, error) {
 	if !s.cfg.Limits.DisableFastPath {
 		rawDst, dstAct := unwrapActivity(dst)
 		rawSrc, srcAct := unwrapActivity(src)
@@ -110,7 +128,7 @@ func (s *Server) copyM(dst, src net.Conn, m meter) error {
 				}
 				if m.f == nil && act == nil {
 					_, e := d.ReadFrom(r)
-					return e
+					return "", e
 				}
 				for {
 					// LimitedReader over a TCPConn preserves Linux kernel splice(2)
@@ -123,7 +141,7 @@ func (s *Server) copyM(dst, src net.Conn, m meter) error {
 						}
 					}
 					if e != nil || n < spliceChunk {
-						return e
+						return "", e
 					}
 				}
 			}
@@ -144,14 +162,21 @@ func (s *Server) copyM(dst, src net.Conn, m meter) error {
 				}
 			}
 			_, e := wt.WriteTo(w)
-			return e
+			return "", e
 		}
 	}
 	if s.pool.size <= smallRelayBufSize {
 		b := s.pool.get()
 		defer s.pool.put(b)
-		_, e := io.CopyBuffer(writeOnly{m.writer(dst)}, readOnly{src}, b)
-		return e
+		w := &writeOnly{Writer: m.writer(dst)}
+		_, e := io.CopyBuffer(w, readOnly{src}, b)
+		if w.failed {
+			return "write", e
+		}
+		if e != nil {
+			return "read", e
+		}
+		return "", nil
 	}
 	return copyAdaptive(dst, src, m, s.pool)
 }
@@ -211,11 +236,14 @@ func (w tcpBuffersWriter) WriteBuffers(b *net.Buffers) (int64, error) {
 func (s *Server) relay(ctx context.Context, a, b net.Conn) error {
 	return s.relayIdle(ctx, a, b, s.cfg.Limits.TCPIdle.value())
 }
-func (s *Server) relayIdle(ctx context.Context, a, b net.Conn, idle time.Duration) (result error) {
+func (s *Server) relayIdle(ctx context.Context, a, b net.Conn, idle time.Duration) error {
+	return s.relayResult(ctx, a, b, idle).err
+}
+func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Duration) (result streamResult) {
 	observedStart := time.Now()
 	defer func() {
-		if !quietFailure(result) {
-			s.runtimeFailure(ctx, "relay", "unknown", result, observedStart)
+		if !quietFailure(result.err) {
+			s.runtimeFailure(ctx, "relay", "unknown", result.err, observedStart)
 		}
 	}()
 	if idle > 0 {
@@ -257,55 +285,58 @@ func (s *Server) relayIdle(ctx context.Context, a, b net.Conn, idle time.Duratio
 		b = &activityStream{b, &last}
 	}
 
-	done := make(chan error, 2)
+	done := make(chan streamResult, 2)
+	var draining atomic.Bool
 	up, down := meters(ctx)
-	transfer := func(dst, src net.Conn, m meter) {
-		e := s.copyM(dst, src, m)
+	transfer := func(dst, src net.Conn, m meter, direction string) {
+		op, e := s.copyStream(dst, src, m)
 		if e == nil {
-			e = closeWrite(dst)
+			op, e = "close", closeWrite(dst)
 		}
-		done <- e
+		// Sample here: a second result already queued before the drain
+		// deadlines were requested is not evidence of a drain failure.
+		done <- streamResult{err: e, direction: direction, op: op, drain: e != nil && draining.Load()}
 	}
 	// a is the client side, b the target: b->a is download, a->b upload.
-	go transfer(a, b, down)
-	go transfer(b, a, up)
-	var err error
+	go transfer(a, b, down, "download")
+	go transfer(b, a, up, "upload")
 	select {
-	case err = <-done:
+	case result = <-done:
 	case <-ctx.Done():
 		a.Close()
 		b.Close()
 		<-done
 		<-done
-		return ctx.Err()
+		return streamResult{err: ctx.Err()}
 	}
-	if err != nil {
+	if result.err != nil {
 		a.Close()
 		b.Close()
 	} else {
 		deadline := time.Now().Add(s.cfg.Limits.DrainTimeout.value())
+		draining.Store(true)
 		a.SetDeadline(deadline)
 		b.SetDeadline(deadline)
 	}
 	select {
-	case e := <-done:
-		if err == nil && !quietFailure(e) {
-			err = e
+	case second := <-done:
+		if result.err == nil && !quietFailure(second.err) {
+			result = second
 		}
 	case <-ctx.Done():
 		a.Close()
 		b.Close()
 		<-done
-		err = ctx.Err()
+		result = streamResult{err: ctx.Err(), drain: draining.Load()}
 	}
-	return err
+	return result
 }
 
 // copyAdaptive starts with the full pool buffer (preserving single-write bulk
 // framing such as 64 KiB SS2022 records) and demotes idle/small-frame streams
 // (<= 4 KiB read) to an 8 KiB pooled buffer while blocked in Read, promoting
 // immediately back to the full buffer as soon as a read fills 8 KiB.
-func copyAdaptive(dst, src net.Conn, m meter, pool *bufferPool) error {
+func copyAdaptive(dst, src net.Conn, m meter, pool *bufferPool) (string, error) {
 	w := m.writer(dst)
 	large := pool.get()
 	var smallPtr *[]byte
@@ -324,17 +355,17 @@ func copyAdaptive(dst, src net.Conn, m meter, pool *bufferPool) error {
 		if nr > 0 {
 			nw, ew := w.Write(cur[:nr])
 			if ew != nil {
-				return ew
+				return "write", ew
 			}
 			if nr != nw {
-				return io.ErrShortWrite
+				return "write", io.ErrShortWrite
 			}
 		}
 		if er != nil {
 			if er == io.EOF {
-				return nil
+				return "", nil
 			}
-			return er
+			return "read", er
 		}
 		if large != nil && nr <= smallRelayDemoteThresh {
 			pool.put(large)

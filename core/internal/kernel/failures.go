@@ -93,7 +93,7 @@ func newFailureLog() *failureLog {
 
 // Each fixed category emits at most once per five seconds per server. Suppressed
 // occurrences are reported on that category's next emission; no timer or worker.
-func (l *failureLog) emit(k failureKind, protocol string, inbound int, now time.Time) {
+func (l *failureLog) emit(k failureKind, protocol string, inbound int, now time.Time, stream ...streamFailure) {
 	if l == nil || k >= failureKinds {
 		return
 	}
@@ -107,6 +107,7 @@ func (l *failureLog) emit(k failureKind, protocol string, inbound int, now time.
 		b.suppressed.Add(1)
 		return
 	}
+	inKind := protocol
 	switch protocol {
 	case "shadowsocks", "anytls", "socks5", "trojan", "udp", "outbound":
 	default:
@@ -116,7 +117,11 @@ func (l *failureLog) emit(k failureKind, protocol string, inbound int, now time.
 		inbound = -1
 	}
 	suppressed := b.suppressed.Swap(0)
-	line := fmt.Appendf(nil, "kat event=failure %s protocol=%s inbound=%d suppressed=%d\n", failureLabels[k], protocol, inbound, suppressed)
+	line := fmt.Appendf(nil, "kat event=failure %s protocol=%s inbound=%d suppressed=%d", failureLabels[k], protocol, inbound, suppressed)
+	if k == failTCPIO && len(stream) == 1 {
+		line = stream[0].appendFields(line, inKind)
+	}
+	line = append(line, '\n')
 	if l.write != nil {
 		if e := l.write(line); e != nil {
 			b.suppressed.Add(suppressed + 1)
@@ -132,11 +137,14 @@ func (l *failureLog) shutdown() {
 		})
 	}
 }
-func (s *Server) failure(k failureKind, protocol string, inbound int) {
+func (s *Server) failure(k failureKind, protocol string, inbound int, stream ...streamFailure) {
 	if s.ctx != nil && s.ctx.Err() != nil {
 		return
 	}
-	s.failures.emit(k, protocol, inbound, time.Now())
+	if s.cfg.clientLog == nil {
+		stream = nil // Keep the server/CLI failure line unchanged.
+	}
+	s.failures.emit(k, protocol, inbound, time.Now(), stream...)
 }
 func quietFailure(e error) bool {
 	return e == nil || errors.Is(e, io.EOF) || errors.Is(e, net.ErrClosed) || errors.Is(e, os.ErrClosed) || errors.Is(e, context.Canceled) || errors.Is(e, io.ErrClosedPipe) || errors.Is(e, syscall.ECONNRESET) || errors.Is(e, syscall.ECONNABORTED) || errors.Is(e, syscall.EPIPE)

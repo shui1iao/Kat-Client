@@ -14,7 +14,7 @@ var tupleSlots = make(chan struct{}, 4)
 // while forwarding receives unknown within budget.
 func LookupTuple(ctx context.Context, q Query) Identity {
 	if ctx.Err() != nil {
-		return unavailableIdentity("unknown")
+		return CanceledIdentity()
 	}
 	if id, ok := cachedUDPTuple(q); ok {
 		return id
@@ -27,12 +27,12 @@ func LookupTuple(ctx context.Context, q Query) Identity {
 }
 func budgetTuple(ctx context.Context, q Query, lookup func(context.Context, Query) Identity) Identity {
 	if ctx.Err() != nil {
-		return unavailableIdentity("unknown")
+		return CanceledIdentity()
 	}
 	select {
 	case tupleSlots <- struct{}{}:
 	default:
-		return unavailableIdentity("unknown")
+		return unavailableIdentity("unknown").at(stageTupleBusy)
 	}
 	child, cancel := context.WithTimeout(ctx, tupleBudget)
 	defer cancel()
@@ -46,5 +46,8 @@ func budgetTuple(ctx context.Context, q Query, lookup func(context.Context, Quer
 		}
 	case <-child.Done():
 	}
-	return unavailableIdentity("unknown")
+	if ctx.Err() != nil {
+		return CanceledIdentity()
+	}
+	return unavailableIdentity("unknown").at(stageTupleTimeout)
 }

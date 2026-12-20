@@ -9,6 +9,7 @@ pub mod crash_private;
 pub mod crypto_io;
 #[cfg(all(windows, feature = "desktop"))]
 pub mod desktop;
+mod diagnostic_detail;
 pub mod diagnostics;
 pub mod document;
 pub mod document_files;

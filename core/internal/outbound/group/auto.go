@@ -77,8 +77,10 @@ type autoGroup struct {
 	st              []memberState
 	cur             int
 	curSince        time.Time
-	cold            bool        // no probe round has completed yet
-	pending         [][2]string // switch events to emit after unlocking
+	cold            bool          // no probe round has completed yet
+	effective       int           // last group-level choice, independent of the automatic standby (cur)
+	fixedOwnHealth  bool          // last real eligibility check ruled out a nested health source
+	pending         []switchEvent // switch events to emit after unlocking
 
 	firstReady       chan struct{} // URLTest: full round; Smart: successful full bootstrap
 	firstReadyClosed bool
@@ -108,6 +110,7 @@ func newAutoGroup(c config, ms []outbound.Outbound, events outbound.EventSink, h
 		cfg: c, members: ms, events: events, clk: h.clk, probe: h.probe,
 		st: make([]memberState, len(ms)), cold: true, firstReady: make(chan struct{}), fastReady: make(chan struct{}),
 	}
+	g.resetEffectiveLocked()
 	g.curSince = g.clk.Now()
 	g.gate.reset()
 	g.random = defaultRandom
@@ -138,17 +141,20 @@ func (g *autoGroup) Current() string {
 	g.mu.Lock()
 	defer g.unlock()
 	if i, ok := g.fixedHealthyLocked(); ok {
+		g.observeFixedLocked(true, triggerReselect)
 		return g.cfg.members[i]
 	}
 	if g.cfg.kind == TypeSmart && g.cold && g.cfg.fixed == "" {
 		return "" // no automatic selection before a valid full bootstrap
 	}
 	if g.cfg.kind == TypeURLTest && (g.cold || !g.fallbackUpLocked(g.cur)) {
-		g.urlTestReevalLocked(g.clk.Now())
+		g.urlTestReevalLocked(g.clk.Now(), triggerReselect)
 	}
 	if (g.cfg.kind == TypeFallback) || (g.cfg.kind == TypeLoadBalance && g.cfg.fixed != "" && !g.fallbackUpLocked(g.cur)) {
-		g.switchToLocked(g.fallbackPickLocked(), g.clk.Now())
+		i, trigger := g.fallbackPickLocked(triggerReselect)
+		g.switchToLocked(i, g.clk.Now(), trigger)
 	}
+	g.observeFixedLocked(false, triggerReselect)
 	return g.cfg.members[g.cur]
 }
 
@@ -159,21 +165,107 @@ func (g *autoGroup) unlock() {
 	g.pending = nil
 	g.mu.Unlock()
 	for _, e := range ev {
-		emitSwitch(g.events, g.cfg.name, e[0], e[1])
+		emitSwitch(g.events, e)
 	}
 }
 
-func (g *autoGroup) switchToLocked(i int, now time.Time) {
-	from := g.cfg.members[g.cur]
-	if g.cfg.kind == TypeSmart && g.cold && g.cfg.fixed == "" {
-		from = ""
+// A correlated failure can advance probeAt while preserving probeOK and the
+// previous latency. Require a matching success, not just optimistic health.
+func (g *autoGroup) switchProbeMSLocked(i int, at time.Time) int64 {
+	s := &g.st[i]
+	if !s.probed || !s.probeOK || s.recovery.down || s.probeAt.IsZero() {
+		return 0
 	}
-	if i == g.cur && from != "" {
+	if len(s.samples) == 0 || !s.samples[len(s.samples)-1].at.Equal(s.probeAt) {
+		return 0
+	}
+	// Expire when due for refresh, capped at the stability window's upper bound.
+	if age := at.Sub(s.probeAt); age < 0 || age >= min(g.cfg.interval, 30*time.Minute) {
+		return 0
+	}
+	// Smart's stability samples may use cold latency; report the displayed
+	// probe measurement, never a score, median, or business response time.
+	return s.probeLat.Milliseconds()
+}
+
+// A healthy preference overrides cur. Do not call fallbackUpLocked here: it
+// can advance recovery and consult child groups. Keep selection and its
+// timestamps exactly as before, even when only the standby changes.
+func (g *autoGroup) switchToLocked(i int, now time.Time, trigger switchTrigger) {
+	if i == g.cur && !(g.cfg.kind == TypeSmart && g.cold && g.cfg.fixed == "") {
 		return
 	}
-	g.pending = append(g.pending, [2]string{from, g.cfg.members[i]})
 	g.cur, g.curSince = i, now
 	g.gate.reset()
+	if fixed := g.cfg.fixedIndex; fixed < 0 {
+		g.recordEffectiveLocked(i, trigger)
+	} else if (!g.cfg.head || g.fixedOwnHealth) && g.st[fixed].probed && !g.st[fixed].probeOK {
+		g.observeFixedLocked(false, trigger)
+	}
+}
+
+func (g *autoGroup) resetEffectiveLocked() {
+	g.effective = g.cur
+	if g.cfg.fixedIndex >= 0 {
+		g.effective = g.cfg.fixedIndex
+	} else if g.cfg.kind == TypeSmart && g.cold && g.cfg.fixed == "" {
+		g.effective = -1
+	}
+}
+
+// Use eligibility already resolved by Current, Snapshot or candidate selection,
+// not a site-specific retry or an individual UDP destination.
+func (g *autoGroup) observeFixedLocked(up bool, trigger switchTrigger) {
+	fixed := g.cfg.fixedIndex
+	if fixed < 0 {
+		return
+	}
+	if up {
+		g.recordEffectiveLocked(fixed, trigger)
+		return
+	}
+	if g.effective == fixed {
+		trigger = triggerFailover
+	} else if g.cfg.kind == TypeLoadBalance {
+		// Per-destination rotation does not constitute a group switch.
+		g.effective = g.cur
+		return
+	}
+	g.recordEffectiveLocked(g.cur, trigger)
+}
+
+// On a completed probe decision, an ordinary leaf's own result is decisive.
+// Nested health can override a parent's sample; wait for real selection rather
+// than walk that graph again. Likewise do not advance a pending cooldown.
+func (g *autoGroup) observeProbeLocked() {
+	i := g.cfg.fixedIndex
+	if i < 0 {
+		return
+	}
+	if g.cfg.head && !g.fixedOwnHealth {
+		return
+	}
+	s := &g.st[i]
+	if !s.probed || s.probeOK && (s.recovery.down || s.consec != 0) {
+		return
+	}
+	g.observeFixedLocked(s.probeOK, triggerProbe)
+}
+
+func (g *autoGroup) recordEffectiveLocked(i int, trigger switchTrigger) {
+	prev := g.effective
+	if prev == i {
+		return
+	}
+	g.effective = i
+	e := switchEvent{group: g.cfg.name, to: g.cfg.members[i], policy: g.cfg.kind, trigger: trigger}
+	at := g.clk.Now()
+	if prev >= 0 {
+		e.from = g.cfg.members[prev]
+		e.beforeMS = g.switchProbeMSLocked(prev, at)
+	}
+	e.afterMS = g.switchProbeMSLocked(i, at)
+	g.pending = append(g.pending, e)
 }
 
 // ---- lifecycle and probe scheduling ----
@@ -374,6 +466,11 @@ func (g *autoGroup) notifyFastReadyLocked() {
 }
 
 func (g *autoGroup) startupSelectBestLocked(now time.Time) {
+	defer g.observeProbeLocked()
+	trigger := triggerProbe
+	if g.cold {
+		trigger = triggerInitial
+	}
 	switch g.cfg.kind {
 	case TypeURLTest:
 		best := -1
@@ -384,7 +481,7 @@ func (g *autoGroup) startupSelectBestLocked(now time.Time) {
 		}
 		if best >= 0 {
 			g.cold = false
-			g.switchToLocked(best, now)
+			g.switchToLocked(best, now, trigger)
 			g.notifyFastReadyLocked()
 		}
 	case TypeSmart:
@@ -395,7 +492,7 @@ func (g *autoGroup) startupSelectBestLocked(now time.Time) {
 			}
 		}
 		if best >= 0 {
-			g.switchToLocked(best, now)
+			g.switchToLocked(best, now, trigger)
 			g.cold = false
 			g.notifyFastReadyLocked()
 			for _, e := range g.sitesElementsLocked() {
@@ -406,7 +503,8 @@ func (g *autoGroup) startupSelectBestLocked(now time.Time) {
 			}
 		}
 	case TypeFallback:
-		g.switchToLocked(g.fallbackPickLocked(), now)
+		i, cause := g.fallbackPickLocked(triggerProbe)
+		g.switchToLocked(i, now, cause)
 	}
 }
 
@@ -492,12 +590,13 @@ func (g *autoGroup) retryStartup() {
 // ---- selection ----
 
 // reevaluateLocked recomputes the group-level current member.
-func (g *autoGroup) reevaluateLocked(now time.Time) {
+func (g *autoGroup) reevaluateLocked(now time.Time, trigger switchTrigger) {
 	switch g.cfg.kind {
 	case TypeURLTest:
-		g.urlTestReevalLocked(now)
+		g.urlTestReevalLocked(now, trigger)
 	case TypeFallback:
-		g.switchToLocked(g.fallbackPickLocked(), now)
+		i, cause := g.fallbackPickLocked(trigger)
+		g.switchToLocked(i, now, cause)
 	case TypeSmart:
 		g.smartReevalLocked(now, false)
 	}
@@ -513,7 +612,7 @@ func (g *autoGroup) urlTestCostLocked(i int, now time.Time) float64 {
 	return ms(g.st[i].probeLat) * g.cfg.priority[i]
 }
 
-func (g *autoGroup) urlTestReevalLocked(now time.Time) {
+func (g *autoGroup) urlTestReevalLocked(now time.Time, trigger switchTrigger) {
 	best := -1
 	for i, s := range g.st {
 		if s.probeOK && g.fallbackUpLocked(i) && (best < 0 || g.urlTestCostLocked(i, now) < g.urlTestCostLocked(best, now)) {
@@ -525,11 +624,11 @@ func (g *autoGroup) urlTestReevalLocked(now time.Time) {
 	}
 	if g.cold {
 		g.cold = false
-		g.switchToLocked(best, now)
+		g.switchToLocked(best, now, triggerInitial)
 		return
 	}
 	if !g.fallbackUpLocked(g.cur) || !g.st[g.cur].probeOK {
-		g.switchToLocked(best, now)
+		g.switchToLocked(best, now, triggerFailover)
 		g.gate.reset()
 		return
 	}
@@ -538,14 +637,14 @@ func (g *autoGroup) urlTestReevalLocked(now time.Time) {
 	}
 	if !g.cfg.hasDamping {
 		if best != g.cur && g.urlTestCostLocked(g.cur, now)-g.urlTestCostLocked(best, now) > ms(g.cfg.tolerance) {
-			g.switchToLocked(best, now)
+			g.switchToLocked(best, now, trigger)
 		}
 		return
 	}
 	_, a := g.medianLocked(g.cur, now)
 	_, b := g.medianLocked(best, now)
 	if g.gateLocked(&g.gate, g.cur, best, g.comparisonCostLocked(g.cur, now), g.comparisonCostLocked(best, now), a >= 3 && b >= 3, g.curSince, now, g.memberEvidenceLocked(g.cur, nil), g.memberEvidenceLocked(best, nil)) {
-		g.switchToLocked(best, now)
+		g.switchToLocked(best, now, trigger)
 	}
 }
 func (g *autoGroup) fallbackUpLocked(i int) bool {
@@ -560,6 +659,9 @@ func (g *autoGroup) fallbackUpLocked(i int) bool {
 		if nested, ok := g.members[i].(interface{ ClientHealth() (bool, time.Time) }); ok {
 			alive, at = nested.ClientHealth()
 			known = true
+		}
+		if i == g.cfg.fixedIndex {
+			g.fixedOwnHealth = !known
 		}
 		if known && (!s.probed || !s.probeAt.After(at)) {
 			if at.IsZero() {
@@ -606,13 +708,21 @@ func (g *autoGroup) fallbackUpLocked(i int) bool {
 // fallback: first member (in order) whose last probe succeeded (or that was
 // not probed yet) and that has not failed fallbackFailLimit real connections
 // in a row; the first member when none qualifies.
-func (g *autoGroup) fallbackPickLocked() int {
+func (g *autoGroup) fallbackPickLocked(trigger switchTrigger) (int, switchTrigger) {
+	// Load-balance enters this path only after testing the current member
+	// down. Otherwise use the existing scan, not an extra health callback.
+	if g.cfg.kind == TypeLoadBalance {
+		trigger = triggerFailover
+	}
 	for i := range g.st {
 		if g.fallbackUpLocked(i) {
-			return i
+			return i, trigger
+		}
+		if i == g.cur {
+			trigger = triggerFailover
 		}
 	}
-	return 0
+	return 0, trigger
 }
 
 // fallbackIndependentRoundLocked rejects duplicate, overlapping, partial and
@@ -664,6 +774,7 @@ func (g *autoGroup) scheduleFallbackConfirmationLocked() {
 // maxAttempts entries); udp restricts it to UDP-capable members.
 func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int {
 	fixed, fixedOK := g.fixedHealthyLocked()
+	g.observeFixedLocked(fixedOK, triggerReselect)
 	if udp && fixedOK && !g.members[fixed].UDP() {
 		fixedOK = false
 	}
@@ -861,7 +972,7 @@ func (g *autoGroup) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, e
 	g.mu.Lock()
 	now := g.clk.Now()
 	g.useLocked(now)
-	g.reevaluateLocked(now)
+	g.reevaluateLocked(now, triggerReselect)
 	cands := g.candidatesLocked(dst.Host, false, now)
 	g.unlock()
 	var errs []error
@@ -909,7 +1020,7 @@ func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, erro
 	g.mu.Lock()
 	now := g.clk.Now()
 	g.useLocked(now)
-	g.reevaluateLocked(now)
+	g.reevaluateLocked(now, triggerReselect)
 	cands := g.candidatesLocked("", true, now)
 	g.unlock()
 	if len(cands) == 0 {
@@ -982,7 +1093,7 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 				s.observationEpoch++
 				s.probed = true
 				s.probeOK = false
-				g.reevaluateLocked(now)
+				g.reevaluateLocked(now, triggerPassive)
 			}
 			s.failTimes = nil
 			g.triggerRoundLocked()
@@ -1027,7 +1138,7 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 		if host != "" {
 			g.sites.record(host, i, false, now, g.cur)
 		}
-		g.reevaluateLocked(now)
+		g.reevaluateLocked(now, triggerPassive)
 	}
 }
 
@@ -1042,7 +1153,7 @@ func (g *autoGroup) realSuccess(i int, host string, ttfb time.Duration, hasTTFB 
 	case TypeFallback:
 		g.st[i].consec = 0
 		g.st[i].failTimes = nil
-		g.reevaluateLocked(now)
+		g.reevaluateLocked(now, triggerPassive)
 		return
 	case TypeLoadBalance:
 		g.st[i].healthAt = now
@@ -1073,17 +1184,20 @@ func (g *autoGroup) Snapshot() Snapshot {
 	defer g.unlock()
 	now := g.clk.Now()
 	if g.cfg.kind == TypeURLTest && (g.cold || !g.fallbackUpLocked(g.cur)) {
-		g.urlTestReevalLocked(now)
+		g.urlTestReevalLocked(now, triggerReselect)
 	}
 	if (g.cfg.kind == TypeFallback) || (g.cfg.kind == TypeLoadBalance && g.cfg.fixed != "" && !g.fallbackUpLocked(g.cur)) {
-		g.switchToLocked(g.fallbackPickLocked(), now)
+		i, trigger := g.fallbackPickLocked(triggerReselect)
+		g.switchToLocked(i, now, trigger)
 	}
 	s := Snapshot{Name: g.cfg.name, Type: g.cfg.kind, Current: g.cfg.members[g.cur], Fixed: g.cfg.fixed}
 	if g.cfg.kind == TypeSmart && g.cold && g.cfg.fixed == "" {
 		s.Current = ""
 	}
 	if g.cfg.fixed != "" {
-		if i, ok := g.fixedHealthyLocked(); ok {
+		i, ok := g.fixedHealthyLocked()
+		g.observeFixedLocked(ok, triggerReselect)
+		if ok {
 			s.Current = g.cfg.members[i]
 		}
 	}
@@ -1270,6 +1384,7 @@ func (g *autoGroup) SetFixed(name string) error {
 	}
 	g.cfg.fixed = name
 	g.cfg.fixedIndex = i
+	g.fixedOwnHealth = false
 	g.gate.reset()
 	g.rankAt = time.Time{}
 	g.hardDirty = true
@@ -1279,7 +1394,12 @@ func (g *autoGroup) SetFixed(name string) error {
 	}
 	g.challengeActive = false
 	if i >= 0 && g.fallbackUpLocked(i) {
-		g.switchToLocked(i, g.clk.Now())
+		g.switchToLocked(i, g.clk.Now(), triggerFixed)
+		g.recordEffectiveLocked(i, triggerFixed)
+	} else if i < 0 && g.cfg.kind == TypeSmart && g.cold {
+		g.effective = -1 // no automatic selection until bootstrap
+	} else {
+		g.recordEffectiveLocked(g.cur, triggerReselect)
 	}
 	return nil
 }

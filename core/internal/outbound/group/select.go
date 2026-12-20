@@ -47,9 +47,10 @@ func (g *selectGroup) Select(name string) error {
 		g.mu.Lock()
 		old := g.sel
 		g.sel = i
+		e := switchEvent{group: g.cfg.name, from: g.cfg.members[old], to: name, policy: TypeSelect, trigger: triggerManual}
 		g.mu.Unlock()
 		if old != i {
-			emitSwitch(g.events, g.cfg.name, g.cfg.members[old], name)
+			emitSwitch(g.events, e)
 		}
 		return nil
 	}

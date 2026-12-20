@@ -102,18 +102,18 @@ func (g *autoGroup) medianLocked(i int, now time.Time) (time.Duration, int) {
 	}
 	return vals[len(vals)/2], len(vals)
 }
-func (g *autoGroup) addProbeLocked(i int, r ProbeSample) {
+func (g *autoGroup) addProbeLocked(i int, r ProbeSample) bool {
 	// Admission/dependency failures never observed a target. This guard also
 	// covers the recovery path, which does not go through acceptSamplesLocked.
 	if r.At.IsZero() {
-		return
+		return false
 	}
 	s := &g.st[i]
 	if r.versioned && r.observationEpoch != s.observationEpoch {
-		return
+		return false
 	}
 	if !r.Started.IsZero() && r.Started.Before(s.healthAt) {
-		return
+		return false
 	}
 	g.hardDirty = true
 	s.observationEpoch++
@@ -160,6 +160,7 @@ func (g *autoGroup) addProbeLocked(i int, r ProbeSample) {
 		s.epoch = r.At
 		s.openUntil = time.Time{}
 	}
+	return true
 }
 
 // The evidence set is committed atomically, including manual rounds. Partial
@@ -243,12 +244,13 @@ func (g *autoGroup) acceptSamplesLocked(results []ProbeSample) {
 			g.smartProbeReevalLocked(now)
 			g.reevaluateSitesProbeLocked(now)
 		} else {
-			g.reevaluateLocked(now)
+			g.reevaluateLocked(now, triggerProbe)
 			if g.cfg.kind == TypeSmart {
 				g.reevaluateSitesLocked(now)
 			}
 		}
 	}
+	g.observeProbeLocked()
 	g.scheduleChallengeLocked(now)
 }
 

@@ -441,9 +441,7 @@ func (s *Server) handle(raw net.Conn, in Inbound) {
 		defer out.Close()
 		if !responded {
 			if e = req.respond(c, out.LocalAddr(), true); e != nil {
-				if !quietFailure(e) {
-					s.failure(failTCPIO, in.Protocol, in.logIndex)
-				}
+				s.tcpFailure(in.Protocol, in.logIndex, f, streamResult{err: e, direction: "response", op: "write"})
 				return
 			}
 		}
@@ -453,19 +451,21 @@ func (s *Server) handle(raw net.Conn, in Inbound) {
 		}
 		failureStage = "relay"
 		// fctx is s.ctx plus values (and, with details, a per-connection cancel).
-		e = s.relay(fctx, c, out)
-	} else {
-		if req.Context == nil {
-			req.Context = ctx
+		result := s.relayResult(fctx, c, out, s.cfg.Limits.TCPIdle.value())
+		e = result.err
+		// The outer e holds the successful SOCKS parse, not this relay's
+		// result. Observe it in scope for the client only; ordinary servers
+		// did not emit a warning for this branch.
+		if s.cfg.clientLog != nil {
+			s.tcpFailure(in.Protocol, in.logIndex, f, result)
 		}
-		e = s.serveUDP(c, req)
+		return
 	}
-	if !quietFailure(e) {
-		if req.Command == 1 {
-			s.failure(failTCPIO, in.Protocol, in.logIndex)
-		} else {
-			s.failure(failUDPIO, in.Protocol, in.logIndex)
-		}
+	if req.Context == nil {
+		req.Context = ctx
+	}
+	if e = s.serveUDP(c, req); !quietFailure(e) {
+		s.failure(failUDPIO, in.Protocol, in.logIndex)
 	}
 }
 func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error) {

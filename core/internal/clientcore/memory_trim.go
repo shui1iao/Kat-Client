@@ -8,6 +8,7 @@ import (
 	"runtime/metrics"
 	"sort"
 	"strings"
+	"time"
 
 	anytlsout "github.com/shui1iao/Kat/internal/outbound/anytls"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
@@ -66,6 +67,7 @@ type heapTopSite struct {
 }
 
 type heapTopReply struct {
+	MemoryTrend       []memoryPoint `json:"memory_trend"`
 	MemProfileRate    int           `json:"mem_profile_rate"`
 	TotalInUseBytes   int64         `json:"total_inuse_bytes"`
 	TotalInUseObjects int64         `json:"total_inuse_objects"`
@@ -176,6 +178,7 @@ func collectHeapTop() heapTopReply {
 		top = top[:25]
 	}
 	return heapTopReply{
+		MemoryTrend:       []memoryPoint{},
 		MemProfileRate:    runtime.MemProfileRate,
 		TotalInUseBytes:   totalBytes,
 		TotalInUseObjects: totalObjects,
@@ -187,7 +190,11 @@ func (h *Host) getHeapTop(params json.RawMessage) (any, *Error) {
 	if e := decodeParams(params, &struct{}{}); e != nil {
 		return nil, e
 	}
-	return collectHeapTop(), nil
+	reply := collectHeapTop()
+	h.mu.Lock()
+	reply.MemoryTrend = h.trend.snapshot(time.Now())
+	h.mu.Unlock()
+	return reply, nil
 }
 
 // TrimMemory releases idle pooled buffers across the active kernel generation,

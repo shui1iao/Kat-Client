@@ -86,7 +86,10 @@ func Lookup(ctx context.Context, q Query) Identity {
 		if id, ok := httpIdentity(ctx, q); ok && q.Network == "tcp" {
 			return id
 		}
-		return unavailableIdentity("unknown")
+		if q.Network == "tcp" {
+			return unavailableIdentity("unknown").at(stageHTTPOrigin)
+		}
+		return ownerFailure("unknown")
 	}
 	if q.Network == "tcp" && control.Source == q.Source && control.Destination == q.Destination {
 		return ctl
@@ -96,39 +99,48 @@ func Lookup(ctx context.Context, q Query) Identity {
 
 func lookupLocal(ctx context.Context, q Query) Identity {
 	if ctx.Err() != nil {
-		return unavailableIdentity("unknown")
+		return CanceledIdentity()
 	}
 	if !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() || q.Source.Addr().Zone() != "" {
-		return unavailableIdentity("unsupported")
+		return unavailableIdentity("unsupported").at(stageOwnerTable)
 	}
 	if q.Network != "tcp" && q.Network != "udp" {
-		return unavailableIdentity("unsupported")
+		return unavailableIdentity("unsupported").at(stageOwnerTable)
 	}
 	if q.Network == "tcp" && (!q.Destination.IsValid() || q.Destination.Port() == 0) {
-		return unavailableIdentity("unsupported")
+		return unavailableIdentity("unsupported").at(stageOwnerTable)
 	}
 
 	inode, status := findSocketInode(ctx, q)
 	if status != "known" {
-		return unavailableIdentity(status)
+		if status == "denied" {
+			return unavailableIdentity(status).at(stageOwnerTable)
+		}
+		if status == "unknown" && ctx.Err() != nil {
+			return CanceledIdentity()
+		}
+		return ownerFailure(status)
 	}
 
 	pid, pidStatus := findPIDByInode(ctx, inode)
 	if pidStatus != "known" {
-		return unavailableIdentity(pidStatus)
+		if pidStatus == "unknown" && ctx.Err() != nil {
+			return CanceledIdentity()
+		}
+		return ownerFailure(pidStatus)
 	}
 
 	id, ok := readProcessIdentity(pid)
 	if !ok {
-		return unavailableIdentity("changed")
+		return id
 	}
 
 	inode2, status2 := findSocketInode(ctx, q)
 	if status2 != "known" || inode2 != inode {
-		return unavailableIdentity("changed")
+		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	if stamp2, ok := readProcStartTime(pid); !ok || stamp2 != id.Stamp {
-		return unavailableIdentity("changed")
+		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	return id
 }
@@ -361,7 +373,7 @@ func readProcessIdentity(pid uint32) (Identity, bool) {
 	pidStr := strconv.FormatUint(uint64(pid), 10)
 	stamp, ok := readProcStartTime(pid)
 	if !ok || stamp == 0 {
-		return Identity{}, false
+		return unavailableIdentity("changed").at(stageProcessTime), false
 	}
 	var path, name string
 	if exe, err := os.Readlink("/proc/" + pidStr + "/exe"); err == nil && exe != "" {
@@ -377,7 +389,7 @@ func readProcessIdentity(pid uint32) (Identity, bool) {
 		}
 	}
 	if name == "" || name == "." || strings.ContainsAny(name, `/\`) {
-		return Identity{}, false
+		return unavailableIdentity("changed").at(stageReadImage), false
 	}
 	return Identity{
 		Name:   name,

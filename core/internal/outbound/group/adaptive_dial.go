@@ -59,7 +59,7 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 	g.mu.Lock()
 	now := g.clk.Now()
 	g.useLocked(now)
-	g.reevaluateLocked(now)
+	g.reevaluateLocked(now, triggerReselect)
 	priorFlight := g.siteFlightSeq
 	cands := g.candidatesLocked(key, false, now)
 	var flight uint64
@@ -282,7 +282,7 @@ func (g *autoGroup) smartAttemptFailure(i int, key string, proxy bool) {
 	g.sites.record(key, i, false, now, g.cur)
 	e := g.sites.get(key, now)
 	e.recs[i].quality.result(false, now, true)
-	g.reevaluateLocked(now)
+	g.reevaluateLocked(now, triggerPassive)
 	g.siteReevalLocked(e, now, false)
 	g.scheduleRecoveryLocked(i, now)
 }

@@ -35,6 +35,7 @@ type EventContext struct {
 	Suppressed  uint64  `json:"suppressed"`
 }
 type LogEntry struct {
+	detail  *kernel.EventDetail
 	Runtime *outbound.Diagnostic `json:"runtime,omitempty"`
 	Meta    *EventContext        `json:"meta,omitempty"`
 	Seq     uint64               `json:"seq"`
@@ -48,11 +49,19 @@ type LogEntry struct {
 	Cause   string               `json:"cause,omitempty"`
 	Win32   uint32               `json:"win32,omitempty"`
 }
+
+// Keep entries compatible with previous desktop hosts that deny unknown
+// entry fields. Evidence travels only alongside its matching page and seq.
+type LogDetail struct {
+	Seq    uint64              `json:"seq"`
+	Detail *kernel.EventDetail `json:"detail"`
+}
 type LogsReply struct {
-	Instance uint64     `json:"instance"`
-	Entries  []LogEntry `json:"entries"`
-	NextSeq  uint64     `json:"next_seq"`
-	Dropped  uint64     `json:"dropped"`
+	Details  []LogDetail `json:"details,omitempty"`
+	Instance uint64      `json:"instance"`
+	Entries  []LogEntry  `json:"entries"`
+	NextSeq  uint64      `json:"next_seq"`
+	Dropped  uint64      `json:"dropped"`
 }
 
 // One ring per Host/process, not per kernel generation. Stop/start does not
@@ -70,12 +79,39 @@ type logRing struct {
 	dropped uint64
 }
 
+// Neither a caller nor an IPC reply may mutate validated facts in the ring.
+func copyDetailValue[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func copyDetail(d *kernel.EventDetail) *kernel.EventDetail {
+	if d == nil {
+		return nil
+	}
+	c := &kernel.EventDetail{Stream: copyDetailValue(d.Stream), Attribution: copyDetailValue(d.Attribution), Switch: copyDetailValue(d.Switch)}
+	if c.Stream != nil {
+		c.Stream.Native = copyDetailValue(c.Stream.Native)
+	}
+	if c.Switch != nil {
+		c.Switch.BeforeMS = copyDetailValue(c.Switch.BeforeMS)
+		c.Switch.AfterMS = copyDetailValue(c.Switch.AfterMS)
+	}
+	return c
+}
+
 func (r *logRing) record(e kernel.ClientLogEvent) { r.recordIcon(e, "") }
 func (r *logRing) recordIcon(e kernel.ClientLogEvent, name string) {
 	if len(name) > 64 || strings.ContainsAny(name, "/?#:@=\\&") || strings.ContainsFunc(name, unicode.IsControl) {
 		name = ""
 	}
 	// Defense in depth: even the typed hook cannot store unbounded/free data.
+	if !e.Detail.ValidFor(e.Event, e.Code) || (e.Detail != nil && (name != "" || e.Diagnostic != nil)) {
+		return
+	}
 	if e.Event == "process_attribution_failed" || e.Event == "process_rule_skipped" {
 		if !kernel.ValidAttributionLog(e) || name != "" {
 			return
@@ -145,6 +181,10 @@ func (r *logRing) recordIcon(e kernel.ClientLogEvent, name string) {
 				})
 			}
 			key := "prs:" + strconv.FormatUint(uint64(e.Rule), 10) + ":" + e.Reason + ":" + e.Cause
+			if e.Detail != nil {
+				a := e.Detail.Attribution
+				key += ":" + a.Network + ":" + a.Stage + ":" + a.Method + ":" + strconv.FormatUint(uint64(e.Win32), 10)
+			}
 			g := r.gate[key]
 			if !g.at.IsZero() && time.Since(g.at) < 60*time.Second {
 				g.suppressed += 1 + e.Suppressed
@@ -194,7 +234,7 @@ func (r *logRing) recordIcon(e kernel.ClientLogEvent, name string) {
 			outcome = "waiting"
 		}
 	}
-	r.entries[(r.seq-1)%logCapacity] = LogEntry{Meta: &EventContext{Schema: 1, Version: kernel.Version, Instance: logInstance, Component: "core", Operation: operation, OperationID: r.seq, Phase: "complete", Generation: e.Generation, Revision: e.Revision, Outcome: outcome, Domain: domain, ElapsedMS: e.ElapsedMS, Dropped: r.dropped + r.diagnosticDropped.Load(), Suppressed: e.Suppressed}, Runtime: e.Diagnostic, Seq: r.seq, Time: e.Time.UTC().Format(time.RFC3339Nano), Level: e.Level, Event: e.Event, Code: e.Code, Group: name, Reason: e.Reason, Rule: e.Rule, Cause: e.Cause, Win32: e.Win32}
+	r.entries[(r.seq-1)%logCapacity] = LogEntry{detail: copyDetail(e.Detail), Meta: &EventContext{Schema: 1, Version: kernel.Version, Instance: logInstance, Component: "core", Operation: operation, OperationID: r.seq, Phase: "complete", Generation: e.Generation, Revision: e.Revision, Outcome: outcome, Domain: domain, ElapsedMS: e.ElapsedMS, Dropped: r.dropped + r.diagnosticDropped.Load(), Suppressed: e.Suppressed}, Runtime: e.Diagnostic, Seq: r.seq, Time: e.Time.UTC().Format(time.RFC3339Nano), Level: e.Level, Event: e.Event, Code: e.Code, Group: name, Reason: e.Reason, Rule: e.Rule, Cause: e.Cause, Win32: e.Win32}
 	if r.size < logCapacity {
 		r.size++
 	} else {
@@ -216,7 +256,12 @@ func (r *logRing) read(after uint64, limit int) LogsReply {
 		first = after + 1
 	}
 	for seq := first; seq <= r.seq && len(out.Entries) < limit; seq++ {
-		out.Entries = append(out.Entries, r.entries[(seq-1)%logCapacity])
+		entry := r.entries[(seq-1)%logCapacity]
+		if entry.detail != nil {
+			out.Details = append(out.Details, LogDetail{Seq: seq, Detail: copyDetail(entry.detail)})
+			entry.detail = nil
+		}
+		out.Entries = append(out.Entries, entry)
 		out.NextSeq = seq
 	}
 	return out

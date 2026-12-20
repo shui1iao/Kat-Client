@@ -152,9 +152,7 @@ func (s *Server) ServeHTTPConnect(tunnelCtx context.Context, client net.Conn, ta
 	defer out.Close()
 	if !responded && respond200 != nil {
 		if err = respond200(); err != nil {
-			if !quietFailure(err) {
-				g.failure(failTCPIO, "http", -1)
-			}
+			g.tcpFailure("http", -1, f, streamResult{err: err, direction: "response", op: "write"})
 			return err
 		}
 	}
@@ -163,11 +161,9 @@ func (s *Server) ServeHTTPConnect(tunnelCtx context.Context, client net.Conn, ta
 		return err
 	}
 	stage = "relay"
-	err = g.relay(fctx, sc, out)
-	if !quietFailure(err) {
-		g.failure(failTCPIO, "http", -1)
-	}
-	return err
+	result := g.relayResult(fctx, sc, out, g.cfg.Limits.TCPIdle.value())
+	g.tcpFailure("http", -1, f, result)
+	return result.err
 }
 
 type directDialConn struct {

@@ -294,6 +294,7 @@ func (h *Host) saveHistory() error {
 
 func (h *Host) sampleLocked(now time.Time) {
 	if h.server != nil {
+		h.sampleMemoryLocked(now)
 		up, down, directUp, directDown := h.server.TrafficBreakdown()
 		domains := h.server.DomainTraffic()
 		h.history.addDetailed(now, up, down, directUp, directDown, domains)

@@ -15,16 +15,18 @@ type Query struct {
 	Source, Destination, ControlSource, ControlDestination, Target netip.AddrPort
 }
 type Identity struct {
-	Cause        string `json:"-"`
-	Win32        uint32 `json:"-"`
-	SessionEpoch uint64 `json:"-"`
-	SourceAddr   string `json:"-"`
-	InboundKind  string `json:"-"`
-	Name         string `json:"name"`
-	Path         string `json:"path,omitempty"`
-	Status       string `json:"status"`
-	PID          uint32 `json:"pid,omitempty"`
-	Stamp        uint64 `json:"stamp,omitempty"`
+	Cause        string       `json:"-"`
+	Win32        uint32       `json:"-"`
+	stage        failureStage `json:"-"`
+	httpOrigin   bool         `json:"-"`
+	SessionEpoch uint64       `json:"-"`
+	SourceAddr   string       `json:"-"`
+	InboundKind  string       `json:"-"`
+	Name         string       `json:"name"`
+	Path         string       `json:"path,omitempty"`
+	Status       string       `json:"status"`
+	PID          uint32       `json:"pid,omitempty"`
+	Stamp        uint64       `json:"stamp,omitempty"`
 }
 type Row struct {
 	Source, Destination netip.AddrPort
@@ -95,11 +97,17 @@ func PublicTargetSocket(c net.Conn) bool {
 }
 func (o *Origin) lookup(ctx context.Context) Identity {
 	o.once.Do(func() { o.identity = lookupLocal(ctx, o.query) })
-	return o.identity
+	id := o.identity
+	if id.Status != "known" {
+		id.httpOrigin = true
+	}
+	return id
 }
 func (o *Origin) Lookup(ctx context.Context) Identity {
 	if o == nil {
-		return unavailableIdentity("unknown")
+		id := unavailableIdentity("unknown").at(stageHTTPOrigin)
+		id.httpOrigin = true
+		return id
 	}
 	return o.lookup(ctx)
 }
@@ -205,6 +213,7 @@ func withoutProcessEvidence(id Identity) Identity {
 		out.Cause = SafeCause(id.Cause)
 	}
 	out.Win32 = id.Win32
+	out.stage, out.httpOrigin = id.stage, id.httpOrigin
 	return out
 }
 
@@ -222,11 +231,11 @@ func processProofCurrent(created, current uint64, alive bool) bool {
 func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32) (Identity, func() bool, func())) Identity {
 	first, status := rows(q)
 	if status != "known" {
-		return unavailableIdentity(status)
+		return unavailableIdentity(status).at(stageOwnerTable)
 	}
 	pid, status := unique(first, q)
 	if status != "known" {
-		return unavailableIdentity(status)
+		return ownerFailure(status)
 	}
 	id, valid, close := prove(pid)
 	if close != nil {
@@ -236,18 +245,18 @@ func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32
 		return withoutProcessEvidence(id)
 	}
 	if id.PID != pid || id.Stamp == 0 {
-		return unavailableIdentity("changed")
+		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	second, status := rows(q)
 	if status != "known" {
-		return unavailableIdentity(status)
+		return unavailableIdentity(status).at(stageRecheckTable)
 	}
 	pid2, state := unique(second, q)
 	if state == "ambiguous" || state == "unknown" {
-		return unavailableIdentity(state)
+		return unavailableIdentity(state).at(stageRecheck)
 	}
 	if state != "known" || pid2 != pid || valid == nil || !valid() {
-		return unavailableIdentity("changed")
+		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	return id
 }

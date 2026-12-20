@@ -248,7 +248,7 @@ func nativeDenied(err error) Identity {
 
 func lookupLocal(ctx context.Context, q Query) Identity {
 	if ctx.Err() != nil {
-		return unavailableIdentity("unknown")
+		return CanceledIdentity()
 	}
 	// Reject a process created between the first snapshot and OpenProcess:
 	// a recycled PID must not make a different process look like that owner.
@@ -262,22 +262,22 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 		return rows, status
 	}, func(pid uint32) (Identity, func() bool, func()) {
 		if ctx.Err() != nil {
-			return unavailableIdentity("unknown"), nil, nil
+			return CanceledIdentity(), nil, nil
 		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 		if err != nil {
-			return nativeDenied(err), nil, nil
+			return nativeDenied(err).at(stageOpenProcess), nil, nil
 		}
 		close := func() { windows.CloseHandle(h) }
 		created, err := stamp(h)
 		if err != nil {
-			return nativeDenied(err), nil, close
+			return nativeDenied(err).at(stageProcessTime), nil, close
 		}
 		if !processCreatedBefore(created, before) {
-			return unavailableIdentity("changed"), nil, close
+			return unavailableIdentity("changed").at(stageProcessTime), nil, close
 		}
 		if !processRunning(h) {
-			return unavailableIdentity("changed"), nil, close
+			return unavailableIdentity("changed").at(stageProcessAlive), nil, close
 		}
 		ibp := imageBufPool.Get().(*[]uint16)
 		b := *ibp
@@ -285,21 +285,21 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 		err = windows.QueryFullProcessImageName(h, 0, &b[0], &n)
 		if err != nil {
 			imageBufPool.Put(ibp)
-			return nativeDenied(err), nil, close
+			return nativeDenied(err).at(stageReadImage), nil, close
 		}
 		if n == 0 || n > uint32(len(b)) {
 			imageBufPool.Put(ibp)
-			return unavailableIdentity("unknown"), nil, close
+			return unavailableIdentity("unknown").at(stageReadImage), nil, close
 		}
 		path := windows.UTF16ToString(b[:n])
 		imageBufPool.Put(ibp)
 		name := filepath.Base(path)
 		if !filepath.IsAbs(path) || name == "" || name == "." || strings.ContainsAny(name, `/\`) {
-			return unavailableIdentity("unknown"), nil, close
+			return unavailableIdentity("unknown").at(stageReadImage), nil, close
 		}
 		var session uint32
 		if err := windows.ProcessIdToSessionId(pid, &session); err != nil {
-			return nativeDenied(err), nil, close
+			return nativeDenied(err).at(stageProcessSession), nil, close
 		}
 		valid := func() bool {
 			now, err := stamp(h)
@@ -308,10 +308,10 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 		return Identity{Name: name, Path: path, Status: "known", PID: pid, Stamp: created}, valid, close
 	})
 	if ctx.Err() != nil {
-		return unavailableIdentity("unknown")
+		return CanceledIdentity()
 	}
 	if id.Status != "known" && tableCode != 0 {
-		return nativeUnavailable(id.Status, tableCode)
+		return nativeUnavailable(id.Status, tableCode).at(id.stage)
 	}
 	return id
 }
@@ -323,17 +323,23 @@ func Lookup(ctx context.Context, q Query) Identity {
 	}
 	rows, status, code := ownerRows(ctx, control)
 	if status != "known" {
-		return nativeUnavailable(status, code)
+		if status == "unknown" { // ownerRows only returns unknown on cancellation.
+			return nativeUnavailable(status, code).at(stageCanceled)
+		}
+		return nativeUnavailable(status, code).at(stageOwnerTable)
 	}
 	pid, status := unique(rows, control)
 	if status != "known" {
-		return unavailableIdentity(status)
+		return ownerFailure(status)
 	}
 	if pid == uint32(os.Getpid()) {
 		if id, ok := httpIdentity(ctx, q); ok && q.Network == "tcp" {
 			return id
 		}
-		return unavailableIdentity("unknown")
+		if q.Network == "tcp" {
+			return unavailableIdentity("unknown").at(stageHTTPOrigin)
+		}
+		return ownerFailure("unknown")
 	}
 	ctl := lookupLocal(ctx, control)
 	if q.Network == "tcp" && control.Source == q.Source && control.Destination == q.Destination {

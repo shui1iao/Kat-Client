@@ -71,6 +71,7 @@ type Host struct {
 	resourceUsing            map[string]int
 	fullFetch                func(context.Context, string, *clientegress.Policy, int64) ([]byte, error)
 	logs                     logRing
+	trend                    memoryTrend // protected by mu
 	connectionLogs           connectionRing
 	dnsLogs                  dnsRing
 	kernelLogs               kernelLogRing

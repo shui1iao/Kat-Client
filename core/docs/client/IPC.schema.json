@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:kat:client-core:ipc:1.5",
   "title": "Kat client core JSONL v1 + host-only egress + safe logs + manual probe settings + Kat JSON/YAML source",
-  "description": "UTF-8 JSONL; max 2097152 bytes per frame excluding newline; <=16 inflight; responses out of order with exact id. x-methods maps method results. Kernel document and imported outbounds retain actual Kat fields, not a second config schema. network.egress.* MUST NOT pass Rust public core_request. Linux does not expose network.egress.v2 capability. logs.get is public and additive; protocol remains 1. Cursor/dropped semantics are in x-methods.logs.get. Desktop source format is json/yaml/yml; wire protocol remains JSONL and protocol 1. Optional format defaults to the active extension. See contracts/YAML.md. Physical egress private payload schema 2 requires registered system_dns endpoints with owner LUID, family ifIndex, effective scope, and snapshot fingerprint. Old bare bootstrap_dns payloads are rejected; core JSONL protocol remains 1. Windows also requires network.dns-revision.v1. identity binds physical route/adapter identity independently of mutable DNS fingerprint; dns_revision changes without business generation changes. Windows TUN also requires network.flow-session.v1. Attribution typed events carry only finite reason/cause, rule and optional immediate Win32 code; raw kernel log messages remain a separate private channel.",
+  "description": "UTF-8 JSONL; max 16777216 bytes per frame excluding newline; <=16 inflight; responses out of order with exact id. x-methods maps method results. Kernel document and imported outbounds retain actual Kat fields, not a second config schema. network.egress.* MUST NOT pass Rust public core_request. Linux does not expose network.egress.v2 capability. logs.get is public and additive; protocol remains 1. Cursor/dropped semantics are in x-methods.logs.get. Desktop source format is json/yaml/yml; wire protocol remains JSONL and protocol 1. Optional format defaults to the active extension. See contracts/YAML.md. Physical egress private payload schema 2 requires registered system_dns endpoints with owner LUID, family ifIndex, effective scope, and snapshot fingerprint. Old bare bootstrap_dns payloads are rejected; core JSONL protocol remains 1. Windows also requires network.dns-revision.v1. identity binds physical route/adapter identity independently of mutable DNS fingerprint; dns_revision changes without business generation changes. Windows TUN also requires network.flow-session.v1. Attribution events carry finite reason/cause, rule, optional Win32 code and bounded stage, method and network details; raw kernel log messages remain a separate private channel.",
   "oneOf": [
     {
       "$ref": "#/$defs/request"
@@ -468,6 +468,7 @@
             "params": {
               "type": "object",
               "properties": {
+                "instance": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
                 "after": {
                   "type": "integer",
                   "minimum": 0,
@@ -874,6 +875,24 @@
             "id",
             "method"
           ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "method": {
+              "const": "diagnostics.heap_top"
+            },
+            "params": {
+              "type": ["object", "null"],
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "required": ["id", "method"],
           "additionalProperties": false
         },
         {
@@ -1879,9 +1898,182 @@
       ],
       "additionalProperties": false
     },
+    "logMeta": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "instance": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "component": {
+          "const": "core"
+        },
+        "operation": {
+          "enum": ["diagnostics.collect", "route.decide", "tun.revision"]
+        },
+        "operation_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "phase": {
+          "const": "complete"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "outcome": {
+          "enum": ["success", "failure", "waiting", "skipped"]
+        },
+        "domain": {
+          "enum": ["control", "transport", "routing"]
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "primary_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["schema", "version", "instance", "component", "operation", "operation_id", "phase", "generation", "revision", "outcome", "domain", "elapsed_ms", "dropped", "suppressed"],
+      "additionalProperties": false
+    },
+    "heapTop": {
+      "type": "object",
+      "properties": {
+        "mem_profile_rate": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_inuse_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "total_inuse_objects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "site": {
+                "type": "string",
+                "maxLength": 220
+              },
+              "inuse_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "inuse_objects": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "alloc_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["site", "inuse_bytes", "inuse_objects", "alloc_bytes"],
+            "additionalProperties": false
+          },
+          "maxItems": 25
+        },
+        "memory_trend": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "unix_ms": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "private_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "working_set_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "heap_alloc": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "goroutines": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "gc_cycles": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "active_tcp": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "active_udp": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["unix_ms", "heap_alloc", "goroutines", "gc_cycles", "active_tcp", "active_udp"],
+            "additionalProperties": false
+          },
+          "maxItems": 288
+        }
+      },
+      "required": ["mem_profile_rate", "total_inuse_bytes", "total_inuse_objects", "top"],
+      "additionalProperties": false
+    },
     "logEntry": {
       "type": "object",
       "properties": {
+        "meta": {"$ref": "#/$defs/logMeta"},
         "runtime": {
           "type": "object",
           "additionalProperties": false,
@@ -2222,7 +2414,7 @@
           "if": {
             "properties": {
               "event": {
-                "const": "process_attribution_failed"
+                "enum": ["process_attribution_failed", "process_rule_skipped"]
               }
             },
             "required": [
@@ -2279,9 +2471,135 @@
         }
       ]
     },
+    "logDetail": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "detail": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "stream": {
+                  "type": "object",
+                  "properties": {
+                    "inbound": {
+                      "enum": ["http", "socks5", "shadowsocks", "anytls", "trojan", "tun", "unknown"]
+                    },
+                    "outbound": {
+                      "enum": ["direct", "socks5", "shadowsocks", "anytls", "trojan", "http", "unknown"]
+                    },
+                    "direction": {
+                      "enum": ["upload", "download", "response", "unknown"]
+                    },
+                    "io_operation": {
+                      "enum": ["read", "write", "close", "unknown"]
+                    },
+                    "category": {
+                      "enum": ["unknown", "timeout", "canceled", "eof", "closed", "dns", "nxdomain", "nodata", "truncated_tcp", "tls_certificate", "tls_handshake", "authentication_rejected", "authentication_integrity", "protocol", "rejected", "unsupported", "os_error", "busy", "frame_limit", "invalid_json", "read_failed", "write_failed", "owner_changed", "binding_failed", "runtime_panic", "runtime_fatal", "runtime_oom", "discarded"]
+                    },
+                    "native": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    "drain": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["inbound", "outbound", "direction", "io_operation", "category"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["stream"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "attribution": {
+                  "type": "object",
+                  "properties": {
+                    "network": {
+                      "enum": ["tcp", "udp", "unknown"]
+                    },
+                    "stage": {
+                      "enum": ["unknown", "canceled", "tuple_busy", "tuple_timeout", "owner_table", "owner_match", "owner_ambiguous", "open_process", "process_time", "process_alive", "read_image", "process_session", "recheck_table", "recheck", "http_origin", "query", "service"]
+                    },
+                    "method": {
+                      "enum": ["unknown", "windows_local", "linux_local", "tun_tuple", "http_origin", "service"]
+                    }
+                  },
+                  "required": ["network", "stage", "method"],
+                  "additionalProperties": false
+                }
+              },
+              "required": ["attribution"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "switch": {
+                  "type": "object",
+                  "properties": {
+                    "group_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 281474976710655
+                    },
+                    "from_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 281474976710655
+                    },
+                    "to_id": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 281474976710655
+                    },
+                    "policy": {
+                      "enum": ["select", "url-test", "fallback", "smart", "load-balance"]
+                    },
+                    "trigger": {
+                      "enum": ["manual", "initial", "probe", "passive", "failover", "reselect", "fixed", "unknown"]
+                    },
+                    "before_ms": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    "after_ms": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    }
+                  },
+                  "required": ["group_id", "to_id", "policy", "trigger"],
+                  "additionalProperties": false,
+                  "dependentRequired": {
+                    "before_ms": ["from_id"]
+                  }
+                }
+              },
+              "required": ["switch"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["seq", "detail"],
+      "additionalProperties": false
+    },
     "logs": {
       "type": "object",
       "properties": {
+        "instance": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "details": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/logDetail"}},
         "entries": {
           "type": "array",
           "maxItems": 500,
@@ -4165,6 +4483,7 @@
       "params": {
         "type": "object",
         "properties": {
+          "instance": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
           "after": {
             "type": "integer",
             "minimum": 0,
@@ -4607,6 +4926,17 @@
       "description": "Clear all live resolver generations IP and wire-answer caches, including domain-policy chains; returns removed entry count. Does not clear Windows or browser caches. Stopped core: core_not_running.",
       "hostOnly": false
     },
+    "diagnostics.heap_top": {
+      "params": {
+        "type": ["object", "null"],
+        "properties": {},
+        "additionalProperties": false
+      },
+      "result": {
+        "$ref": "#/$defs/heapTop"
+      },
+      "hostOnly": false
+    },
     "diagnostics.network": {
       "params": {
         "type": "object",
@@ -4829,7 +5159,7 @@
     }
   },
   "x-limits": {
-    "maxFrameBytes": 2097152,
+    "maxFrameBytes": 16777216,
     "maxInflight": 16,
     "maxManualProbes": 4,
     "documentBytes": 1048576

@@ -268,7 +268,7 @@ func (g *autoGroup) smartBootstrapLocked(now time.Time) {
 	if best < 0 {
 		return
 	}
-	g.switchToLocked(best, now)
+	g.switchToLocked(best, now, triggerInitial)
 	g.cold = false
 	g.closeFirstReadyLocked()
 	for _, e := range g.sitesElementsLocked() {
@@ -303,7 +303,7 @@ func (g *autoGroup) smartReevalInternalLocked(now time.Time, business, fromProbe
 		return
 	}
 	if !g.fallbackUpLocked(g.cur) {
-		g.switchToLocked(b, now)
+		g.switchToLocked(b, now, triggerFailover)
 		g.gate.reset()
 		return
 	}
@@ -325,7 +325,11 @@ func (g *autoGroup) smartReevalInternalLocked(now time.Time, business, fromProbe
 		}
 	}
 	if g.gateLocked(&g.gate, g.cur, b, score[g.cur], score[b], g.matureLocked(g.cur, nil, now) && g.matureLocked(b, nil, now), g.curSince, now, g.memberEvidenceLocked(g.cur, nil), g.memberEvidenceLocked(b, nil)) {
-		g.switchToLocked(b, now)
+		trigger := triggerPassive
+		if fromProbe {
+			trigger = triggerProbe
+		}
+		g.switchToLocked(b, now, trigger)
 		g.gate.reset()
 	}
 }

@@ -13,3 +13,16 @@ func TestProcessMemoryBytesReportsOwnProcess(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessMemoryPrivateIsMeasuredNotRSS(t *testing.T) {
+	priv, ws, ok := processMemorySnapshot()
+	if runtime.GOOS == "windows" && (!ok || priv == nil) {
+		t.Fatal("missing Windows PrivateUsage")
+	}
+	if runtime.GOOS != "windows" && priv != nil {
+		t.Fatal("private bytes unavailable on this backend")
+	}
+	if runtime.GOOS == "linux" && (!ok || ws == 0) {
+		t.Fatal("missing Linux RSS")
+	}
+}

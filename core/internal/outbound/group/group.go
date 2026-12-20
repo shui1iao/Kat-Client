@@ -813,8 +813,38 @@ func newGroup(o Options, members []outbound.Outbound, events outbound.EventSink,
 	return newAutoGroup(c, ms, events, h), nil
 }
 
-func emitSwitch(events outbound.EventSink, group, from, to string) {
-	events.Emit("group_switch", "group", group, "from", from, "to", to)
+type switchTrigger string
+
+const (
+	triggerManual   switchTrigger = "manual"
+	triggerInitial  switchTrigger = "initial"
+	triggerProbe    switchTrigger = "probe"
+	triggerPassive  switchTrigger = "passive"
+	triggerFailover switchTrigger = "failover"
+	triggerReselect switchTrigger = "reselect"
+	triggerFixed    switchTrigger = "fixed"
+)
+
+// switchEvent captures the decision under the group lock. No live member state
+// is consulted when delivering it, even if the sink re-enters the group.
+type switchEvent struct {
+	group, from, to, policy string
+	trigger                 switchTrigger
+	beforeMS, afterMS       int64
+}
+
+func emitSwitch(events outbound.EventSink, e switchEvent) {
+	if e.trigger == "" {
+		e.trigger = "unknown"
+	}
+	fields := []string{"group", e.group, "from", e.from, "to", e.to, "policy", e.policy, "trigger", string(e.trigger)}
+	if e.beforeMS > 0 {
+		fields = append(fields, "before_ms", strconv.FormatInt(e.beforeMS, 10))
+	}
+	if e.afterMS > 0 {
+		fields = append(fields, "after_ms", strconv.FormatInt(e.afterMS, 10))
+	}
+	events.Emit("group_switch", fields...)
 }
 
 func noMember(name, network string) error {

@@ -10,7 +10,7 @@ method to its exact params/result schema. `IPC.examples.jsonl` contains examples
 not a startup script: await dependent responses and use a controlled HTTP target
 for probe examples. A stopped-state response is included, without credentials.
 
-- UTF-8 newline-delimited JSON, max 2 MiB excluding newline; <=16 inflight.
+- UTF-8 newline-delimited JSON, max 16 MiB (16,777,216 bytes) excluding newline; <=16 inflight.
 - Responses can arrive out of order; `id` is returned unchanged. stdout is only
   protocol. Diagnostics never contain documents, node credentials, or raw URLs.
 - EOF cancels child requests, joins workers, and shuts down only this instance.
@@ -94,8 +94,32 @@ as an entirely loopback-only development history. Production was not modified.
 
 ## Safe in-memory logs (v1.2)
 
-`logs.get {after?:number,limit?:number}` returns
-`{entries:[{seq,time,level,event,code?}],next_seq,dropped}`. `after` is an
+`logs.get {instance?:number,after?:number,limit?:number}` returns
+`{instance,entries:[{seq,time,level,event,code?,...}],details?:[{seq,detail}],next_seq,dropped}`.
+`details` is a sparse, ordered side table for this page only, keyed by `seq`.
+Older hosts can ignore it. The desktop verifies and merges it into each matching
+entry as `detail` before archiving/export. When combining history and recent
+entries, deduplicate by core instance and sequence. Warning and rule counters
+are rate-limited observations, not unique flows or exact failure totals.
+
+- `failure` / `stream_io`: `detail.stream` carries inbound/outbound protocol,
+  direction (upload, download or proxy response), I/O operation, fixed category,
+  optional native OS code, and a drain indicator. Drain indicates timing after
+  half-close, not proof that a timeout was caused by the drain deadline.
+- `process_rule_skipped`: `detail.attribution` gives network, failing stage,
+  and lookup method from the same process proof. No PID, name or path.
+- `group_switch`: `detail.switch` has policy, trigger and anonymous numeric
+  group/member IDs scoped to the core process. No previous ID on cold start.
+  `before_ms` and `after_ms` are optional recent successful probes of the old
+  and new members, not a measured improvement on a single connection.
+- `diagnostics.heap_top` additionally carries `memory_trend`, exported at the
+  report root. The existing sampler records process and Go memory, GC cycles,
+  goroutines and active TCP/UDP about every five minutes while running. Up to
+  288 samples from the last 24 hours are kept in RAM, not persisted. Missing
+  process metrics are omitted; the non-Windows RSS backend does not report private bytes. Gaps are not backfilled. The original current
+  memory snapshot is still independent of these samples.
+
+`after` is an
 exclusive safe-integer cursor >=0 (default 0); `limit` is 1..500 (default 200).
 Entries ascend by sequence. `next_seq` is the last returned sequence or the
 input `after` when empty. `dropped` is the cumulative number of ring evictions

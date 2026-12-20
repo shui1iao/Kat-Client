@@ -81,7 +81,10 @@ func (g *autoGroup) scheduleRecoveryLocked(i int, now time.Time) {
 				g.scheduleRecoveryLocked(i, g.clk.Now())
 				return
 			}
-			g.addProbeLocked(i, r)
+			trigger := triggerReselect
+			if g.addProbeLocked(i, r) {
+				trigger = triggerProbe
+			}
 			if r.Err != nil {
 				g.st[i].recoveryStep++
 			} else {
@@ -92,7 +95,10 @@ func (g *autoGroup) scheduleRecoveryLocked(i int, now time.Time) {
 			} else {
 				g.st[i].recoveryStep = 0
 			}
-			g.reevaluateLocked(g.clk.Now())
+			g.reevaluateLocked(g.clk.Now(), trigger)
+			if trigger == triggerProbe {
+				g.observeProbeLocked()
+			}
 		}()
 	})
 }

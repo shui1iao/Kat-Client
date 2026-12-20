@@ -62,7 +62,7 @@ func processIdentity(ctx context.Context, network string, target Address) func()
 	}
 	return func() procattr.Identity {
 		if tun && ctx.Err() != nil {
-			return procattr.Identity{Status: "unknown", Cause: "process:unknown"}
+			return procattr.CanceledIdentity()
 		}
 		var id procattr.Identity
 		if ho, ok := ctx.Value(httpDirectOriginKey{}).(*httpDirectOrigin); network == "tcp" && ok && ho != nil && ho.origin != nil {
@@ -82,14 +82,22 @@ func processIdentity(ctx context.Context, network string, target Address) func()
 			id = lookup(ctx, q)
 		}
 		if tun && ctx.Err() != nil {
-			return procattr.Identity{Status: "unknown", Cause: "process:unknown"}
+			return procattr.CanceledIdentity()
 		}
 		return id
 	}
 }
 
 func processAttribution(ctx context.Context, network string, target Address) (func() (string, string), func() (string, uint32)) {
+	lookup, cause, _ := processAttributionDetails(ctx, network, target)
+	return lookup, cause
+}
+
+// Only the first closure may resolve a process. Both diagnostics read the same
+// result, including when several rules skip on one failed proof.
+func processAttributionDetails(ctx context.Context, network string, target Address) (func() (string, string), func() (string, uint32), func() (string, string)) {
 	lookup := processIdentity(ctx, network, target)
+	_, tun := tunFlowOf(ctx)
 	var identity procattr.Identity
 	return func() (string, string) {
 			identity = lookup()
@@ -106,6 +114,8 @@ func processAttribution(ctx context.Context, network string, target Address) (fu
 				return "", 0
 			}
 			return procattr.SafeCause(identity.Cause), identity.Win32
+		}, func() (string, string) {
+			return identity.FailureDetails(tun)
 		}
 }
 func processMetadata(ctx context.Context, network string, target Address) func() (string, string) {
