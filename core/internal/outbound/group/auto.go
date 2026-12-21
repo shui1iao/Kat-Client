@@ -97,6 +97,7 @@ type autoGroup struct {
 	cancel           context.CancelFunc
 	stopCtx          func() bool
 	lastUse          time.Time
+	inheritedSmart   bool        // inherited a desktop Smart choice, not necessarily still healthy
 	startupDone      bool        // first automatic round only; manual rounds do not consume it
 	retryStop        func() bool // client-only one-shot startup recovery
 	tickStop         func() bool // pending periodic tick
@@ -513,6 +514,11 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 	defer close(done)
 	g.mu.Lock()
 	progressiveStartup := g.cfg.head && !g.startupDone
+	// A usable inherited choice needs a normal round, not a new bootstrap.
+	// Keep the first-round retry independent of streaming successful samples.
+	if progressiveStartup && g.inheritedSmart && g.fallbackUpLocked(g.cur) {
+		progressiveStartup = false
+	}
 	g.mu.Unlock()
 
 	res := make([]ProbeSample, len(g.members))

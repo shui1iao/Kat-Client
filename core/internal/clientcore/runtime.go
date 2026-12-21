@@ -261,6 +261,7 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 	histDone := make(chan error, 1)
 	go func() {
 		h.loadSpeedHistory()
+		h.loadMemoryTrend(time.Now())
 		histDone <- h.loadHistory()
 	}()
 	var de *Error
@@ -959,6 +960,9 @@ func (h *Host) Close() error {
 	}
 	_ = h.saveSpeedHistory(true)
 	if h.release != nil {
+		if rows := h.trend.pending(time.Now(), true); rows != nil {
+			_ = h.persistMemoryTrend(rows)
+		}
 		h.release()
 		h.release = nil
 	}

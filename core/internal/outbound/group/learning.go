@@ -37,6 +37,7 @@ func (g *autoGroup) InheritLearning(previous Group) {
 		g.st[i] = s
 	}
 	g.cur, g.curSince, g.cold = old.cur, old.curSince, old.cold
+	g.inheritedSmart = g.cfg.head && g.cfg.kind == TypeSmart && !g.cold
 	if g.cfg.fixed == old.cfg.fixed {
 		g.effective = old.effective
 	} else {

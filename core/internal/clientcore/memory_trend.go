@@ -1,9 +1,17 @@
 package clientcore
 
-import "time"
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"time"
+)
 
-// This ring lives only for the process lifetime. It never joins traffic history
-// on disk and cannot retain host, rule or connection identifiers.
+// A separate optional cache, never part of the source or traffic checkpoint.
+// Its closed schema has no host, process, rule or connection identifiers.
+const trendFile = "memory-trend.json"
+const trendMaxBytes = 96 << 10
+const trendWindow = 24 * time.Hour
 const trendCapacity = 288
 const trendStep = 5 * time.Minute
 
@@ -22,6 +30,8 @@ type memoryTrend struct {
 	points      [trendCapacity]memoryPoint
 	next, count int
 	last        time.Time
+	dirty       bool
+	retryAfter  time.Time
 }
 
 // Called only from the existing traffic sampler under Host.mu. Do not replay
@@ -38,6 +48,7 @@ func (h *Host) sampleMemoryLocked(now time.Time) {
 		p.Private, p.WorkingSet = priv, &ws
 	}
 	t.push(now, p)
+	t.dirty = true
 }
 
 func (t *memoryTrend) push(now time.Time, p memoryPoint) {
@@ -49,7 +60,7 @@ func (t *memoryTrend) push(now time.Time, p memoryPoint) {
 
 func (t *memoryTrend) snapshot(now time.Time) []memoryPoint {
 	out := make([]memoryPoint, 0, t.count)
-	cutoff := now.Add(-24 * time.Hour).UnixMilli()
+	cutoff := now.Add(-trendWindow).UnixMilli()
 	for i := 0; i < t.count; i++ {
 		p := t.points[(t.next+trendCapacity-t.count+i)%trendCapacity]
 		if p.UnixMS >= cutoff && p.UnixMS <= now.UnixMilli() {
@@ -57,4 +68,78 @@ func (t *memoryTrend) snapshot(now time.Time) []memoryPoint {
 		}
 	}
 	return out
+}
+
+type trendCache struct {
+	Schema int           `json:"schema"`
+	Points []memoryPoint `json:"points"`
+}
+
+func (p memoryPoint) valid() bool {
+	return p.UnixMS > 0 && p.UnixMS <= maxLogSeq && p.Heap <= maxLogSeq &&
+		p.Goroutines <= maxLogSeq && p.GC <= maxLogSeq && p.TCP <= maxLogSeq && p.UDP <= maxLogSeq &&
+		(p.Private == nil || *p.Private <= maxLogSeq) && (p.WorkingSet == nil || *p.WorkingSet <= maxLogSeq)
+}
+
+// Called once after acquiring the workspace lock. Only accept the exact
+// encoding this writer produces, including all required numeric fields.
+// Corrupt data must never prevent a launch or invalidate a live export.
+func (h *Host) loadMemoryTrend(now time.Time) {
+	b, err := readPrivate(filepath.Join(h.workspace, trendFile), trendMaxBytes)
+	if err != nil {
+		return
+	}
+	var c trendCache
+	if json.Unmarshal(b, &c) != nil || c.Schema != 1 || c.Points == nil || len(c.Points) > trendCapacity {
+		return
+	}
+	canonical, err := json.Marshal(c)
+	if err != nil || !bytes.Equal(canonical, b) {
+		return
+	}
+	for i, p := range c.Points {
+		if !p.valid() || i > 0 && p.UnixMS <= c.Points[i-1].UnixMS {
+			return
+		}
+	}
+	for _, p := range c.Points {
+		if p.UnixMS < now.Add(-trendWindow).UnixMilli() || p.UnixMS > now.UnixMilli() {
+			h.trend.dirty = true
+			continue
+		}
+		// Carry the sampling cadence through the short-lived non-TUN core.
+		h.trend.push(time.UnixMilli(p.UnixMS), p)
+	}
+}
+
+// Called under Host.mu. Prune even when the core is stopped. Endpoints
+// suffice because the ring is chronological; a clock rollback drops future
+// samples instead of blocking collection until wall time catches up.
+func (t *memoryTrend) pending(now time.Time, force bool) []memoryPoint {
+	if t.count > 0 {
+		first := t.points[(t.next+trendCapacity-t.count)%trendCapacity].UnixMS
+		if first < now.Add(-trendWindow).UnixMilli() || t.last.UnixMilli() > now.UnixMilli() {
+			rows := t.snapshot(now)
+			*t = memoryTrend{dirty: true, retryAfter: t.retryAfter}
+			for _, p := range rows {
+				t.push(time.UnixMilli(p.UnixMS), p)
+			}
+		}
+	}
+	if !t.dirty || !force && now.Before(t.retryAfter) {
+		return nil
+	}
+	t.dirty = false
+	t.retryAfter = time.Time{}
+	return t.snapshot(now)
+}
+
+// The sampler is the only writer until Close joins it. No disk I/O on
+// status or per-flow paths; a failed write leaves the previous file intact.
+func (h *Host) persistMemoryTrend(rows []memoryPoint) error {
+	b, err := json.Marshal(trendCache{Schema: 1, Points: rows})
+	if err != nil {
+		return err
+	}
+	return atomicWrite(filepath.Join(h.workspace, trendFile), b)
 }

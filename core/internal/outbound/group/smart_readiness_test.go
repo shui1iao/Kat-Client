@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shui1iao/Kat/internal/outbound"
@@ -106,6 +107,96 @@ func TestSmartExplicitFixedAndWarmInheritanceKeepNoWait(t *testing.T) {
 		t.Fatal("warm path retested/changed member", got)
 	}
 	(<-warm.members[1].(*fakeOut).peers).Close()
+}
+
+func TestSmartDesktopReloadBatchesFirstRound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clk, ev := newFakeClock(), &eventLog{}
+		o := Options{Type: TypeSmart, Probe: &ProbeOptions{URL: "http://probe.test/", ClientHead: true}}
+		old := newAuto(t, o, members(newFake("a"), newFake("b"), newFake("c")), clk, nil, nil)
+		old.RecordProbeRound([]ProbeSample{
+			{Name: "a", Latency: 111 * ms_, At: clk.Now()},
+			{Name: "b", Latency: 150 * ms_, At: clk.Now()},
+			{Name: "c", Latency: 160 * ms_, At: clk.Now()},
+		})
+		clk.Advance(time.Second)
+		g := newAuto(t, o, members(newFake("a"), newFake("b"), newFake("c")), clk, nil, ev)
+		g.InheritLearning(old)
+		release := map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{}), "c": make(chan struct{})}
+		lat := map[string]time.Duration{"a": 36 * ms_, "b": 76 * ms_, "c": 72 * ms_}
+		g.probe = func(ctx context.Context, m outbound.Outbound) (time.Duration, error) {
+			select {
+			case <-release[m.Name()]:
+				return lat[m.Name()], nil
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+		g.Start(context.Background())
+		// Each success would beat the previous raw latency: a -> b -> c -> a.
+		for _, name := range []string{"b", "c", "a"} {
+			close(release[name])
+			synctest.Wait()
+			if g.Current() != "a" || g.Snapshot().Current != "a" || len(ev.all()) != 0 {
+				t.Fatalf("after %s: current=%s events=%v", name, g.Current(), ev.all())
+			}
+			if name != "a" && snapMember(g, name).ProbeAt.Equal(clk.Now()) {
+				t.Fatalf("published %s before round completion", name)
+			}
+		}
+		for _, m := range g.Snapshot().Members {
+			if !m.ProbeAt.Equal(clk.Now()) || m.ProbeLatency != lat[m.Name] {
+				t.Fatalf("missing final measurement: %+v", m)
+			}
+		}
+	})
+}
+
+func TestSmartDesktopReloadUsesNormalGateAndFailover(t *testing.T) {
+	for _, mode := range []string{"confirm", "damped", "failure"} {
+		t.Run(mode, func(t *testing.T) {
+			clk, ev := newFakeClock(), &eventLog{}
+			o := Options{Type: TypeSmart, Probe: &ProbeOptions{URL: "http://probe.test/", ClientHead: true}}
+			old := newAuto(t, o, members(newFake("a"), newFake("b")), clk, nil, nil)
+			v2Round(old, clk, 90*ms_, 100*ms_)
+			clk.Advance(time.Minute)
+			if mode != "confirm" {
+				o.Damping = &DampingOptions{}
+			}
+			p := newFakeProbe(map[string]time.Duration{"a": 360 * ms_, "b": 20 * ms_})
+			p.set("a", 360*ms_, mode == "failure")
+			g := newAuto(t, o, members(newFake("a"), newFake("b")), clk, p, ev)
+			g.InheritLearning(old)
+			g.Start(context.Background())
+			waitRounds(t, g, 1)
+			if mode == "failure" {
+				if g.Current() != "b" || len(ev.all()) != 1 {
+					t.Fatal("failed current did not fail over once", g.Current(), ev.all())
+				}
+				assertSwitchEvent(t, ev, 0, "g", "a", "b", TypeSmart, "failover", "after_ms", "20")
+				return
+			}
+			s := g.Snapshot()
+			if s.Current != "a" || len(ev.all()) != 0 {
+				t.Fatal("first refresh bypassed damping", s.Current, ev.all())
+			}
+			if mode == "damped" {
+				if s.ConfirmProgress != 0 {
+					t.Fatal("probe counted as business evidence")
+				}
+				return
+			}
+			if s.Candidate != "b" || s.ConfirmProgress != 1 {
+				t.Fatal("first refresh did not count as one confirmation", s.Candidate, s.ConfirmProgress)
+			}
+			clk.Advance(time.Second)
+			probeNow(t, g)
+			if g.Current() != "b" || len(ev.all()) != 1 {
+				t.Fatal("confirmed improvement not promoted once", g.Current(), ev.all())
+			}
+			assertSwitchEvent(t, ev, 0, "g", "a", "b", TypeSmart, "probe", "before_ms", "360", "after_ms", "20")
+		})
+	}
 }
 
 func TestSmartDependencyPreflightAndPreparedRace(t *testing.T) {

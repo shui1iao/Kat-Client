@@ -22,10 +22,20 @@ var udpTable = iphlp.NewProc("GetExtendedUdpTable")
 var tableBufPool = sync.Pool{New: func() any { b := make([]byte, 65536); return &b }}
 var imageBufPool = sync.Pool{New: func() any { b := make([]uint16, 32768); return &b }}
 
-const udpTupleCacheTTL = 150 * time.Millisecond
+const (
+	udpTupleCacheTTL = 150 * time.Millisecond
+	udpAmbiguousTTL  = 2 * tupleBudget
+)
+
+// Immutable values keep the locked map lookup small. Common owner misses
+// have no per-process evidence and need no per-source Identity allocation.
+var (
+	udpWildcardMiss  = ownerFailure("unknown")
+	udpAmbiguousMiss = ownerFailure("ambiguous")
+)
 
 type udpTupleEntry struct {
-	id      Identity
+	id      *Identity
 	expires int64
 }
 
@@ -43,37 +53,58 @@ func cachedUDPTuple(q Query) (Identity, bool) {
 	e, ok := udpTupleCache.m[q.Source]
 	udpTupleCache.RUnlock()
 	if ok && now < e.expires {
-		return e.id, true
+		return *e.id, true
 	}
 	return Identity{}, false
+}
+
+func udpTupleResult(id Identity) (*Identity, time.Duration) {
+	switch {
+	case id.Status == "known":
+		proof := id
+		return &proof, udpTupleCacheTTL
+	case id.Status == "unknown" && id.stage == stageOwnerMatch:
+		return &udpWildcardMiss, udpTupleCacheTTL
+	case id.Status == "ambiguous" && id.stage == stageOwnerAmbiguous:
+		// Cache only a first-pass conflict, never loss of a prior proof.
+		return &udpAmbiguousMiss, udpAmbiguousTTL
+	case id.Status == "denied" && id.stage != stageRecheckTable:
+		failure := withoutProcessEvidence(id)
+		return &failure, udpTupleCacheTTL
+	}
+	// Busy, timeout, cancellation and failed rechecks say nothing about
+	// the next packet. Do not turn a transient miss into a sticky one.
+	return nil, 0
 }
 
 func storeUDPTuple(q Query, id Identity) {
 	if q.Network != "udp" || !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() {
 		return
 	}
+	result, ttl := udpTupleResult(id)
 	udpTupleCache.Lock()
 	defer udpTupleCache.Unlock()
-	if id.Status != "known" && id.Status != "unknown" && id.Status != "denied" {
-		if udpTupleCache.m != nil {
-			delete(udpTupleCache.m, q.Source)
-		}
+	if result == nil {
+		delete(udpTupleCache.m, q.Source)
 		return
 	}
 	now := time.Now().UnixNano()
 	if udpTupleCache.m == nil {
 		udpTupleCache.m = make(map[netip.AddrPort]udpTupleEntry, 64)
 	} else if len(udpTupleCache.m) >= 1024 {
-		for k, v := range udpTupleCache.m {
-			if now >= v.expires {
-				delete(udpTupleCache.m, k)
+		// A retry at an existing source needs no room or full locked sweep.
+		if _, replacing := udpTupleCache.m[q.Source]; !replacing {
+			for k, v := range udpTupleCache.m {
+				if now >= v.expires {
+					delete(udpTupleCache.m, k)
+				}
+			}
+			if len(udpTupleCache.m) >= 1024 {
+				clear(udpTupleCache.m)
 			}
 		}
-		if len(udpTupleCache.m) >= 1024 {
-			clear(udpTupleCache.m)
-		}
 	}
-	udpTupleCache.m[q.Source] = udpTupleEntry{id: id, expires: now + int64(udpTupleCacheTTL)}
+	udpTupleCache.m[q.Source] = udpTupleEntry{id: result, expires: now + int64(ttl)}
 }
 
 // OWNER_PID ABI: TCP4 row=24, TCP6 row=56; UDP4 row=12, UDP6

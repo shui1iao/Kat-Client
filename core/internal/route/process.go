@@ -188,14 +188,26 @@ func (q *query) skipProcess(rule int) bool {
 	if !q.skipUnavailableProcess {
 		return false
 	}
-	if q.skipped == nil {
-		q.skipped = map[int]bool{}
+	if q.processSkipped == nil {
+		return true
 	}
-	if !q.skipped[rule] {
-		q.skipped[rule] = true
-		if q.processSkipped != nil {
-			q.processSkipped(ProcessUnavailableError{Rule: rule, Status: safeProcessStatus(q.processStatus), Cause: q.cause, Win32: q.win32, ElapsedMS: q.processElapsed})
+	// A TUN UDP datagram gets its own query. Avoid allocating a map on every
+	// packet for common rule indexes, without sharing state across datagrams.
+	if rule > 0 && rule <= 64 {
+		mask := uint64(1) << (rule - 1)
+		if q.skippedFirst64&mask != 0 {
+			return true
 		}
+		q.skippedFirst64 |= mask
+	} else {
+		if q.skipped[rule] {
+			return true
+		}
+		if q.skipped == nil {
+			q.skipped = map[int]bool{}
+		}
+		q.skipped[rule] = true
 	}
+	q.processSkipped(ProcessUnavailableError{Rule: rule, Status: safeProcessStatus(q.processStatus), Cause: q.cause, Win32: q.win32, ElapsedMS: q.processElapsed})
 	return true
 }

@@ -322,7 +322,14 @@ func (h *Host) sampleLoop(ctx context.Context) {
 		case now := <-t.C:
 			h.mu.Lock()
 			h.sampleLocked(now)
+			rows := h.trend.pending(time.Now(), false)
 			h.mu.Unlock()
+			if rows != nil && h.persistMemoryTrend(rows) != nil {
+				h.mu.Lock()
+				h.trend.dirty = true
+				h.trend.retryAfter = time.Now().Add(time.Minute)
+				h.mu.Unlock()
+			}
 		}
 	}
 }

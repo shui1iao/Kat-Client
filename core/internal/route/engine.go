@@ -434,6 +434,7 @@ type query struct {
 	processLoaded              bool
 	skipUnavailableProcess     bool
 	processSkipped             func(ProcessUnavailableError)
+	skippedFirst64             uint64
 	skipped                    map[int]bool
 }
 

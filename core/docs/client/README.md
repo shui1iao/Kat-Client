@@ -48,7 +48,10 @@ are mutually exclusive; neither starts or applies the core. Both return `outboun
 
 Normal document reload keeps established flows, including a CONNECT accepted
 on a previous HTTP port. `core.stop`/EOF drain or close those owned flows.
-Smart retains its EWMA/penalty/hysteresis/site-memory scoring. Smart and url-test
+Smart retains its EWMA/penalty/hysteresis/site-memory scoring. If a desktop
+reload inherits a usable Smart selection, the first probe round is evaluated
+as a unit rather than promoting each early success. A cold start or unusable
+inherited choice still allows fast startup. Smart and url-test
 support `priority` (0,100], default 1) and `fixed`; a failed fixed member does not
 fall back. url-test compares real probe latency times priority with old tolerance.
 
@@ -106,8 +109,16 @@ are rate-limited observations, not unique flows or exact failure totals.
   direction (upload, download or proxy response), I/O operation, fixed category,
   optional native OS code, and a drain indicator. Drain indicates timing after
   half-close, not proof that a timeout was caused by the drain deadline.
+  Client warnings exclude Windows 10053/10054 on the application leg of
+  an established relay (upload read or download write). A local upload read
+  reaching the successfully installed drain deadline after download EOF
+  is also excluded. Remote resets, early timeouts, stalled writes and
+  unclassified I/O errors are not silenced by these filters.
 - `process_rule_skipped`: `detail.attribution` gives network, failing stage,
   and lookup method from the same process proof. No PID, name or path.
+  Client suppression counts are attributed to the same rule number, status,
+  cause, native code, network, stage and method, not the next rule sharing a
+  cause. These bounded counts describe rule checks, not OS queries or flows.
 - `group_switch`: `detail.switch` has policy, trigger and anonymous numeric
   group/member IDs scoped to the core process. No previous ID on cold start.
   `before_ms` and `after_ms` are optional recent successful probes of the old
@@ -115,9 +126,13 @@ are rate-limited observations, not unique flows or exact failure totals.
 - `diagnostics.heap_top` additionally carries `memory_trend`, exported at the
   report root. The existing sampler records process and Go memory, GC cycles,
   goroutines and active TCP/UDP about every five minutes while running. Up to
-  288 samples from the last 24 hours are kept in RAM, not persisted. Missing
-  process metrics are omitted; the non-Windows RSS backend does not report private bytes. Gaps are not backfilled. The original current
-  memory snapshot is still independent of these samples.
+  288 samples from the last 24 hours are retained across core restarts and
+  TUN handovers in the private workspace (`memory-trend.json`, best effort).
+  Only numeric samples are cached, separately from traffic history. Expired
+  points are discarded on load and during sampling. Missing metrics are
+  omitted; the non-Windows RSS backend does not report private bytes. Gaps
+  are not backfilled. GC counters can reset on restart. The current memory
+  snapshot is still independent of these samples.
 
 `after` is an
 exclusive safe-integer cursor >=0 (default 0); `limit` is 1..500 (default 200).

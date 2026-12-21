@@ -242,7 +242,7 @@ func (s *Server) relayIdle(ctx context.Context, a, b net.Conn, idle time.Duratio
 func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Duration) (result streamResult) {
 	observedStart := time.Now()
 	defer func() {
-		if !quietFailure(result.err) {
+		if !quietFailure(result.err) && s.cfg.clientLog != nil && !result.clientClose() {
 			s.runtimeFailure(ctx, "relay", "unknown", result.err, observedStart)
 		}
 	}()
@@ -287,6 +287,8 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 
 	done := make(chan streamResult, 2)
 	var draining atomic.Bool
+	var deadline time.Time     // published once by draining.Store(true)
+	var clientDeadlineSet bool // read only by the coordinator
 	up, down := meters(ctx)
 	transfer := func(dst, src net.Conn, m meter, direction string) {
 		op, e := s.copyStream(dst, src, m)
@@ -295,7 +297,13 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		}
 		// Sample here: a second result already queued before the drain
 		// deadlines were requested is not evidence of a drain failure.
-		done <- streamResult{err: e, direction: direction, op: op, drain: e != nil && draining.Load()}
+		r := streamResult{err: e, direction: direction, op: op, drain: e != nil && draining.Load()}
+		if r.drain && direction == "upload" {
+			// Check the monotonic clock on the copy goroutine, not after
+			// waiting in the result queue. The receiver also checks SetDeadline.
+			r.clientDrainExpired = !time.Now().Before(deadline)
+		}
+		done <- r
 	}
 	// a is the client side, b the target: b->a is download, a->b upload.
 	go transfer(a, b, down, "download")
@@ -313,14 +321,15 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		a.Close()
 		b.Close()
 	} else {
-		deadline := time.Now().Add(s.cfg.Limits.DrainTimeout.value())
+		deadline = time.Now().Add(s.cfg.Limits.DrainTimeout.value())
 		draining.Store(true)
-		a.SetDeadline(deadline)
+		clientDeadlineSet = a.SetDeadline(deadline) == nil
 		b.SetDeadline(deadline)
 	}
 	select {
 	case second := <-done:
 		if result.err == nil && !quietFailure(second.err) {
+			second.clientDrainExpired = second.clientDrainExpired && clientDeadlineSet
 			result = second
 		}
 	case <-ctx.Done():

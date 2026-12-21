@@ -364,19 +364,18 @@ func (s *Server) decide(ctx context.Context, network string, a Address, src neti
 	if _, tun := tunFlowOf(ctx); tun || runtime.GOOS == "windows" && s.cfg.clientIPv6 != nil {
 		m.SkipUnavailableProcess = true
 		m.ProcessSkipped = func(a route.ProcessUnavailableError) {
-			fields := []string{"reason", a.Status, "rule", strconv.Itoa(a.Rule), "cause", procattr.SafeCause(a.Cause), "elapsed_ms", strconv.FormatUint(a.ElapsedMS, 10)}
-			if a.Win32 != 0 {
-				fields = append(fields, "win32", strconv.FormatUint(uint64(a.Win32), 10))
-			}
+			a.Cause = procattr.SafeCause(a.Cause)
+			k := skipEventKey{rule: a.Rule, reason: a.Status, cause: a.Cause, win32: a.Win32}
 			if s.cfg.clientLog != nil {
-				stage, method := evidence()
-				transport := network
-				if transport != "tcp" && transport != "udp" {
-					transport = "unknown"
+				k.detail.Stage, k.detail.Method = evidence()
+				k.detail.Network = network
+				if network != "tcp" && network != "udp" {
+					k.detail.Network = "unknown"
 				}
-				fields = append(fields, "network", transport, "stage", stage, "method", method)
+				s.events.emitWithSkip(time.Now(), "process_rule_skipped", &k, a.ElapsedMS)
+				return
 			}
-			s.event("process_rule_skipped", fields...)
+			s.event("process_rule_skipped", k.fields(a.ElapsedMS)...)
 		}
 	}
 	if im := inboundMetaOf(ctx); im != nil {
@@ -537,8 +536,29 @@ const (
 	eventBurst  = 10
 )
 
+// Match the diagnostic ring's identity, not just the coarse burst bucket.
+// Elapsed time varies per lookup and is not part of the aggregation key.
+type skipEventKey struct {
+	rule          int
+	reason, cause string
+	win32         uint32
+	detail        AttributionEvidence
+}
+
+func (k skipEventKey) fields(elapsed uint64) []string {
+	fields := []string{"reason", k.reason, "rule", strconv.Itoa(k.rule), "cause", k.cause, "elapsed_ms", strconv.FormatUint(elapsed, 10)}
+	if k.win32 != 0 {
+		fields = append(fields, "win32", strconv.FormatUint(uint64(k.win32), 10))
+	}
+	if k.detail.Network != "" {
+		fields = append(fields, "network", k.detail.Network, "stage", k.detail.Stage, "method", k.detail.Method)
+	}
+	return fields
+}
+
 type eventLog struct {
 	mu      sync.Mutex
+	skips   map[skipEventKey]uint64
 	write   func([]byte) error
 	allow   func(event string) bool // nil = every event; else the log level gate
 	closed  bool
@@ -567,6 +587,21 @@ func eventToken(s string, max int) string {
 }
 
 func (l *eventLog) emit(now time.Time, event string, fields ...string) {
+	l.emitWithSkip(now, event, nil, 0, fields...)
+}
+
+// Called with l.mu held. An overflow may undercount an observation, but
+// must never charge another rule or transport for the missing records.
+func (l *eventLog) suppressSkip(k skipEventKey, n uint64) {
+	if l.skips == nil {
+		l.skips = make(map[skipEventKey]uint64)
+	}
+	if len(l.skips) < 128 || l.skips[k] != 0 {
+		l.skips[k] += n
+	}
+}
+
+func (l *eventLog) emitWithSkip(now time.Time, event string, skip *skipEventKey, elapsed uint64, fields ...string) {
 	if l == nil || l.write == nil {
 		return
 	}
@@ -577,14 +612,20 @@ func (l *eventLog) emit(now time.Time, event string, fields ...string) {
 	}
 	if event == "process_rule_skipped" {
 		causes := []string{"local_denied", "not_bridged", "pin", "scm", "pipe_open", "pipe_identity", "session_hello", "session_timeout", "session_closed", "session_backoff", "service:FLOW_NOT_ACTIVE", "service:FLOW_QUERY", "service:FLOW_UNAVAILABLE", "service:LEASE_CHANGED", "service:CALLER_DENIED", "service:INSTALL_RELAUNCH_REQUIRED", "process:denied", "process:closed", "process:changed", "process:ambiguous", "process:unknown", "process:unsupported"}
-		for i := 0; i+1 < len(fields); i += 2 {
-			if fields[i] == "cause" {
-				for j, c := range causes {
-					if c == fields[i+1] {
-						idx = 13 + j
-						break
-					}
+		var cause string
+		if skip != nil {
+			cause = skip.cause
+		} else {
+			for i := 0; i+1 < len(fields); i += 2 {
+				if fields[i] == "cause" {
+					cause = fields[i+1]
 				}
+			}
+		}
+		for j, c := range causes {
+			if c == cause {
+				idx = 13 + j
+				break
 			}
 		}
 	}
@@ -601,14 +642,26 @@ func (l *eventLog) emit(now time.Time, event string, fields ...string) {
 		b.start, b.count = now, 0
 	}
 	if b.count >= eventBurst {
-		b.suppressed++
+		if skip != nil {
+			l.suppressSkip(*skip, 1)
+		} else {
+			b.suppressed++
+		}
 		l.mu.Unlock()
 		return
 	}
 	b.count++
-	suppressed := b.suppressed
-	b.suppressed = 0
+	var suppressed uint64
+	if skip != nil {
+		suppressed = l.skips[*skip]
+		delete(l.skips, *skip)
+	} else {
+		suppressed, b.suppressed = b.suppressed, 0
+	}
 	l.mu.Unlock()
+	if skip != nil {
+		fields = skip.fields(elapsed)
+	}
 	line := make([]byte, 0, 160)
 	line = append(line, "kat event="...)
 	line = append(line, event...)
@@ -629,7 +682,11 @@ func (l *eventLog) emit(now time.Time, event string, fields ...string) {
 		return
 	}
 	if e := l.write(line); e != nil {
-		b.suppressed += suppressed + 1
+		if skip != nil {
+			l.suppressSkip(*skip, suppressed+1)
+		} else {
+			b.suppressed += suppressed + 1
+		}
 	}
 }
 
