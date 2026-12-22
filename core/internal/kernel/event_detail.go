@@ -31,10 +31,16 @@ type StreamEvidence struct {
 	Native    *uint32 `json:"native,omitempty"`
 	Drain     bool    `json:"drain,omitempty"`
 	SSIssue   string  `json:"-"` // legacy hosts reject additions inside details; sent by page sequence
+	SSOrigin  string  `json:"-"`
 }
 
 func validSSIssue(out, direction, op, issue string) bool {
 	return out == "shadowsocks" && direction == "download" && op == "read" && detailMember("first_send first_send_short_write obfs_header obfs_invalid obfs_limit obfs_incomplete obfs_transport response_read response_network response_truncated response_short_buffer response_no_progress", issue)
+}
+
+func validSSOrigin(issue, origin string) bool {
+	return (origin == "current" || origin == "underlay") &&
+		detailMember("obfs_invalid obfs_limit obfs_incomplete obfs_transport", issue)
 }
 
 type AttributionEvidence struct {
@@ -63,6 +69,7 @@ func (d *EventDetail) ValidFor(event, code string) bool {
 	switch {
 	case event == "failure" && code == "stream_io" && s != nil && a == nil && g == nil:
 		return (s.SSIssue == "" || validSSIssue(s.Outbound, s.Direction, s.Operation, s.SSIssue)) &&
+			(s.SSOrigin == "" || validSSOrigin(s.SSIssue, s.SSOrigin)) &&
 			detailMember("http socks5 shadowsocks anytls trojan tun unknown", s.Inbound) &&
 			detailMember("direct socks5 shadowsocks anytls trojan http unknown", s.Outbound) &&
 			detailMember("upload download response unknown", s.Direction) &&
@@ -140,7 +147,7 @@ func addEventDetail(e *ClientLogEvent, fields string) {
 		if e.Code != "stream_io" {
 			return
 		}
-		d.Stream = &StreamEvidence{Inbound: m["in_kind"], Outbound: m["out_kind"], Direction: m["direction"], Operation: m["io_op"], Category: m["category"], Native: optional("native"), Drain: m["drain"] == "true", SSIssue: m["ss_issue"]}
+		d.Stream = &StreamEvidence{Inbound: m["in_kind"], Outbound: m["out_kind"], Direction: m["direction"], Operation: m["io_op"], Category: m["category"], Native: optional("native"), Drain: m["drain"] == "true", SSIssue: m["ss_issue"], SSOrigin: m["ss_origin"]}
 	case "group_switch":
 		d.Switch = &SwitchEvidence{GroupID: number("group_id", 48), FromID: number("from_id", 48), ToID: number("to_id", 48), Policy: m["policy"], Trigger: m["trigger"], BeforeMS: optional("before_ms"), AfterMS: optional("after_ms")}
 	default:

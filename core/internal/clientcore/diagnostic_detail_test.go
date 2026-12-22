@@ -62,6 +62,32 @@ func TestMemoryTrendWindow(t *testing.T) {
 	}
 }
 
+func TestSSReadOriginPage(t *testing.T) {
+	var r logRing
+	s := &kernel.StreamEvidence{Inbound: "http", Outbound: "shadowsocks", Direction: "download", Operation: "read", Category: "read_failed", SSIssue: "obfs_transport"}
+	e := kernel.ClientLogEvent{Time: time.Now(), Level: "warn", Event: "failure", Code: "stream_io", Detail: &kernel.EventDetail{Stream: s}}
+	for _, origin := range []string{"", "current", "underlay", "private.example"} {
+		s.SSOrigin = origin
+		r.record(e)
+	}
+	s.SSIssue, s.SSOrigin = "response_read", "current"
+	r.record(e)
+	if first := r.read(0, 1); len(first.SSReads) != 1 || len(first.SSOrigins) != 0 {
+		t.Fatal("inferred origin on legacy event")
+	}
+	page := r.read(1, 10)
+	if len(page.Entries) != 2 || len(page.SSOrigins) != 2 || len(page.SSReads) != 2 || page.SSOrigins[0] != (SSOriginDetail{2, "current"}) || page.SSOrigins[1] != (SSOriginDetail{3, "underlay"}) {
+		t.Fatal("origin rows missing, unbound or invalid", page.SSOrigins)
+	}
+	b, err := json.Marshal(page)
+	if err != nil || strings.Contains(string(b), "private") || strings.Count(string(b), `"underlay"`) != 1 || !strings.Contains(string(b), `"ss_reads":[{"seq":2,"issue":"obfs_transport"},{"seq":3,"issue":"obfs_transport"}]`) {
+		t.Fatal("strict ss_reads row changed or origin leaked", string(b), err)
+	}
+	if next, err := json.Marshal(r.read(page.NextSeq, 10)); err != nil || strings.Contains(string(next), "ss_origins") || !strings.Contains(string(next), `"entries":[]`) {
+		t.Fatal("unexpected empty page", string(next), err)
+	}
+}
+
 func TestSSReadPageKeepsLegacyShape(t *testing.T) {
 	var r logRing
 	e := kernel.ClientLogEvent{Time: time.Now(), Level: "warn", Event: "failure", Code: "stream_io", Detail: &kernel.EventDetail{Stream: &kernel.StreamEvidence{Inbound: "http", Outbound: "shadowsocks", Direction: "download", Operation: "read", Category: "protocol", SSIssue: "obfs_invalid"}}}

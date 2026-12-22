@@ -121,20 +121,27 @@ func TestSSReadIssueKeepsOriginalErrors(t *testing.T) {
 		x := &obfsHTTPConn{Conn: &obfsMemory{in: strings.NewReader(tc.header)}}
 		c := &tcpConn{Conn: x, sentCh: make(chan struct{}), sent: true, s: testOutbound(t, "aes-128-gcm")}
 		close(c.sentCh)
+		var first error
 		for range 2 {
 			_, err := c.Read(make([]byte, 8))
-			if err != errObfsHTTP || SafeFailure(err) != "read_failed" || c.SSReadIssue(err) != tc.issue {
+			issue, origin := c.SSReadIssue(err)
+			if first == nil {
+				first = err
+			}
+			if !errors.Is(err, errObfsHTTP) || err != first || err.Error() != errObfsHTTP.Error() || SafeFailure(err) != "read_failed" || issue != tc.issue || origin != "current" {
 				t.Fatalf("%s: %v", tc.issue, err)
 			}
 		}
 	}
 	c := &tcpConn{sentCh: make(chan struct{}), werr: io.ErrShortWrite}
 	_, err := c.Read(make([]byte, 1))
-	if err != io.ErrShortWrite || c.SSReadIssue(err) != "first_send_short_write" {
+	if issue, origin := c.SSReadIssue(err); err != io.ErrShortWrite || issue != "first_send_short_write" || origin != "" {
 		t.Fatal("lost initial write error", err)
 	}
 	close(c.sentCh)
-	if c.SSReadIssue(io.ErrUnexpectedEOF) != "response_truncated" || c.SSReadIssue(errors.New("secret")) != "response_read" {
+	truncated, origin := c.SSReadIssue(io.ErrUnexpectedEOF)
+	unknown, other := c.SSReadIssue(errors.New("secret"))
+	if truncated != "response_truncated" || unknown != "response_read" || origin != "" || other != "" {
 		t.Fatal("unsafe response classification")
 	}
 }

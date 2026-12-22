@@ -60,13 +60,21 @@ type SSReadDetail struct {
 	Seq   uint64 `json:"seq"`
 	Issue string `json:"issue"`
 }
+
+// v0.3.5 rejects added fields inside ss_reads. Keep origins sparse and
+// keyed by the same page sequence without changing existing rows.
+type SSOriginDetail struct {
+	Seq    uint64 `json:"seq"`
+	Origin string `json:"origin"`
+}
 type LogsReply struct {
-	SSReads  []SSReadDetail `json:"ss_reads,omitempty"`
-	Details  []LogDetail    `json:"details,omitempty"`
-	Instance uint64         `json:"instance"`
-	Entries  []LogEntry     `json:"entries"`
-	NextSeq  uint64         `json:"next_seq"`
-	Dropped  uint64         `json:"dropped"`
+	SSOrigins []SSOriginDetail `json:"ss_origins,omitempty"`
+	SSReads   []SSReadDetail   `json:"ss_reads,omitempty"`
+	Details   []LogDetail      `json:"details,omitempty"`
+	Instance  uint64           `json:"instance"`
+	Entries   []LogEntry       `json:"entries"`
+	NextSeq   uint64           `json:"next_seq"`
+	Dropped   uint64           `json:"dropped"`
 }
 
 // One ring per Host/process, not per kernel generation. Stop/start does not
@@ -265,6 +273,9 @@ func (r *logRing) read(after uint64, limit int) LogsReply {
 		if entry.detail != nil {
 			if stream := entry.detail.Stream; stream != nil && stream.SSIssue != "" {
 				out.SSReads = append(out.SSReads, SSReadDetail{Seq: seq, Issue: stream.SSIssue})
+				if stream.SSOrigin != "" {
+					out.SSOrigins = append(out.SSOrigins, SSOriginDetail{Seq: seq, Origin: stream.SSOrigin})
+				}
 			}
 			out.Details = append(out.Details, LogDetail{Seq: seq, Detail: copyDetail(entry.detail)})
 			entry.detail = nil

@@ -10,6 +10,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 func validObfsHost(h string) bool {
@@ -29,6 +30,14 @@ func validObfsHost(h string) bool {
 
 var errObfsHTTP = errors.New("shadowsocks: invalid obfs HTTP transport")
 
+// Carry only a fixed classification across SS hops. Do not retain the socket,
+// a header, or the original transport error. Existing errors.Is checks and the
+// public error text continue to see the same preface failure.
+type obfsReadError struct{ issue string }
+
+func (*obfsReadError) Error() string { return errObfsHTTP.Error() }
+func (*obfsReadError) Unwrap() error { return errObfsHTTP }
+
 // simple-obfs HTTP is a preface on ciphertext, not WebSocket framing/HTTP body.
 type obfsHTTPConn struct {
 	net.Conn
@@ -40,7 +49,16 @@ type obfsHTTPConn struct {
 	received bool
 	pending  []byte
 	rerr     error
-	issue    string // closed diagnostic code, protected by rm; no header or error text
+	local    atomic.Pointer[obfsReadError] // identity of this layer's own terminal error only
+}
+
+// Called with rm held. The relay can identify the source without trying to
+// acquire a read mutex, even when a nested connection is already closing.
+func (c *obfsHTTPConn) failHeader(issue string) (int, error) {
+	e := &obfsReadError{issue: issue}
+	c.local.Store(e)
+	c.rerr = e
+	return 0, e
 }
 
 func (c *obfsHTTPConn) Write(p []byte) (int, error) {
@@ -100,33 +118,34 @@ func (c *obfsHTTPConn) Read(p []byte) (int, error) {
 		n, e := c.Conn.Read(b[:])
 		c.pending = append(c.pending, b[:n]...)
 		if i := bytes.Index(c.pending, []byte("\r\n\r\n")); i >= 0 {
-			if i+4 > 8192 || !bytes.HasPrefix(c.pending, []byte("HTTP/1.")) {
-				c.issue = "obfs_invalid"
-				if i+4 > 8192 {
-					c.issue = "obfs_limit"
-				}
-				c.rerr = errObfsHTTP
-				return 0, c.rerr
+			if i+4 > 8192 {
+				return c.failHeader("obfs_limit")
+			}
+			if !bytes.HasPrefix(c.pending, []byte("HTTP/1.")) {
+				return c.failHeader("obfs_invalid")
 			}
 			c.pending = c.pending[i+4:]
 			c.received = true
 			break
 		}
 		if len(c.pending) >= 8192 {
-			c.issue = "obfs_limit"
-			c.rerr = errObfsHTTP
-			return 0, c.rerr
+			return c.failHeader("obfs_limit")
 		}
 		if e != nil {
 			if ne, ok := e.(net.Error); ok && ne.Timeout() {
 				return 0, e
 			}
-			c.issue = "obfs_transport"
-			if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) {
-				c.issue = "obfs_incomplete"
+			// An earlier hop's malformed preface is not a transport failure
+			// of this layer, even if both hops use HTTP obfuscation.
+			var prior *obfsReadError
+			if errors.As(e, &prior) {
+				c.rerr = prior
+				return 0, prior
 			}
-			c.rerr = errObfsHTTP
-			return 0, c.rerr
+			if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) {
+				return c.failHeader("obfs_incomplete")
+			}
+			return c.failHeader("obfs_transport")
 		}
 	}
 	if len(c.pending) > 0 {

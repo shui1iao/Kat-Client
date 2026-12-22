@@ -216,7 +216,7 @@ type ssReadProbe struct {
 	issue string
 }
 
-func (c ssReadProbe) SSReadIssue(error) string { return c.issue }
+func (c ssReadProbe) SSReadIssue(error) (string, string) { return c.issue, "" }
 func TestSSFailurePhaseAndPrivacy(t *testing.T) {
 	s := &Server{pool: newBufferPool(4096, 2), rt: &routingRuntime{nodes: map[string]outbound.Outbound{"private": streamTestLeaf{kind: "shadowsocks"}}}}
 	s.cfg.SetClientLogSink(func(ClientLogEvent) {})

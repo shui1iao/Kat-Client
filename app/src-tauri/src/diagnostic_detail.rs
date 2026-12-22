@@ -12,6 +12,10 @@ pub enum SsIssue {
     ResponseTruncated, ResponseShortBuffer, ResponseNoProgress,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SsOrigin { Current, Underlay }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Detail {
@@ -27,6 +31,8 @@ pub enum Detail {
         drain: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         ss_issue: Option<SsIssue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ss_origin: Option<SsOrigin>,
     },
     Attribution { network: String, stage: String, method: String },
     Switch {
@@ -51,8 +57,9 @@ impl Detail {
     pub fn valid_for(&self, entry: &LogEntry) -> bool {
         if entry.runtime.is_some() || entry.process.is_some() || entry.tun.is_some() || entry.group.is_some() { return false; }
         match self {
-            Self::Stream {inbound, outbound, direction, io_operation, category, ss_issue, ..} => {
-                (ss_issue.is_none() || (outbound == "shadowsocks" && direction == "download" && io_operation == "read"))
+            Self::Stream {inbound, outbound, direction, io_operation, category, ss_issue, ss_origin, ..} => {
+                (ss_origin.is_none() || matches!(ss_issue, Some(SsIssue::ObfsInvalid | SsIssue::ObfsLimit | SsIssue::ObfsIncomplete | SsIssue::ObfsTransport)))
+                && (ss_issue.is_none() || (outbound == "shadowsocks" && direction == "download" && io_operation == "read"))
                 && entry.event == "failure" && entry.code.as_deref() == Some("stream_io")
                 && allowed("http socks5 shadowsocks anytls trojan tun unknown", inbound)
                 && allowed("direct socks5 shadowsocks anytls trojan http unknown", outbound)
@@ -85,11 +92,15 @@ struct Row { seq: u64, detail: Detail }
 #[serde(deny_unknown_fields)]
 struct SsRow { seq: u64, issue: SsIssue }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SsOriginRow { seq: u64, origin: SsOrigin }
+
 // Match only within this page, never against a cursor or another core instance.
 // Old cores have no side table; old hosts still see ordinary entries.
 pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
     let Some(raw) = page.get("details") else {
-        return if page.get("ss_reads").is_none() { Ok(()) } else { Err(()) };
+        return if page.get("ss_reads").is_none() && page.get("ss_origins").is_none() { Ok(()) } else { Err(()) };
     };
     let rows = raw.as_array().ok_or(())?;
     if rows.len() > entries.len() {return Err(())}
@@ -99,7 +110,7 @@ pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
         if seq <= previous {return Err(())}
         let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
         if entries[i].detail.is_some() || !detail.valid_for(&entries[i]) {return Err(())}
-        if matches!(&detail, Detail::Stream { ss_issue: Some(_), .. }) {return Err(())}
+        if matches!(&detail, Detail::Stream { ss_issue: Some(_), .. } | Detail::Stream { ss_origin: Some(_), .. }) {return Err(())}
         entries[i].detail = Some(detail);
         previous = seq;
     }
@@ -114,6 +125,22 @@ pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
             let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
             let Some(Detail::Stream {ss_issue, ..}) = &mut entries[i].detail else {return Err(())};
             if ss_issue.replace(issue).is_some() {return Err(())}
+            if !entries[i].detail.as_ref().ok_or(())?.valid_for(&entries[i]) {return Err(())}
+            last = seq;
+        }
+    }
+    // v0.3.5 reads ss_reads with deny_unknown_fields. Only bind an origin
+    // to an already attached, classified obfs error on this exact page.
+    if let Some(raw) = page.get("ss_origins") {
+        let reads = page.get("ss_reads").and_then(Value::as_array).ok_or(())?;
+        let origins = raw.as_array().filter(|v| v.len() <= reads.len()).ok_or(())?;
+        let mut last = 0;
+        for row in origins {
+            let SsOriginRow {seq, origin} = SsOriginRow::deserialize(row).map_err(|_| ())?;
+            if seq <= last {return Err(())}
+            let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
+            let Some(Detail::Stream {ss_origin, ..}) = &mut entries[i].detail else {return Err(())};
+            if ss_origin.replace(origin).is_some() {return Err(())}
             if !entries[i].detail.as_ref().ok_or(())?.valid_for(&entries[i]) {return Err(())}
             last = seq;
         }
@@ -263,6 +290,39 @@ mod tests {
             assert!(core_entries(&invalid).is_err());
         }
         page["ss_reads"][0]["raw"] = json!("secret.example");
+        assert!(core_entries(&page).is_err());
+    }
+
+    #[test]
+    fn ss_origin_requires_matching_obfs_read_on_same_page() {
+        let mut page = json!({
+            "entries":[{"seq":6,"time":"2026-12-22T08:43:27Z","level":"warn","event":"failure","code":"stream_io"}],
+            "details":[{"seq":6,"detail":{"stream":{"inbound":"http","outbound":"shadowsocks","direction":"download","io_operation":"read","category":"read_failed"}}}],
+            "ss_reads":[{"seq":6,"issue":"obfs_incomplete"}]
+        });
+        let legacy = serde_json::to_value(core_entries(&page).unwrap()).unwrap();
+        assert!(legacy[0]["detail"]["stream"].get("ss_origin").is_none());
+        for origin in ["current", "underlay"] {
+            page["ss_origins"] = json!([{"seq":6,"origin":origin}]);
+            let mut reply = crate::diagnostics::DiagnosticReply::new(vec![]);
+            reply.logs(&page);
+            reply.bound_export();
+            let value = serde_json::to_value(reply).unwrap();
+            let stream = &value["core_events"][0]["detail"]["stream"];
+            assert_eq!(stream["ss_origin"], origin);
+            assert_eq!(stream["ss_issue"], "obfs_incomplete");
+        }
+        for (pointer, bad) in [
+            ("/ss_origins/0/seq", json!(7)), ("/ss_origins/0/origin", json!("secret.example")),
+            ("/ss_reads/0/issue", json!("response_read")), ("/ss_reads/0/issue", json!("first_send")),
+            ("/ss_reads", json!([])), ("/ss_origins", json!([{"seq":6,"origin":"current","raw":"private"}])),
+        ] {
+            let mut invalid = page.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(core_entries(&invalid).is_err());
+        }
+        page.as_object_mut().unwrap().remove("ss_origins");
+        page["details"][0]["detail"]["stream"]["ss_origin"] = json!("current");
         assert!(core_entries(&page).is_err());
     }
 

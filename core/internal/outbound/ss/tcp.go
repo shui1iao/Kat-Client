@@ -582,41 +582,47 @@ func IsProxyFailure(err error) bool {
 // Read may first call ensureSent. Its failure is sticky and leaves sentCh
 // open; a response read is not attempted before sentCh is closed. Avoid
 // wrapping transport errors: callers rely on the exact error and net.Error.
-func (c *tcpConn) SSReadIssue(e error) string {
+func (c *tcpConn) SSReadIssue(e error) (issue, origin string) {
 	if e == nil {
-		return ""
+		return "", ""
 	}
 	select {
 	case <-c.sentCh:
 	default:
 		if errors.Is(e, io.ErrShortWrite) {
-			return "first_send_short_write"
+			return "first_send_short_write", ""
 		}
-		return "first_send"
+		return "first_send", ""
+	}
+	// Only an actual preface error can identify its layer. Never infer
+	// an upstream failure just because the current connection lacks obfs.
+	var failure *obfsReadError
+	if errors.As(e, &failure) {
+		if ob, ok := c.Conn.(*obfsHTTPConn); ok && ob.local.Load() == failure {
+			return failure.issue, "current"
+		}
+		return failure.issue, "underlay"
 	}
 	if ob, ok := c.Conn.(*obfsHTTPConn); ok && ob.rm.TryLock() {
-		received, issue := ob.received, ob.issue
+		received := ob.received
 		ob.rm.Unlock()
 		if !received {
-			if issue != "" && errors.Is(e, errObfsHTTP) {
-				return issue
-			}
-			return "obfs_header"
+			return "obfs_header", ""
 		}
 	}
 	switch {
 	case errors.Is(e, io.ErrNoProgress):
-		return "response_no_progress"
+		return "response_no_progress", ""
 	case errors.Is(e, io.ErrShortBuffer):
-		return "response_short_buffer"
+		return "response_short_buffer", ""
 	case errors.Is(e, io.ErrUnexpectedEOF):
-		return "response_truncated"
+		return "response_truncated", ""
 	}
 	var ne net.Error
 	if errors.As(e, &ne) {
-		return "response_network"
+		return "response_network", ""
 	}
-	return "response_read"
+	return "response_read", ""
 }
 
 func SafeFailure(e error) string {

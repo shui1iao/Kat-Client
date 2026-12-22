@@ -306,8 +306,8 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		}
 		if e != nil && s.cfg.clientLog != nil && direction == "download" && op == "read" {
 			raw, _ := unwrapActivity(src)
-			if evidence, ok := raw.(interface{ SSReadIssue(error) string }); ok {
-				r.ssIssue = evidence.SSReadIssue(e)
+			if evidence, ok := raw.(interface{ SSReadIssue(error) (string, string) }); ok {
+				r.ssIssue, r.ssOrigin = evidence.SSReadIssue(e)
 			}
 		}
 		done <- r

@@ -98,7 +98,7 @@ as an entirely loopback-only development history. Production was not modified.
 ## Safe in-memory logs (v1.2)
 
 `logs.get {instance?:number,after?:number,limit?:number}` returns
-`{instance,entries:[{seq,time,level,event,code?,...}],details?:[{seq,detail}],ss_reads?:[{seq,issue}],next_seq,dropped}`.
+`{instance,entries:[{seq,time,level,event,code?,...}],details?:[{seq,detail}],ss_reads?:[{seq,issue}],ss_origins?:[{seq,origin}],next_seq,dropped}`.
 `details` is a sparse, ordered side table for this page only, keyed by `seq`.
 Older hosts can ignore it. The desktop verifies and merges it into each matching
 entry as `detail` before archiving/export. When combining history and recent
@@ -119,6 +119,12 @@ are rate-limited observations, not unique flows or exact failure totals.
   details. The new host exports the closed code at `detail.stream.ss_issue`.
   `first_send*` means Read needed the initial request sent; `obfs_*` isolates
   HTTP preface failures (invalid, limit, incomplete EOF or transport error);
+  `ss_origins` is an optional ordered table keyed by the same page's `ss_reads`
+  sequence. For `obfs_invalid`, `obfs_limit`, `obfs_incomplete` or `obfs_transport`,
+  `detail.stream.ss_origin` identifies the SS preface parser reporting the error:
+  `current` (selected SS leaf) or `underlay` (a preceding SS hop). This is not
+  proof of fault at a specific server. Missing origin means unknown, including
+  older logs. The wire shape of `ss_reads` is unchanged for v0.3.5 hosts.
   `response_*` identifies reads after the request. A bare `response_read`
   identifies the phase only, not a specific network fault. No error strings,
   addresses or wire contents are included. Native error categories take priority.

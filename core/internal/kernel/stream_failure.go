@@ -20,6 +20,7 @@ type streamResult struct {
 	drain            bool
 	readDrainExpired bool   // source deadline installation and expiration confirmed
 	ssIssue          string // optional, from the failed SS Read, never from an error string
+	ssOrigin         string // only for a classified HTTP obfs failure
 }
 
 type streamFailure struct {
@@ -140,6 +141,9 @@ func (d streamFailure) appendFields(line []byte, inKind string) []byte {
 	outKind := streamOutboundKind(d.flow)
 	if d.ssIssue != "" && validSSIssue(outKind, d.direction, d.op, d.ssIssue) {
 		line = fmt.Appendf(line, " ss_issue=%s", d.ssIssue)
+		if validSSOrigin(d.ssIssue, d.ssOrigin) {
+			line = fmt.Appendf(line, " ss_origin=%s", d.ssOrigin)
+		}
 		if category == "unknown" || category == "read_failed" {
 			switch d.ssIssue {
 			case "first_send", "first_send_short_write":
