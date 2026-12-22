@@ -4,6 +4,14 @@ use crate::safe_log::LogEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SsIssue {
+    FirstSend, FirstSendShortWrite, ObfsHeader, ObfsInvalid, ObfsLimit,
+    ObfsIncomplete, ObfsTransport, ResponseRead, ResponseNetwork,
+    ResponseTruncated, ResponseShortBuffer, ResponseNoProgress,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Detail {
@@ -17,6 +25,8 @@ pub enum Detail {
         native: Option<u32>,
         #[serde(default)]
         drain: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ss_issue: Option<SsIssue>,
     },
     Attribution { network: String, stage: String, method: String },
     Switch {
@@ -41,8 +51,9 @@ impl Detail {
     pub fn valid_for(&self, entry: &LogEntry) -> bool {
         if entry.runtime.is_some() || entry.process.is_some() || entry.tun.is_some() || entry.group.is_some() { return false; }
         match self {
-            Self::Stream {inbound, outbound, direction, io_operation, category, ..} => {
-                entry.event == "failure" && entry.code.as_deref() == Some("stream_io")
+            Self::Stream {inbound, outbound, direction, io_operation, category, ss_issue, ..} => {
+                (ss_issue.is_none() || (outbound == "shadowsocks" && direction == "download" && io_operation == "read"))
+                && entry.event == "failure" && entry.code.as_deref() == Some("stream_io")
                 && allowed("http socks5 shadowsocks anytls trojan tun unknown", inbound)
                 && allowed("direct socks5 shadowsocks anytls trojan http unknown", outbound)
                 && allowed("upload download response unknown", direction)
@@ -70,10 +81,16 @@ impl Detail {
 #[serde(deny_unknown_fields)]
 struct Row { seq: u64, detail: Detail }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SsRow { seq: u64, issue: SsIssue }
+
 // Match only within this page, never against a cursor or another core instance.
 // Old cores have no side table; old hosts still see ordinary entries.
 pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
-    let Some(raw) = page.get("details") else { return Ok(()) };
+    let Some(raw) = page.get("details") else {
+        return if page.get("ss_reads").is_none() { Ok(()) } else { Err(()) };
+    };
     let rows = raw.as_array().ok_or(())?;
     if rows.len() > entries.len() {return Err(())}
     let mut previous = 0;
@@ -82,8 +99,24 @@ pub fn attach(page: &Value, entries: &mut [LogEntry]) -> Result<(), ()> {
         if seq <= previous {return Err(())}
         let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
         if entries[i].detail.is_some() || !detail.valid_for(&entries[i]) {return Err(())}
+        if matches!(&detail, Detail::Stream { ss_issue: Some(_), .. }) {return Err(())}
         entries[i].detail = Some(detail);
         previous = seq;
+    }
+    // Old hosts reject unknown fields in detail.stream. Accept the additional
+    // issue only from a separate ordered table for the same IPC page.
+    if let Some(raw) = page.get("ss_reads") {
+        let extra = raw.as_array().filter(|v| v.len() <= rows.len()).ok_or(())?;
+        let mut last = 0;
+        for row in extra {
+            let SsRow {seq, issue} = SsRow::deserialize(row).map_err(|_| ())?;
+            if seq <= last {return Err(())}
+            let i = entries.binary_search_by_key(&seq, |entry| entry.seq).map_err(|_| ())?;
+            let Some(Detail::Stream {ss_issue, ..}) = &mut entries[i].detail else {return Err(())};
+            if ss_issue.replace(issue).is_some() {return Err(())}
+            if !entries[i].detail.as_ref().ok_or(())?.valid_for(&entries[i]) {return Err(())}
+            last = seq;
+        }
     }
     Ok(())
 }
@@ -202,6 +235,34 @@ mod tests {
             assert!(core_entries(&bad).is_err());
         }
         page["details"][1]["detail"]["switch"]["label"] = json!("private");
+        assert!(core_entries(&page).is_err());
+    }
+
+    #[test]
+    fn ss_read_evidence_is_closed_and_bound_to_one_download() {
+        let mut page = json!({
+            "entries":[{"seq":6,"time":"2026-12-22T08:43:27Z","level":"warn","event":"failure","code":"stream_io"}],
+            "details":[{"seq":6,"detail":{"stream":{"inbound":"http","outbound":"shadowsocks","direction":"download","io_operation":"read","category":"os_error","native":10060}}}],
+            "ss_reads":[{"seq":6,"issue":"first_send"}]
+        });
+        let mut reply = crate::diagnostics::DiagnosticReply::new(vec![]);
+        reply.logs(&page);
+        reply.bound_export();
+        let v = serde_json::to_value(reply).unwrap();
+        let s = &v["core_events"][0]["detail"]["stream"];
+        assert_eq!(s["ss_issue"], "first_send");
+        assert_eq!(s["native"], 10060);
+        for (pointer, bad) in [
+            ("/ss_reads/0/issue",json!("secret.example")), ("/ss_reads/0/seq",json!(7)),
+            ("/details/0/detail/stream/outbound",json!("direct")),
+            ("/details/0/detail/stream/direction",json!("upload")),
+            ("/details/0/detail/stream/io_operation",json!("write")),
+        ] {
+            let mut invalid = page.clone();
+            *invalid.pointer_mut(pointer).unwrap() = bad;
+            assert!(core_entries(&invalid).is_err());
+        }
+        page["ss_reads"][0]["raw"] = json!("secret.example");
         assert!(core_entries(&page).is_err());
     }
 

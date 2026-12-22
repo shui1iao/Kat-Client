@@ -2620,6 +2620,16 @@
       "properties": {
         "instance": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "details": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/logDetail"}},
+        "ss_reads": {
+          "type": "array", "maxItems": 500,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["seq", "issue"],
+            "properties": {
+              "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+              "issue": {"enum": ["first_send", "first_send_short_write", "obfs_header", "obfs_invalid", "obfs_limit", "obfs_incomplete", "obfs_transport", "response_read", "response_network", "response_truncated", "response_short_buffer", "response_no_progress"]}
+            }
+          }
+        },
         "entries": {
           "type": "array",
           "maxItems": 500,

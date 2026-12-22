@@ -210,3 +210,39 @@ func TestStreamRelayErrorIdentityAndDirection(t *testing.T) {
 		}
 	}
 }
+
+type ssReadProbe struct {
+	streamTestConn
+	issue string
+}
+
+func (c ssReadProbe) SSReadIssue(error) string { return c.issue }
+func TestSSFailurePhaseAndPrivacy(t *testing.T) {
+	s := &Server{pool: newBufferPool(4096, 2), rt: &routingRuntime{nodes: map[string]outbound.Outbound{"private": streamTestLeaf{kind: "shadowsocks"}}}}
+	s.cfg.SetClientLogSink(func(ClientLogEvent) {})
+	f := &flow{s: s, chain: []string{"private"}}
+	for _, tc := range []struct{ issue, category string }{{"obfs_invalid", "protocol"}, {"obfs_limit", "frame_limit"}, {"obfs_incomplete", "read_failed"}, {"obfs_transport", "read_failed"}, {"first_send", "write_failed"}, {"response_read", "unknown"}, {"private.example", "unknown"}} {
+		a, b := net.Pipe()
+		want := errors.New("secret.example")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		r := s.relayResult(ctx, a, ssReadProbe{streamTestConn{Conn: b, readErr: want}, tc.issue}, time.Minute)
+		cancel()
+		a.Close()
+		b.Close()
+		if r.err != want || r.ssIssue != tc.issue {
+			t.Fatal("diagnostics altered relay result", r)
+		}
+		line := (streamFailure{f, r}).appendFields([]byte("kat event=failure stage=relay reason=stream_io protocol=other inbound=-1 suppressed=0"), "http")
+		e, ok := safeClientLog(time.Now(), levelWarn, line)
+		if !ok || e.Detail == nil || e.Detail.Stream == nil || e.Detail.Stream.Category != tc.category || bytes.Contains(line, []byte("example")) {
+			t.Fatal(string(line))
+		}
+		if tc.issue != "private.example" && e.Detail.Stream.SSIssue != tc.issue {
+			t.Fatal("missing issue", e.Detail.Stream)
+		}
+	}
+	r := streamResult{err: os.ErrDeadlineExceeded, direction: "download", op: "read", ssIssue: "first_send", drain: true, readDrainExpired: true}
+	if r.clientClose() {
+		t.Fatal("first send hidden as drain read")
+	}
+}

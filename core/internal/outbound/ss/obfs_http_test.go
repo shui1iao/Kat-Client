@@ -113,3 +113,28 @@ func TestObfsHTTPValidationAndDeadlines(t *testing.T) {
 		t.Fatal("deadline swallowed")
 	}
 }
+
+func TestSSReadIssueKeepsOriginalErrors(t *testing.T) {
+	for _, tc := range []struct{ header, issue string }{
+		{"bad\r\n\r\n", "obfs_invalid"}, {strings.Repeat("x", 8192), "obfs_limit"}, {"HTTP/1.1 101", "obfs_incomplete"},
+	} {
+		x := &obfsHTTPConn{Conn: &obfsMemory{in: strings.NewReader(tc.header)}}
+		c := &tcpConn{Conn: x, sentCh: make(chan struct{}), sent: true, s: testOutbound(t, "aes-128-gcm")}
+		close(c.sentCh)
+		for range 2 {
+			_, err := c.Read(make([]byte, 8))
+			if err != errObfsHTTP || SafeFailure(err) != "read_failed" || c.SSReadIssue(err) != tc.issue {
+				t.Fatalf("%s: %v", tc.issue, err)
+			}
+		}
+	}
+	c := &tcpConn{sentCh: make(chan struct{}), werr: io.ErrShortWrite}
+	_, err := c.Read(make([]byte, 1))
+	if err != io.ErrShortWrite || c.SSReadIssue(err) != "first_send_short_write" {
+		t.Fatal("lost initial write error", err)
+	}
+	close(c.sentCh)
+	if c.SSReadIssue(io.ErrUnexpectedEOF) != "response_truncated" || c.SSReadIssue(errors.New("secret")) != "response_read" {
+		t.Fatal("unsafe response classification")
+	}
+}

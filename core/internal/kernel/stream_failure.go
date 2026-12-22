@@ -18,7 +18,8 @@ type streamResult struct {
 	direction        string
 	op               string
 	drain            bool
-	readDrainExpired bool // source deadline installation and expiration confirmed
+	readDrainExpired bool   // source deadline installation and expiration confirmed
+	ssIssue          string // optional, from the failed SS Read, never from an error string
 }
 
 type streamFailure struct {
@@ -34,6 +35,10 @@ func (r streamResult) clientClose() bool {
 		return false
 	}
 	op := r.operation()
+	// A lazy first send inside Read is a write, not a drain read timeout.
+	if r.ssIssue == "first_send" || r.ssIssue == "first_send_short_write" {
+		return false
+	}
 	if op == "read" && (r.direction == "upload" || r.direction == "download") &&
 		r.drain && r.readDrainExpired {
 		// Accept wrappers around the exact sentinel, but not a joined
@@ -128,11 +133,30 @@ func (d streamFailure) appendFields(line []byte, inKind string) []byte {
 		// Keep the existing stream schema and host allowlist. Never infer a
 		// category from error text or replace the actual routed leaf.
 		switch c, _ := safeProtocolFailure(d.err); c {
-		case "authentication_integrity", "authentication_rejected", "protocol", "rejected":
+		case "authentication_integrity", "authentication_rejected", "protocol", "rejected", "read_failed":
 			category = c
 		}
 	}
-	line = fmt.Appendf(line, " in_kind=%s out_kind=%s direction=%s io_op=%s category=%s", inKind, streamOutboundKind(d.flow), d.direction, d.op, category)
+	outKind := streamOutboundKind(d.flow)
+	if d.ssIssue != "" && validSSIssue(outKind, d.direction, d.op, d.ssIssue) {
+		line = fmt.Appendf(line, " ss_issue=%s", d.ssIssue)
+		if category == "unknown" || category == "read_failed" {
+			switch d.ssIssue {
+			case "first_send", "first_send_short_write":
+				category = "write_failed"
+			case "obfs_invalid":
+				category = "protocol"
+			case "obfs_limit":
+				category = "frame_limit"
+			case "response_read":
+				// Only the phase is established. Preserve unknown rather than
+				// relabeling a failure whose underlying type is not recognized.
+			default:
+				category = "read_failed"
+			}
+		}
+	}
+	line = fmt.Appendf(line, " in_kind=%s out_kind=%s direction=%s io_op=%s category=%s", inKind, outKind, d.direction, d.op, category)
 	if native != nil {
 		line = fmt.Appendf(line, " native=%d", *native)
 	}

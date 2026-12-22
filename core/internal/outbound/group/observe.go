@@ -166,6 +166,15 @@ func (c *obsConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Preserve diagnostic evidence through nested Smart/health observers
+// without exposing the inner socket or changing its error semantics.
+func (c *obsConn) SSReadIssue(err error) string {
+	if inner, ok := c.Conn.(interface{ SSReadIssue(error) string }); ok {
+		return inner.SSReadIssue(err)
+	}
+	return ""
+}
+
 func (c *obsConn) Close() error {
 	c.o.close()
 	return c.Conn.Close()

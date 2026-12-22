@@ -362,7 +362,19 @@ func TestBootstrapResourceDiagnosticsAndStageFailureRetainsOld(t *testing.T) {
   two: {type: http, behavior: classical, format: yaml, url: https://example.com/two}
 rules:
 `, 1)
-	for _, failure := range []string{"download", "format", "write"} {
+	// Staged resources are written in map order. Fail one explicit file per
+	// case, and let every other write actually run so cleanup is exercised.
+	for _, tc := range []struct {
+		failure, file, resource string
+		ordinal                 int
+	}{
+		{"download", "", "rule_set", 2},
+		{"format", "", "rule_set", 2},
+		{"write", "set-0", "rule_set", 1},
+		{"write", "set-1", "rule_set", 2},
+		{"write", "source.raw", "subscription", 0},
+	} {
+		failure := tc.failure
 		h := fullHost(t)
 		before := h.doc.text
 		call := 0
@@ -378,20 +390,28 @@ rules:
 			}
 			return []byte("payload: ['DOMAIN,example.com']"), nil
 		}
+		injected := false
 		if failure == "write" {
-			h.stageWrite = func(string, []byte) error {
+			h.stageWrite = func(path string, data []byte) error {
+				if filepath.Base(path) != tc.file {
+					return exclusiveDocumentWrite(path, data)
+				}
+				injected = true
 				return &os.PathError{Op: "write", Path: "/private/token-secret", Err: syscall.ENOSPC}
 			}
 		}
 		_, e := h.previewSubscription(context.Background(), rawJSON(map[string]any{"text": fixture, "full_only": true}))
-		if e == nil || e.Detail == nil || e.Detail.Resource != "rule_set" {
-			t.Fatal("missing typed resource detail")
+		if e == nil || e.Detail == nil || e.Detail.Resource != tc.resource || e.Detail.Ordinal != tc.ordinal {
+			t.Fatalf("%s %s: expected %s ordinal %d", failure, tc.file, tc.resource, tc.ordinal)
 		}
-		if failure != "write" && e.Detail.Ordinal != 2 {
-			t.Fatal("declaration ordinal lost")
-		}
-		if failure == "write" && (e.Detail.Stage != "stage_write" || e.Detail.Category != "disk_full") {
-			t.Fatal("write classification lost")
+		if failure == "write" {
+			code := "subscription_resource_failed"
+			if tc.file == "source.raw" {
+				code = "subscription_fetch_failed"
+			}
+			if !injected || e.Code != code || e.Detail.Source != "cache" || e.Detail.Stage != "stage_write" || e.Detail.Category != "disk_full" {
+				t.Fatalf("%s: write classification lost", tc.file)
+			}
 		}
 		b, _ := json.Marshal(e)
 		if strings.Contains(string(b), "token-secret") || strings.Contains(string(b), "example.com") {

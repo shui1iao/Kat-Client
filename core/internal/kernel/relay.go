@@ -304,6 +304,12 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		if r.drain && sourceDeadlineSet.Load() {
 			r.readDrainExpired = !time.Now().Before(drain.deadline)
 		}
+		if e != nil && s.cfg.clientLog != nil && direction == "download" && op == "read" {
+			raw, _ := unwrapActivity(src)
+			if evidence, ok := raw.(interface{ SSReadIssue(error) string }); ok {
+				r.ssIssue = evidence.SSReadIssue(e)
+			}
+		}
 		done <- r
 	}
 	// a is the client side, b the target: b->a is download, a->b upload.

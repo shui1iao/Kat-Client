@@ -1,5 +1,6 @@
 //! Kat-owned Windows Firewall rule specification and pure reconciliation logic.
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::path::Path;
 
 pub const RULE_NAME: &str = "Kat Client Core UDP Inbound";
@@ -87,11 +88,35 @@ pub enum FirewallRuleState {
     Unknown,
 }
 
+/// Only fixed field names may be exported, never rule values from the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallMismatchField {
+    Name,
+    Group,
+    ApplicationName,
+    ServiceName,
+    Protocol,
+    LocalPorts,
+    RemotePorts,
+    LocalAddresses,
+    RemoteAddresses,
+    Direction,
+    InterfaceTypes,
+    Enabled,
+    Profiles,
+    Action,
+}
+
 /// A configuration observation, not a test of whether traffic is allowed.
 #[derive(Debug, Serialize)]
 pub struct FirewallSnapshot {
     pub udp: FirewallRuleState,
     pub tun_tcp: FirewallRuleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub udp_mismatch_fields: Option<Vec<FirewallMismatchField>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tun_tcp_mismatch_fields: Option<Vec<FirewallMismatchField>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_error: Option<FirewallIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +128,8 @@ impl FirewallSnapshot {
         Self {
             udp: FirewallRuleState::Unknown,
             tun_tcp: FirewallRuleState::Unknown,
+            udp_mismatch_fields: None,
+            tun_tcp_mismatch_fields: None,
             check_error: Some(error.into()),
             last_installer_error: None,
         }
@@ -133,10 +160,18 @@ fn normalize_fw_addrs(raw: &str) -> Vec<String> {
         .split(',')
         .map(|s| {
             let t = s.trim().to_ascii_lowercase();
+            // Windows may return one host as a range. Parse both full endpoints
+            // before handling masks so a masked range can never collapse to a host.
+            if let Some((start, end)) = t.split_once('-') {
+                return match (start.parse::<IpAddr>(), end.parse::<IpAddr>()) {
+                    (Ok(first), Ok(last)) if first == last => first.to_string(),
+                    _ => t,
+                };
+            }
             let (ip, mask) = t.split_once('/').unwrap_or((&t, ""));
-            match ip.parse::<std::net::IpAddr>() {
-                Ok(std::net::IpAddr::V4(v)) if matches!(mask, "" | "32" | "255.255.255.255") => v.to_string(),
-                Ok(std::net::IpAddr::V6(v)) if matches!(mask, "" | "128") => v.to_string(),
+            match ip.parse::<IpAddr>() {
+                Ok(IpAddr::V4(v)) if matches!(mask, "" | "32" | "255.255.255.255") => v.to_string(),
+                Ok(IpAddr::V6(v)) if matches!(mask, "" | "128") => v.to_string(),
                 _ => t,
             }
         })
@@ -155,20 +190,32 @@ fn addr_scope_matches(expected: &str, actual: &str) -> bool {
 
 impl FirewallRuleSpec {
     pub fn matches_readback(&self, actual: &Self) -> bool {
-        actual.name == self.name
-            && actual.group == self.group
-            && same_windows_path(&actual.application_name, &self.application_name)
-            && actual.service_name.as_deref().unwrap_or("").is_empty()
-            && actual.protocol == self.protocol
-            && is_unrestricted(&actual.local_ports)
-            && is_unrestricted(&actual.remote_ports)
-            && addr_scope_matches(&self.local_addresses, &actual.local_addresses)
-            && addr_scope_matches(&self.remote_addresses, &actual.remote_addresses)
-            && actual.direction == NET_FW_RULE_DIR_IN
-            && actual.interface_types.eq_ignore_ascii_case(INTERFACE_TYPES_ALL)
-            && actual.enabled
-            && actual.profiles == NET_FW_PROFILE2_ALL
-            && actual.action == NET_FW_ACTION_ALLOW
+        self.readback_mismatches(actual).is_empty()
+    }
+
+    fn readback_mismatches(&self, actual: &Self) -> Vec<FirewallMismatchField> {
+        use FirewallMismatchField::*;
+        let mut fields = Vec::new();
+        let mut check = |field, matches: bool| {
+            if !matches {
+                fields.push(field);
+            }
+        };
+        check(Name, actual.name == self.name);
+        check(Group, actual.group == self.group);
+        check(ApplicationName, same_windows_path(&actual.application_name, &self.application_name));
+        check(ServiceName, actual.service_name.as_deref().unwrap_or("").is_empty());
+        check(Protocol, actual.protocol == self.protocol);
+        check(LocalPorts, is_unrestricted(&actual.local_ports));
+        check(RemotePorts, is_unrestricted(&actual.remote_ports));
+        check(LocalAddresses, addr_scope_matches(&self.local_addresses, &actual.local_addresses));
+        check(RemoteAddresses, addr_scope_matches(&self.remote_addresses, &actual.remote_addresses));
+        check(Direction, actual.direction == NET_FW_RULE_DIR_IN);
+        check(InterfaceTypes, actual.interface_types.eq_ignore_ascii_case(INTERFACE_TYPES_ALL));
+        check(Enabled, actual.enabled);
+        check(Profiles, actual.profiles == NET_FW_PROFILE2_ALL);
+        check(Action, actual.action == NET_FW_ACTION_ALLOW);
+        fields
     }
 }
 
@@ -267,21 +314,23 @@ pub fn check_rules<S: FirewallStore>(store: &mut S, root: &Path) -> Result<Firew
     let tcp = expected_core_tun_tcp_rule(root)?;
     let rules = store.list_candidate_rules()?;
     let classify = |expected: &FirewallRuleSpec| {
-        let mut state = Missing;
-        for (_, rule) in &rules {
-            if !rule.name.eq_ignore_ascii_case(&expected.name) {
-                continue;
-            }
-            if state != Missing || rule.name != expected.name || rule.group != RULE_GROUP {
-                return Conflict;
-            }
-            state = if expected.matches_readback(rule) { Matched } else { Mismatch };
+        let mut candidates = rules.iter().filter(|(_, rule)| rule.name.eq_ignore_ascii_case(&expected.name));
+        let Some((_, rule)) = candidates.next() else {
+            return (Missing, None);
+        };
+        if rule.name != expected.name || rule.group != RULE_GROUP || candidates.next().is_some() {
+            return (Conflict, None);
         }
-        state
+        let fields = expected.readback_mismatches(rule);
+        if fields.is_empty() { (Matched, None) } else { (Mismatch, Some(fields)) }
     };
+    let (udp, udp_mismatch_fields) = classify(&udp);
+    let (tun_tcp, tun_tcp_mismatch_fields) = classify(&tcp);
     Ok(FirewallSnapshot {
-        udp: classify(&udp),
-        tun_tcp: classify(&tcp),
+        udp,
+        tun_tcp,
+        udp_mismatch_fields,
+        tun_tcp_mismatch_fields,
         check_error: None,
         last_installer_error: None,
     })
@@ -505,6 +554,53 @@ mod tests {
     }
 
     #[test]
+    fn windows_single_host_ranges_match_without_rewriting_tun_tcp() {
+        let root = Path::new(r"C:\Kat");
+        let expected = expected_core_tun_tcp_rule(root).unwrap();
+        let mut actual = expected.clone();
+        actual.local_addresses = "198.18.0.1/255.255.255.255,fd4b:6174::1-fd4b:6174::1".into();
+        actual.remote_addresses = "198.18.0.2/255.255.255.255,fd4b:6174::2-fd4b:6174::2".into();
+        assert!(expected.matches_readback(&actual));
+        let mut store = FakeFirewallStore::default();
+        store.rules = vec![expected_core_udp_rule(root).unwrap(), actual];
+        let snapshot = check_rules(&mut store, root).unwrap();
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), serde_json::json!({
+            "udp": "matched", "tun_tcp": "matched"
+        }));
+        let outcome = ensure_core_tun_tcp_inbound(&mut store, root).unwrap();
+        assert_eq!(outcome, EnsureOutcome { created: false, updated: false, deduplicated: 0 });
+        assert_eq!((store.adds, store.updates, store.removes), (0, 0, 0));
+
+        store.rules[1].local_addresses = "FD4B:6174::1-fd4b:6174:0:0:0:0:0:1,198.18.0.1-198.18.0.1".into();
+        assert!(expected.matches_readback(&store.rules[1]));
+    }
+
+    #[test]
+    fn tun_tcp_rejects_non_host_malformed_and_masked_ranges() {
+        let expected = expected_core_tun_tcp_rule(Path::new(r"C:\Kat")).unwrap();
+        let mut actual = expected.clone();
+        for scope in [
+            "198.18.0.1-198.18.0.2,fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1-fd4b:6174::2",
+            "198.18.0.1,fd4b:6174::2-fd4b:6174::2",
+            "198.18.0.1-::ffff:198.18.0.1,fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1-",
+            "198.18.0.1,-fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1--fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1-invalid",
+            "198.18.0.1/32-198.18.0.1,fd4b:6174::1",
+            "198.18.0.1-198.18.0.1/255.255.255.255,fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1-fd4b:6174::1/128",
+            "198.18.0.1/24,fd4b:6174::1",
+            "198.18.0.1,fd4b:6174::1/64",
+            "*",
+        ] {
+            actual.local_addresses = scope.into();
+            assert!(!expected.matches_readback(&actual), "unexpected match: {scope}");
+        }
+    }
+
+    #[test]
     fn read_only_check_requires_exact_unique_rules_and_keeps_history_separate() {
         use FirewallRuleState::*;
         let root = Path::new(r"C:\PrivateInstallPath");
@@ -513,6 +609,8 @@ mod tests {
         let mut store = FakeFirewallStore::default();
         let check = |s: &mut FakeFirewallStore| {
             let snapshot = check_rules(s, root).unwrap();
+            assert_eq!(snapshot.udp_mismatch_fields.is_some(), snapshot.udp == Mismatch);
+            assert_eq!(snapshot.tun_tcp_mismatch_fields.is_some(), snapshot.tun_tcp == Mismatch);
             (snapshot.udp, snapshot.tun_tcp)
         };
         assert_eq!(check(&mut store), (Missing, Missing));
@@ -521,7 +619,15 @@ mod tests {
         assert_eq!(check(&mut store), (Matched, Matched));
         store.rules[1].remote_addresses = "198.18.0.2,fd4b:6174::2/32".into();
         store.rules[0].application_name = r"D:\Other\kat-client-core.exe".into();
-        assert_eq!(check(&mut store), (Mismatch, Mismatch));
+        store.rules[0].service_name = Some("PrivateService".into());
+        store.rules[1].local_addresses = "198.18.0.1,fd4b:6174::1-fd4b:6174::2".into();
+        let snapshot = check_rules(&mut store, root).unwrap();
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), serde_json::json!({
+            "udp": "mismatch",
+            "tun_tcp": "mismatch",
+            "udp_mismatch_fields": ["application_name", "service_name"],
+            "tun_tcp_mismatch_fields": ["local_addresses", "remote_addresses"]
+        }));
         store.rules = vec![udp.clone(), udp, tcp];
         store.rules[2].group = "PrivateGroup".into();
         assert_eq!(check(&mut store), (Conflict, Conflict));
@@ -533,6 +639,8 @@ mod tests {
         let old = FirewallRuleError { code: "PrivateText".into(), stage: FirewallStage::RuleAdd, hresult: Some(-2) };
         snapshot.last_installer_error = Some((&old).into());
         let v = serde_json::to_value(snapshot).unwrap();
+        assert!(v.get("udp_mismatch_fields").is_none());
+        assert!(v.get("tun_tcp_mismatch_fields").is_none());
         assert_eq!(v["check_error"]["stage"], "rules_enum");
         assert_eq!(v["last_installer_error"]["hresult"], -2);
         assert!(!v.to_string().contains("Private"));

@@ -578,8 +578,52 @@ func IsProxyFailure(err error) bool {
 	return errors.Is(err, errAuth) || errors.Is(err, errFormat) || errors.Is(err, errTime) || errors.Is(err, errSalt)
 }
 
+// SSReadIssue is queried by the relay only after a failed download Read.
+// Read may first call ensureSent. Its failure is sticky and leaves sentCh
+// open; a response read is not attempted before sentCh is closed. Avoid
+// wrapping transport errors: callers rely on the exact error and net.Error.
+func (c *tcpConn) SSReadIssue(e error) string {
+	if e == nil {
+		return ""
+	}
+	select {
+	case <-c.sentCh:
+	default:
+		if errors.Is(e, io.ErrShortWrite) {
+			return "first_send_short_write"
+		}
+		return "first_send"
+	}
+	if ob, ok := c.Conn.(*obfsHTTPConn); ok && ob.rm.TryLock() {
+		received, issue := ob.received, ob.issue
+		ob.rm.Unlock()
+		if !received {
+			if issue != "" && errors.Is(e, errObfsHTTP) {
+				return issue
+			}
+			return "obfs_header"
+		}
+	}
+	switch {
+	case errors.Is(e, io.ErrNoProgress):
+		return "response_no_progress"
+	case errors.Is(e, io.ErrShortBuffer):
+		return "response_short_buffer"
+	case errors.Is(e, io.ErrUnexpectedEOF):
+		return "response_truncated"
+	}
+	var ne net.Error
+	if errors.As(e, &ne) {
+		return "response_network"
+	}
+	return "response_read"
+}
+
 func SafeFailure(e error) string {
 	switch {
+	case errors.Is(e, errObfsHTTP):
+		// Includes a premature close, not necessarily a protocol violation.
+		return "read_failed"
 	case errors.Is(e, errAuth), errors.Is(e, errSalt):
 		return "authentication_integrity"
 	case errors.Is(e, errFormat), errors.Is(e, errTime), errors.Is(e, errAddress), errors.Is(e, errExhaust), errors.Is(e, errTooLarge):

@@ -167,9 +167,31 @@ func TestComprehensiveRepeatedTransactionsKeepOldStreamAndRelease(t *testing.T) 
 		if e != nil || string(disk) != draft {
 			t.Fatal("accepted original changed")
 		}
-		left, _ := filepath.Glob(filepath.Join(h.workspace, ".kat-*"))
-		if len(left) != 0 {
-			t.Fatal("successful transaction leaked recovery material")
+		// Status and the sampler can be publishing history concurrently.
+		// Check each observed temp by name; a new history write must neither
+		// hide an old leak nor restart the deadline. Backups get no grace.
+		files, err := os.ReadDir(h.workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		until := time.Now().Add(time.Second)
+		for _, file := range files {
+			if !strings.HasPrefix(file.Name(), ".kat-") {
+				continue
+			}
+			if !strings.HasPrefix(file.Name(), ".kat-write-") {
+				t.Fatalf("transaction leaked recovery material: %s", file.Name())
+			}
+			for {
+				_, err := os.Lstat(filepath.Join(h.workspace, file.Name()))
+				if os.IsNotExist(err) {
+					break
+				}
+				if err != nil || !time.Now().Before(until) {
+					t.Fatalf("unfinished write: %s (%v)", file.Name(), err)
+				}
+				time.Sleep(time.Millisecond)
+			}
 		}
 	}
 	statusCancel()
@@ -185,6 +207,16 @@ func TestComprehensiveRepeatedTransactionsKeepOldStreamAndRelease(t *testing.T) 
 	}
 	if e := h.Close(); e != nil {
 		t.Fatal(e)
+	}
+	// Close joined the sampler and flushed final history. No writer remains.
+	files, err := os.ReadDir(h.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), ".kat-") {
+			t.Fatalf("temporary material after close: %s", file.Name())
+		}
 	}
 	echo.Close()
 	<-echoDone

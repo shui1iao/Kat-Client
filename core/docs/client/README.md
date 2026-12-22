@@ -98,7 +98,7 @@ as an entirely loopback-only development history. Production was not modified.
 ## Safe in-memory logs (v1.2)
 
 `logs.get {instance?:number,after?:number,limit?:number}` returns
-`{instance,entries:[{seq,time,level,event,code?,...}],details?:[{seq,detail}],next_seq,dropped}`.
+`{instance,entries:[{seq,time,level,event,code?,...}],details?:[{seq,detail}],ss_reads?:[{seq,issue}],next_seq,dropped}`.
 `details` is a sparse, ordered side table for this page only, keyed by `seq`.
 Older hosts can ignore it. The desktop verifies and merges it into each matching
 entry as `detail` before archiving/export. When combining history and recent
@@ -114,6 +114,14 @@ are rate-limited observations, not unique flows or exact failure totals.
   reaching the successfully installed drain deadline after download EOF
   is also excluded. Remote resets, early timeouts, stalled writes and
   unclassified I/O errors are not silenced by these filters.
+  For Shadowsocks download reads, the optional `ss_reads` table is bound by
+  increasing `seq` to the matching stream on this page, outside legacy strict
+  details. The new host exports the closed code at `detail.stream.ss_issue`.
+  `first_send*` means Read needed the initial request sent; `obfs_*` isolates
+  HTTP preface failures (invalid, limit, incomplete EOF or transport error);
+  `response_*` identifies reads after the request. A bare `response_read`
+  identifies the phase only, not a specific network fault. No error strings,
+  addresses or wire contents are included. Native error categories take priority.
 - `process_rule_skipped`: `detail.attribution` gives network, failing stage,
   and lookup method from the same process proof. No PID, name or path.
   Client suppression counts are attributed to the same rule number, status,

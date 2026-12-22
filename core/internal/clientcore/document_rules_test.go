@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -290,11 +291,19 @@ func TestK1ManualSwitchClosesOnlyNestedGroupOldTCP(t *testing.T) {
 				if h.server.GenerationID() != gen {
 					t.Fatal("manual selection rebuilt generation")
 				}
-				e = echo(a)
-				if enabled && e == nil {
-					t.Fatal("selected group's old flow survived")
-				}
-				if !enabled && e != nil {
+				if enabled {
+					// Apply cancels captured flows; their relay closes the sockets
+					// asynchronously. The earlier echo was drained. Await actual peer
+					// closure, not an arbitrary I/O error or an idle read timeout.
+					if err := a.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					var pending [1]byte
+					n, err := a.Read(pending[:])
+					if n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.Errno(10054))) {
+						t.Fatalf("expected old flow EOF/reset, got n=%d err=%v", n, err)
+					}
+				} else if e := echo(a); e != nil {
 					t.Fatal("disabled close-on-switch killed old flow", e)
 				}
 				if e := echo(other); e != nil {

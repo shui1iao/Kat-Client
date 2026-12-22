@@ -56,12 +56,17 @@ type LogDetail struct {
 	Seq    uint64              `json:"seq"`
 	Detail *kernel.EventDetail `json:"detail"`
 }
+type SSReadDetail struct {
+	Seq   uint64 `json:"seq"`
+	Issue string `json:"issue"`
+}
 type LogsReply struct {
-	Details  []LogDetail `json:"details,omitempty"`
-	Instance uint64      `json:"instance"`
-	Entries  []LogEntry  `json:"entries"`
-	NextSeq  uint64      `json:"next_seq"`
-	Dropped  uint64      `json:"dropped"`
+	SSReads  []SSReadDetail `json:"ss_reads,omitempty"`
+	Details  []LogDetail    `json:"details,omitempty"`
+	Instance uint64         `json:"instance"`
+	Entries  []LogEntry     `json:"entries"`
+	NextSeq  uint64         `json:"next_seq"`
+	Dropped  uint64         `json:"dropped"`
 }
 
 // One ring per Host/process, not per kernel generation. Stop/start does not
@@ -258,6 +263,9 @@ func (r *logRing) read(after uint64, limit int) LogsReply {
 	for seq := first; seq <= r.seq && len(out.Entries) < limit; seq++ {
 		entry := r.entries[(seq-1)%logCapacity]
 		if entry.detail != nil {
+			if stream := entry.detail.Stream; stream != nil && stream.SSIssue != "" {
+				out.SSReads = append(out.SSReads, SSReadDetail{Seq: seq, Issue: stream.SSIssue})
+			}
 			out.Details = append(out.Details, LogDetail{Seq: seq, Detail: copyDetail(entry.detail)})
 			entry.detail = nil
 		}

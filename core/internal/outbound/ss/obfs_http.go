@@ -40,6 +40,7 @@ type obfsHTTPConn struct {
 	received bool
 	pending  []byte
 	rerr     error
+	issue    string // closed diagnostic code, protected by rm; no header or error text
 }
 
 func (c *obfsHTTPConn) Write(p []byte) (int, error) {
@@ -100,6 +101,10 @@ func (c *obfsHTTPConn) Read(p []byte) (int, error) {
 		c.pending = append(c.pending, b[:n]...)
 		if i := bytes.Index(c.pending, []byte("\r\n\r\n")); i >= 0 {
 			if i+4 > 8192 || !bytes.HasPrefix(c.pending, []byte("HTTP/1.")) {
+				c.issue = "obfs_invalid"
+				if i+4 > 8192 {
+					c.issue = "obfs_limit"
+				}
 				c.rerr = errObfsHTTP
 				return 0, c.rerr
 			}
@@ -108,12 +113,17 @@ func (c *obfsHTTPConn) Read(p []byte) (int, error) {
 			break
 		}
 		if len(c.pending) >= 8192 {
+			c.issue = "obfs_limit"
 			c.rerr = errObfsHTTP
 			return 0, c.rerr
 		}
 		if e != nil {
 			if ne, ok := e.(net.Error); ok && ne.Timeout() {
 				return 0, e
+			}
+			c.issue = "obfs_transport"
+			if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) {
+				c.issue = "obfs_incomplete"
 			}
 			c.rerr = errObfsHTTP
 			return 0, c.rerr

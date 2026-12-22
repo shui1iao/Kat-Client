@@ -61,3 +61,19 @@ func TestMemoryTrendWindow(t *testing.T) {
 		t.Fatal("expired samples retained after sleep")
 	}
 }
+
+func TestSSReadPageKeepsLegacyShape(t *testing.T) {
+	var r logRing
+	e := kernel.ClientLogEvent{Time: time.Now(), Level: "warn", Event: "failure", Code: "stream_io", Detail: &kernel.EventDetail{Stream: &kernel.StreamEvidence{Inbound: "http", Outbound: "shadowsocks", Direction: "download", Operation: "read", Category: "protocol", SSIssue: "obfs_invalid"}}}
+	r.record(e)
+	e.Detail.Stream.SSIssue = "private.example"
+	r.record(e)
+	page := r.read(0, 10)
+	b, err := json.Marshal(page)
+	if err != nil || len(page.Entries) != 1 || len(page.SSReads) != 1 || page.SSReads[0].Seq != page.Entries[0].Seq || strings.Count(string(b), "obfs_invalid") != 1 || strings.Contains(string(b), "ss_issue") || strings.Contains(string(b), "private") {
+		t.Fatal(string(b), err)
+	}
+	if n, err := json.Marshal(r.read(page.NextSeq, 10)); err != nil || strings.Contains(string(n), "ss_reads") || strings.Contains(string(n), "entries\":null") {
+		t.Fatal(string(n), err)
+	}
+}
