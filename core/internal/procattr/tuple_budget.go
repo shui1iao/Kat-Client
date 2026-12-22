@@ -2,6 +2,7 @@ package procattr
 
 import (
 	"context"
+	"runtime"
 	"time"
 )
 
@@ -16,10 +17,21 @@ func LookupTuple(ctx context.Context, q Query) Identity {
 	if ctx.Err() != nil {
 		return CanceledIdentity()
 	}
+	q.tunUDP = runtime.GOOS == "windows" && q.Network == "udp"
 	if id, ok := cachedUDPTuple(q); ok {
+		if q.tunUDP {
+			udpStats.hits.Add(1)
+		}
 		return id
 	}
+	var start time.Time
+	if q.tunUDP {
+		start = time.Now()
+	}
 	id := budgetTuple(ctx, q, lookupLocal)
+	if q.tunUDP {
+		recordUDPMiss(id, time.Since(start))
+	}
 	if ctx.Err() == nil {
 		storeUDPTuple(q, id)
 	}

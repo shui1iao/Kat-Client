@@ -173,14 +173,7 @@ fn finish_helper_process(process: Handle, report: &std::path::Path) -> Result<()
     let outcome =
         crate::ownership::load::<crate::installer_result::InstallerOutcome>(report).map_err(|_| bad())?;
     if let Some(fw) = outcome.as_ref().and_then(|r| r.firewall_error.as_ref()) {
-        crate::safe_log::component(
-            "host.service",
-            crate::log_context::Component::Service,
-            "service.start",
-            crate::log_context::Phase::Complete,
-            Some(&fw.code),
-            None,
-        );
+        crate::safe_log::firewall_failure(fw);
     }
     crate::installer_result::completion(code, outcome)
 }

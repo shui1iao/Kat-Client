@@ -170,7 +170,7 @@ fn finish_elevated_installer(p:Handle,report_path:&std::path::Path)->Result<()>{
  let mut code=0;if unsafe{GetExitCodeProcess(p.0,&mut code)}==0{return Err(Error::new("INSTALL_FAILED","无法读取安装程序退出状态，请刷新服务状态"));}
  if code==crate::installer_result::EXIT_REPORT_FAILED||code==crate::installer_result::EXIT_REPORT_IDENTITY{return crate::installer_result::completion(code,None);}
  let report=crate::ownership::load::<crate::installer_result::InstallerOutcome>(report_path).map_err(|_|Error::new("INSTALL_RESULT_READ","无法读取安装程序执行结果，请刷新服务状态"))?;
- if let Some(fw)=report.as_ref().and_then(|r|r.firewall_error.as_ref()){crate::safe_log::component("host.service",crate::log_context::Component::Service,"service.start",crate::log_context::Phase::Complete,Some(&fw.code),None);}
+ if let Some(fw)=report.as_ref().and_then(|r|r.firewall_error.as_ref()){crate::safe_log::firewall_failure(fw);}
  crate::installer_result::completion(code,report)
 }
 

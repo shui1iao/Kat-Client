@@ -286,28 +286,29 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 	}
 
 	done := make(chan streamResult, 2)
-	var draining atomic.Bool
-	var deadline time.Time     // published once by draining.Store(true)
-	var clientDeadlineSet bool // read only by the coordinator
+	var drain struct {
+		started, clientSet, targetSet atomic.Bool
+		deadline                      time.Time // published once by started.Store(true)
+	}
 	up, down := meters(ctx)
-	transfer := func(dst, src net.Conn, m meter, direction string) {
+	transfer := func(dst, src net.Conn, m meter, direction string, sourceDeadlineSet *atomic.Bool) {
 		op, e := s.copyStream(dst, src, m)
 		if e == nil {
 			op, e = "close", closeWrite(dst)
 		}
 		// Sample here: a second result already queued before the drain
 		// deadlines were requested is not evidence of a drain failure.
-		r := streamResult{err: e, direction: direction, op: op, drain: e != nil && draining.Load()}
-		if r.drain && direction == "upload" {
-			// Check the monotonic clock on the copy goroutine, not after
-			// waiting in the result queue. The receiver also checks SetDeadline.
-			r.clientDrainExpired = !time.Now().Before(deadline)
+		r := streamResult{err: e, direction: direction, op: op, drain: e != nil && drain.started.Load()}
+		// Require success on this transfer's source already at copy return.
+		// A later SetDeadline or time spent in the queue proves nothing.
+		if r.drain && sourceDeadlineSet.Load() {
+			r.readDrainExpired = !time.Now().Before(drain.deadline)
 		}
 		done <- r
 	}
 	// a is the client side, b the target: b->a is download, a->b upload.
-	go transfer(a, b, down, "download")
-	go transfer(b, a, up, "upload")
+	go transfer(a, b, down, "download", &drain.targetSet)
+	go transfer(b, a, up, "upload", &drain.clientSet)
 	select {
 	case result = <-done:
 	case <-ctx.Done():
@@ -321,22 +322,21 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		a.Close()
 		b.Close()
 	} else {
-		deadline = time.Now().Add(s.cfg.Limits.DrainTimeout.value())
-		draining.Store(true)
-		clientDeadlineSet = a.SetDeadline(deadline) == nil
-		b.SetDeadline(deadline)
+		drain.deadline = time.Now().Add(s.cfg.Limits.DrainTimeout.value())
+		drain.started.Store(true)
+		drain.clientSet.Store(a.SetDeadline(drain.deadline) == nil)
+		drain.targetSet.Store(b.SetDeadline(drain.deadline) == nil)
 	}
 	select {
 	case second := <-done:
 		if result.err == nil && !quietFailure(second.err) {
-			second.clientDrainExpired = second.clientDrainExpired && clientDeadlineSet
 			result = second
 		}
 	case <-ctx.Done():
 		a.Close()
 		b.Close()
 		<-done
-		result = streamResult{err: ctx.Err(), drain: draining.Load()}
+		result = streamResult{err: ctx.Err(), drain: drain.started.Load()}
 	}
 	return result
 }

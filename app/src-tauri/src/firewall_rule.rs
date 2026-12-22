@@ -38,6 +38,9 @@ pub enum FirewallStage {
     RuleAdd,
     RuleRemove,
     RuleVerify,
+    ProbeBusy,
+    ProbeTimeout,
+    ProbeUnavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,6 +58,53 @@ impl FirewallRuleError {
             code: FIREWALL_ERROR_CODE.to_string(),
             stage,
             hresult,
+        }
+    }
+}
+
+/// Closed projection: an installer report is user-writable, so never export its strings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirewallIssue {
+    pub stage: FirewallStage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hresult: Option<i32>,
+}
+
+impl From<&FirewallRuleError> for FirewallIssue {
+    fn from(e: &FirewallRuleError) -> Self {
+        Self { stage: e.stage, hresult: e.hresult }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallRuleState {
+    Matched,
+    Missing,
+    Mismatch,
+    Conflict,
+    Unknown,
+}
+
+/// A configuration observation, not a test of whether traffic is allowed.
+#[derive(Debug, Serialize)]
+pub struct FirewallSnapshot {
+    pub udp: FirewallRuleState,
+    pub tun_tcp: FirewallRuleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<FirewallIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_installer_error: Option<FirewallIssue>,
+}
+
+impl FirewallSnapshot {
+    pub fn unknown(error: &FirewallRuleError) -> Self {
+        Self {
+            udp: FirewallRuleState::Unknown,
+            tun_tcp: FirewallRuleState::Unknown,
+            check_error: Some(error.into()),
+            last_installer_error: None,
         }
     }
 }
@@ -83,11 +133,12 @@ fn normalize_fw_addrs(raw: &str) -> Vec<String> {
         .split(',')
         .map(|s| {
             let t = s.trim().to_ascii_lowercase();
-            t.strip_suffix("/255.255.255.255")
-                .or_else(|| t.strip_suffix("/32"))
-                .or_else(|| t.strip_suffix("/128"))
-                .unwrap_or(&t)
-                .to_string()
+            let (ip, mask) = t.split_once('/').unwrap_or((&t, ""));
+            match ip.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(v)) if matches!(mask, "" | "32" | "255.255.255.255") => v.to_string(),
+                Ok(std::net::IpAddr::V6(v)) if matches!(mask, "" | "128") => v.to_string(),
+                _ => t,
+            }
         })
         .filter(|s| !s.is_empty())
         .collect();
@@ -209,6 +260,72 @@ pub trait FirewallStore {
     fn remove_by_name(&mut self, name: &str) -> Result<(), FirewallRuleError>;
 }
 
+/// Compare both rules from one complete inventory. Never treat a failed enumeration as empty.
+pub fn check_rules<S: FirewallStore>(store: &mut S, root: &Path) -> Result<FirewallSnapshot, FirewallRuleError> {
+    use FirewallRuleState::*;
+    let udp = expected_core_udp_rule(root)?;
+    let tcp = expected_core_tun_tcp_rule(root)?;
+    let rules = store.list_candidate_rules()?;
+    let classify = |expected: &FirewallRuleSpec| {
+        let mut state = Missing;
+        for (_, rule) in &rules {
+            if !rule.name.eq_ignore_ascii_case(&expected.name) {
+                continue;
+            }
+            if state != Missing || rule.name != expected.name || rule.group != RULE_GROUP {
+                return Conflict;
+            }
+            state = if expected.matches_readback(rule) { Matched } else { Mismatch };
+        }
+        state
+    };
+    Ok(FirewallSnapshot {
+        udp: classify(&udp),
+        tun_tcp: classify(&tcp),
+        check_error: None,
+        last_installer_error: None,
+    })
+}
+
+/// Only for the existing elevated install/update paths. Reconnect and enumerate again
+/// before any retry: a failed RPC might already have committed the change.
+#[cfg(any(windows, test))]
+pub(crate) fn install_rules<S: FirewallStore>(
+    root: &Path,
+    mut open: impl FnMut() -> Result<S, FirewallRuleError>,
+    pause: impl FnOnce(),
+) -> Result<(), FirewallRuleError> {
+    let mut attempt = || {
+        let mut store = open()?;
+        ensure_core_udp_inbound(&mut store, root)?;
+        ensure_core_tun_tcp_inbound(&mut store, root)?;
+        drop(store);
+        // Inspect the actual collection, not just the object passed to INetFwRules::Add.
+        let actual = check_rules(&mut open()?, root)?;
+        use FirewallRuleState::*;
+        match (actual.udp, actual.tun_tcp) {
+            (Matched, Matched) => Ok(()),
+            (Conflict, _) | (_, Conflict) => Err(FirewallRuleError::new(FirewallStage::RuleConflict, None)),
+            _ => Err(FirewallRuleError::new(FirewallStage::RuleVerify, None)),
+        }
+    };
+    let start = std::time::Instant::now();
+    let first = attempt();
+    if let Err(e) = &first {
+        // RPC rejected/retry later, server unavailable/busy, ERROR_BUSY, ERROR_RETRY.
+        // No retries for ACLs, conflicts, validation failures or already slow calls.
+        if !matches!(e.stage, FirewallStage::RuleConflict | FirewallStage::TargetPath)
+            && matches!(e.hresult.map(|n| n as u32),
+                Some(0x80010001 | 0x8001010a | 0x800706ba | 0x800706bb | 0x800700aa | 0x800704d5))
+            && start.elapsed() < std::time::Duration::from_millis(750)
+        {
+            pause();
+            return attempt();
+        }
+    }
+    first
+}
+
 pub fn is_kat_owned_rule(rule: &FirewallRuleSpec) -> bool {
     rule.name == RULE_NAME && rule.group == RULE_GROUP
 }
@@ -221,8 +338,8 @@ fn ensure_rule_by_spec<S: FirewallStore>(
     let mut owned_handles = Vec::new();
     let mut foreign_same_name = 0usize;
     for (handle, summary) in candidates {
-        if summary.name == expected.name {
-            if summary.group == RULE_GROUP {
+        if summary.name.eq_ignore_ascii_case(&expected.name) {
+            if summary.name == expected.name && summary.group == RULE_GROUP {
                 owned_handles.push((handle, summary));
             } else {
                 foreign_same_name += 1;
@@ -264,8 +381,8 @@ fn remove_rule_by_name<S: FirewallStore>(
     let mut owned_count = 0usize;
     let mut foreign_same_name = 0usize;
     for (_handle, summary) in candidates {
-        if summary.name == rule_name {
-            if summary.group == RULE_GROUP {
+        if summary.name.eq_ignore_ascii_case(rule_name) {
+            if summary.name == rule_name && summary.group == RULE_GROUP {
                 owned_count += 1;
             } else {
                 foreign_same_name += 1;
@@ -385,6 +502,71 @@ mod tests {
             self.removes += 1;
             Ok(())
         }
+    }
+
+    #[test]
+    fn read_only_check_requires_exact_unique_rules_and_keeps_history_separate() {
+        use FirewallRuleState::*;
+        let root = Path::new(r"C:\PrivateInstallPath");
+        let udp = expected_core_udp_rule(root).unwrap();
+        let tcp = expected_core_tun_tcp_rule(root).unwrap();
+        let mut store = FakeFirewallStore::default();
+        let check = |s: &mut FakeFirewallStore| {
+            let snapshot = check_rules(s, root).unwrap();
+            (snapshot.udp, snapshot.tun_tcp)
+        };
+        assert_eq!(check(&mut store), (Missing, Missing));
+        store.rules = vec![udp.clone(), tcp.clone()];
+        store.rules[1].local_addresses = "fd4b:6174:0:0:0:0:0:1/128,198.18.0.1/32".into();
+        assert_eq!(check(&mut store), (Matched, Matched));
+        store.rules[1].remote_addresses = "198.18.0.2,fd4b:6174::2/32".into();
+        store.rules[0].application_name = r"D:\Other\kat-client-core.exe".into();
+        assert_eq!(check(&mut store), (Mismatch, Mismatch));
+        store.rules = vec![udp.clone(), udp, tcp];
+        store.rules[2].group = "PrivateGroup".into();
+        assert_eq!(check(&mut store), (Conflict, Conflict));
+        assert_eq!((store.adds, store.updates, store.removes), (0, 0, 0));
+        store.fail_stage = Some((FirewallStage::RulesEnum, Some(-1)));
+        let e = check_rules(&mut store, root).unwrap_err();
+        let mut snapshot = FirewallSnapshot::unknown(&e);
+        assert_eq!((snapshot.udp, snapshot.tun_tcp), (Unknown, Unknown));
+        let old = FirewallRuleError { code: "PrivateText".into(), stage: FirewallStage::RuleAdd, hresult: Some(-2) };
+        snapshot.last_installer_error = Some((&old).into());
+        let v = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(v["check_error"]["stage"], "rules_enum");
+        assert_eq!(v["last_installer_error"]["hresult"], -2);
+        assert!(!v.to_string().contains("Private"));
+    }
+
+    #[test]
+    fn install_retries_only_transient_failures_once_and_verifies_new_inventory() {
+        let root = Path::new(r"C:\Kat");
+        let busy = FirewallRuleError::new(FirewallStage::RulesGet, Some(0x800706bbu32 as i32));
+        let mut opens = 0;
+        let mut pauses = 0;
+        install_rules(root, || {
+            opens += 1;
+            if opens == 1 { return Err(busy.clone()); }
+            let mut store = FakeFirewallStore::default();
+            if opens == 3 {
+                store.rules = vec![expected_core_udp_rule(root)?, expected_core_tun_tcp_rule(root)?];
+            }
+            Ok(store)
+        }, || pauses += 1).unwrap();
+        assert_eq!((opens, pauses), (3, 1));
+        for (error, attempts) in [
+            (busy, 2),
+            (FirewallRuleError::new(FirewallStage::RuleAdd, Some(-2147024891)), 1),
+            (FirewallRuleError::new(FirewallStage::RuleConflict, None), 1),
+        ] {
+            let mut calls = 0;
+            let result = install_rules::<FakeFirewallStore>(root, || { calls += 1; Err(error.clone()) }, || {});
+            assert_eq!(result, Err(error));
+            assert_eq!(calls, attempts);
+        }
+        // The write object's success is insufficient if a new inventory is still empty.
+        let result = install_rules(root, || Ok(FakeFirewallStore::default()), || panic!("not transient"));
+        assert_eq!(result.unwrap_err().stage, FirewallStage::RuleVerify);
     }
 
     #[test]

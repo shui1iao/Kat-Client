@@ -80,17 +80,27 @@ func (s *Server) runtimeDiagnosticWithSuppressed(ctx context.Context, d outbound
 func (s *Server) diagnosticContext(ctx context.Context) context.Context {
 	return outbound.WithDiagnostic(ctx, func(d outbound.Diagnostic) { s.runtimeDiagnostic(ctx, d) })
 }
+
+func safeProtocolFailure(e error) (category, protocol string) {
+	if c := oss.SafeFailure(e); c != "" {
+		return c, "shadowsocks"
+	}
+	if c := oa.SafeFailure(e); c != "" {
+		return c, "anytls"
+	}
+	if c := osk.SafeFailure(e); c != "" {
+		return c, "socks5"
+	}
+	return "", ""
+}
+
 func (s *Server) runtimeFailure(ctx context.Context, stage, protocol string, e error, start time.Time) {
 	if e == nil || s.cfg.clientLog == nil {
 		return
 	}
 	category, native := outbound.Category(e)
-	if c := oss.SafeFailure(e); c != "" {
-		category, protocol = c, "shadowsocks"
-	} else if c := oa.SafeFailure(e); c != "" {
-		category, protocol = c, "anytls"
-	} else if c := osk.SafeFailure(e); c != "" {
-		category, protocol = c, "socks5"
+	if c, p := safeProtocolFailure(e); c != "" {
+		category, protocol = c, p
 	}
 	now := time.Now()
 	allowed, suppressed := s.allowRuntimeFailure(stage, category, now.UnixNano())

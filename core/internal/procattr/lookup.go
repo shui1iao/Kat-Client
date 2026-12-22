@@ -11,6 +11,7 @@ import (
 )
 
 type Query struct {
+	tunUDP                                                         bool // set only inside Windows LookupTuple, never from a proxy request
 	Network                                                        string
 	Source, Destination, ControlSource, ControlDestination, Target netip.AddrPort
 }
@@ -19,6 +20,7 @@ type Identity struct {
 	Win32        uint32       `json:"-"`
 	stage        failureStage `json:"-"`
 	httpOrigin   bool         `json:"-"`
+	udpProof     udpProofKind `json:"-"`
 	SessionEpoch uint64       `json:"-"`
 	SourceAddr   string       `json:"-"`
 	InboundKind  string       `json:"-"`
@@ -230,10 +232,14 @@ func processProofCurrent(created, current uint64, alive bool) bool {
 // The proof holds a process handle until the second owner snapshot completes.
 func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32) (Identity, func() bool, func())) Identity {
 	first, status := rows(q)
+	if q.tunUDP && status == "ambiguous" {
+		return ownerFailure(status)
+	}
 	if status != "known" {
 		return unavailableIdentity(status).at(stageOwnerTable)
 	}
-	pid, status := unique(first, q)
+	binding, status := tunCandidate(first, q)
+	pid := binding.pid
 	if status != "known" {
 		return ownerFailure(status)
 	}
@@ -251,12 +257,19 @@ func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32
 	if status != "known" {
 		return unavailableIdentity(status).at(stageRecheckTable)
 	}
-	pid2, state := unique(second, q)
+	confirmed, state := tunCandidate(second, q)
 	if state == "ambiguous" || state == "unknown" {
 		return unavailableIdentity(state).at(stageRecheck)
 	}
-	if state != "known" || pid2 != pid || valid == nil || !valid() {
+	if state != "known" || confirmed != binding || valid == nil || !valid() {
 		return unavailableIdentity("changed").at(stageRecheck)
+	}
+	if binding.extended() {
+		if binding.exact == 0 && binding.wildcard == 1 {
+			id.udpProof = proofWildcard
+		} else {
+			id.udpProof = proofSamePID
+		}
 	}
 	return id
 }

@@ -60,6 +60,10 @@ func cachedUDPTuple(q Query) (Identity, bool) {
 
 func udpTupleResult(id Identity) (*Identity, time.Duration) {
 	switch {
+	case id.Status == "known" && id.udpProof != 0:
+		// Do not extend the previous ambiguity window for a shared bind.
+		proof := id
+		return &proof, udpAmbiguousTTL
 	case id.Status == "known":
 		proof := id
 		return &proof, udpTupleCacheTTL
@@ -148,7 +152,18 @@ func ownerRows(ctx context.Context, q Query) ([]Row, string, uint32) {
 	buf := *bp
 
 	n := uint32(len(buf))
-	r, _, _ := proc.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0, fam, class, 0)
+	call := func() uintptr {
+		var start time.Time
+		if q.tunUDP {
+			start = time.Now()
+		}
+		r, _, _ := proc.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0, fam, class, 0)
+		if q.tunUDP {
+			udpStats.table.observe(time.Since(start))
+		}
+		return r
+	}
+	r := call()
 	for tries := 0; tries < 3; tries++ {
 		if ctx.Err() != nil {
 			return nil, "unknown", 0
@@ -169,7 +184,7 @@ func ownerRows(ctx context.Context, q Query) ([]Row, string, uint32) {
 				*bp = buf
 			}
 			n = alloc
-			r, _, _ = proc.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0, fam, class, 0)
+			r = call()
 			continue
 		}
 		if r != 0 {
@@ -289,6 +304,22 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 	var tableCode uint32
 	id := resolveCurrent(q, func(q Query) ([]Row, string) {
 		rows, status, code := ownerRows(ctx, q)
+		// Check both snapshots for competing dual-stack sockets before
+		// widening attribution beyond the old singleton-exact proof.
+		if q.tunUDP && status == "known" && q.Source.Addr() == katTUN4 {
+			if binding, state := tunCandidate(rows, q); state == "known" && binding.extended() {
+				v6 := q
+				v6.Source = netip.AddrPortFrom(netip.AddrFrom16(q.Source.Addr().As16()), q.Source.Port())
+				peers, st, native := ownerRows(ctx, v6)
+				if st != "known" {
+					tableCode = native
+					return nil, st
+				}
+				if competingDualStack(peers, q, binding.pid) {
+					return nil, "ambiguous"
+				}
+			}
+		}
 		tableCode = code
 		return rows, status
 	}, func(pid uint32) (Identity, func() bool, func()) {

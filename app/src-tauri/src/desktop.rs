@@ -848,6 +848,7 @@ async fn diagnostic(state: &Host) -> crate::diagnostics::DiagnosticReply {
     {
         reply.error("LOG_WRITE_FAILED");
     }
+    reply.firewall = Some(crate::windows::firewall::snapshot().await);
     reply
 }
 

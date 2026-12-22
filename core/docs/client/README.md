@@ -123,6 +123,15 @@ are rate-limited observations, not unique flows or exact failure totals.
   group/member IDs scoped to the core process. No previous ID on cold start.
   `before_ms` and `after_ms` are optional recent successful probes of the old
   and new members, not a measured improvement on a single connection.
+- On Windows `diagnostics.heap_top` also carries `udp_attribution`, exported
+  at the report root. These are per-core TUN totals, not per-rule counts.
+  `cache_hits` includes negative results; `cache_hit_bps` is the hit fraction
+  in basis points (10000 = 100%, zero if no lookups). `miss_total_us` and
+  `miss_max_us` measure the non-cached caller wait including budget limits.
+  `table_calls` counts native UDP API calls, including rechecks, dual-stack
+  conflict checks and retries; `table_total_us`/`table_max_us` time those
+  calls, which may outlive the caller. The remaining outcome counters cover
+  uncached attempts. No addresses or process identifiers are exported.
 - `diagnostics.heap_top` additionally carries `memory_trend`, exported at the
   report root. The existing sampler records process and Go memory, GC cycles,
   goroutines and active TCP/UDP about every five minutes while running. Up to

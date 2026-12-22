@@ -1,7 +1,6 @@
 //! Windows Firewall (`INetFwPolicy2` / `INetFwRules` / `INetFwRule`) COM adapter.
-//! Executed only inside the existing elevated installer helper (`kat-install-helper.exe`)
-//! or elevated uninstaller (`kat-network-service.exe --setup-uninstall` / `--uninstall`).
-//! Never disables or alters firewall profiles, never touches Defender, never adds TCP rules.
+//! Writes only in existing elevated installation/update/uninstallation paths.
+//! Desktop diagnostics only read the two Kat rules; they never request elevation.
 use crate::firewall_rule::{
     ensure_core_tun_tcp_inbound as ensure_tun_tcp_with_store, ensure_core_udp_inbound as ensure_with_store, remove_core_tun_tcp_inbound as remove_tun_tcp_with_store, remove_core_udp_inbound as remove_with_store, TUN_TCP_RULE_NAME,
     EnsureOutcome, FirewallRuleError, FirewallRuleSpec, FirewallStage, FirewallStore, RemoveOutcome,
@@ -233,6 +232,7 @@ struct ComFirewallStore {
     rules: ComPtr,
     _policy: ComPtr,
     _com: ComInitGuard,
+    probe_deadline: Option<std::time::Instant>,
 }
 
 impl ComFirewallStore {
@@ -264,6 +264,7 @@ impl ComFirewallStore {
         }
         Ok(Self {
             _com: com,
+            probe_deadline: None,
             _policy: policy,
             rules: ComPtr(rules_ptr),
         })
@@ -334,6 +335,9 @@ impl FirewallStore for ComFirewallStore {
 
             let mut out = Vec::new();
             loop {
+                if self.probe_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    return Err(FirewallRuleError::new(FirewallStage::ProbeTimeout, None));
+                }
                 let mut vg = VariantGuard::new();
                 let mut fetched: u32 = 0;
                 let hr = next_fn(enum_var.0, 1, &mut vg.0, &mut fetched);
@@ -342,7 +346,7 @@ impl FirewallStore for ComFirewallStore {
                     let disp = std::mem::ManuallyDrop::new(ComPtr(vg.0.ptr));
                     let rule = disp.query_interface(&IID_INET_FW_RULE, FirewallStage::RuleInspect)?;
                     let name = rule.get_bstr(7, FirewallStage::RuleInspect)?.unwrap_or_default();
-                    if name == RULE_NAME || name == TUN_TCP_RULE_NAME {
+                    if name.eq_ignore_ascii_case(RULE_NAME) || name.eq_ignore_ascii_case(TUN_TCP_RULE_NAME) {
                         let spec = read_rule_spec(&rule, FirewallStage::RuleInspect)?;
                         out.push((rule, spec));
                     }
@@ -407,6 +411,76 @@ impl FirewallStore for ComFirewallStore {
         }
     }
 }
+
+/// No retry on rollback or removal. Never enqueue a background write past the install lock.
+pub(super) fn install_rules(root: &Path) -> Result<(), FirewallRuleError> {
+    crate::firewall_rule::install_rules(root, ComFirewallStore::open, || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    })
+}
+
+#[cfg(feature = "desktop")]
+mod diagnostic {
+    use super::*;
+    use crate::firewall_rule::{check_rules, FirewallIssue, FirewallSnapshot, FIREWALL_ERROR_CODE};
+    use std::time::{Duration, Instant};
+
+    // Old reports may have been replaced by a later installer. Never use them as current state.
+    fn last_installer_error() -> Option<FirewallIssue> {
+        use std::{io::Read, os::windows::fs::{MetadataExt, OpenOptionsExt}};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT};
+        let dir = crate::windows::identity::workspace().ok()?;
+        crate::windows::security::no_reparse(&dir).ok()?;
+        // Default sharing allows a concurrent update to replace the report.
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir.join(crate::installer_result::RESULT_FILE)).ok()?;
+        let meta = file.metadata().ok()?;
+        const LIMIT: u64 = 64 * 1024;
+        if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.len() > LIMIT {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > LIMIT as usize { return None; }
+        let report: crate::installer_result::InstallerOutcome = serde_json::from_slice(&bytes).ok()?;
+        let fw = report.firewall_error?;
+        (fw.code == FIREWALL_ERROR_CODE).then(|| FirewallIssue::from(&fw))
+    }
+
+    fn inspect(deadline: Instant) -> Result<FirewallSnapshot, FirewallRuleError> {
+        // Do not fall back to a guessed Program Files path for an unregistered installation.
+        let record = crate::windows::install_location::read().ok().flatten()
+            .ok_or_else(|| FirewallRuleError::new(FirewallStage::TargetPath, None))?;
+        let mut store = ComFirewallStore::open()?;
+        store.probe_deadline = Some(deadline);
+        check_rules(&mut store, Path::new(&record.root))
+    }
+
+    pub(crate) async fn snapshot() -> FirewallSnapshot {
+        // A native COM call cannot be cancelled. Hold the single permit on a detached
+        // thread until it really exits, even if export times out or its future is dropped.
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let unknown = |stage| FirewallSnapshot::unknown(&FirewallRuleError::new(stage, None));
+        let Ok(permit) = SLOT.try_acquire() else { return unknown(FirewallStage::ProbeBusy) };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let worker = std::thread::Builder::new().name("kat-fw-check".into()).spawn(move || {
+            let _permit = permit;
+            let mut snapshot = inspect(deadline).unwrap_or_else(|e| FirewallSnapshot::unknown(&e));
+            snapshot.last_installer_error = last_installer_error();
+            let _ = tx.send(snapshot);
+        });
+        if worker.is_err() { return unknown(FirewallStage::ProbeUnavailable); }
+        match tokio::time::timeout_at(deadline.into(), rx).await {
+            Ok(Ok(snapshot)) => snapshot,
+            Ok(Err(_)) => unknown(FirewallStage::ProbeUnavailable),
+            Err(_) => unknown(FirewallStage::ProbeTimeout),
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) use diagnostic::snapshot;
 
 pub fn ensure_core_udp_inbound(install_root: &Path) -> Result<EnsureOutcome, FirewallRuleError> {
     let mut store = ComFirewallStore::open()?;

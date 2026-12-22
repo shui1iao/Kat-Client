@@ -867,7 +867,7 @@ impl crate::installer_update::UpdateSteps for WindowsUpdate {
                     token: &self.read_token,
                 })?;
         }
-        if let Err(fw) = super::firewall::ensure_core_udp_inbound(&self.root) {
+        if let Err(fw) = super::firewall::install_rules(&self.root) {
             record_fw(&mut self.firewall_error, fw);
         }
         Ok(())
@@ -1354,7 +1354,7 @@ pub fn core_update(gui_pid: u32, gui_stamp: u64, offer_id: &str) -> InstallerRun
         super::update_install::recover_before_new(&dir, &caller.token, caller.session)?;
         let r = super::update_install::run_core(&caller, offer_id, &dir);
         if r.is_ok() {
-            if let Err(fw) = super::firewall::ensure_core_udp_inbound(std::path::Path::new(&caller.record.root)) {
+            if let Err(fw) = super::firewall::install_rules(std::path::Path::new(&caller.record.root)) {
                 record_fw(&mut fw_err, fw);
             }
         }
@@ -1376,7 +1376,7 @@ pub fn finish_update(gui_pid: u32, gui_stamp: u64, tx: &str, healthy: bool) -> I
         };
         let r = super::update_install::finish(&caller, gui_stamp, tx, healthy, &dir);
         if r.is_ok() && healthy {
-            if let Err(fw) = super::firewall::ensure_core_udp_inbound(std::path::Path::new(&caller.record.root)) {
+            if let Err(fw) = super::firewall::install_rules(std::path::Path::new(&caller.record.root)) {
                 record_fw(&mut fw_err, fw);
             }
         }

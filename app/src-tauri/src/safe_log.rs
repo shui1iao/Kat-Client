@@ -16,13 +16,14 @@ impl Ring{
  fn push(&mut self,e:LogEntry){crate::safe_archive::enqueue(&e);if self.entries.len()==500{self.entries.pop_front();}self.entries.push_back(e);}
  pub fn begin(&mut self,operation:&str)->u64{let id=crate::log_context::next();self.operation(HostEvent::Core,operation,id,crate::log_context::Phase::Begin,None,0,None);id}
  pub fn operation(&mut self,event:HostEvent,operation:&str,id:u64,phase:crate::log_context::Phase,error:Option<&str>,elapsed_ms:u64,primary:Option<u64>){use crate::log_context::{Context,Component,Outcome,Domain};self.next=self.next.saturating_add(1);let mut meta=Context::new(Component::Gui,operation,id,phase,if error.is_some(){Outcome::Failure}else if matches!(phase,crate::log_context::Phase::Begin){Outcome::Started}else{Outcome::Success});meta.elapsed_ms=elapsed_ms;meta.primary_id=primary;meta.domain=if error.is_some(){Domain::Control}else{Domain::None};self.push(LogEntry{detail:None,meta:Some(meta),seq:self.next,time:timestamp(SystemTime::now()),level:if error.is_some(){"error"}else{"info"}.into(),event:event.name().into(),code:error.map(safe_code),group:None,reason:None,rule:None,cause:None,win32:None,tun:None,process:None,runtime:None});}
- pub fn record(&mut self,event:HostEvent,error:Option<&str>){let op=match event{HostEvent::Proxy=>"proxy.set",HostEvent::Tun=>"tun.set",HostEvent::Service=>"service.start",HostEvent::Startup=>"startup",HostEvent::Quit=>"quit",HostEvent::Settings=>"settings.save",_=>"diagnostics.collect"};let id=crate::log_context::next();self.operation(event,op,id,crate::log_context::Phase::Complete,error,0,None);}
+ pub fn record(&mut self,event:HostEvent,error:Option<&str>){let op=match event{HostEvent::Proxy=>"proxy.set",HostEvent::Tun=>"tun.set",HostEvent::Service if error==Some(crate::firewall_rule::FIREWALL_ERROR_CODE)=>"firewall.reconcile",HostEvent::Service=>"service.start",HostEvent::Startup=>"startup",HostEvent::Quit=>"quit",HostEvent::Settings=>"settings.save",_=>"diagnostics.collect"};let id=crate::log_context::next();self.operation(event,op,id,crate::log_context::Phase::Complete,error,0,None);}
  pub fn tun(&mut self,time:String,code:&str,log:crate::tun_diagnostics::Log){self.next=self.next.saturating_add(1);let mut meta=crate::log_context::Context::new(crate::log_context::Component::Service,"tun.revision",log.attempt,crate::log_context::Phase::Observation,if code=="TUN_CLEANUP_OBSERVATION"{crate::log_context::Outcome::Waiting}else{crate::log_context::Outcome::Failure});meta.domain=crate::log_context::Domain::Control;if log.source_instance>0{meta.instance=log.source_instance;}meta.primary_id=log.primary_id;self.push(LogEntry{detail:None,meta:Some(meta),seq:self.next,time,level:if ["WAITING_NETWORK","NETWORK_REVISION","TUN_CLEANUP_OBSERVATION"].contains(&code){"info"}else if ["EGRESS_CHANGED","egress_stale","DNS_REVISION"].contains(&code)||log.phase==crate::tun_diagnostics::Phase::Observation{"warn"}else{"error"}.into(),event:"host.tun_diagnostic".into(),code:Some(safe_code(code)),group:None,reason:None,rule:None,cause:None,win32:None,tun:Some(log),process:None,runtime:None});}
  pub fn entries(&self)->Vec<LogEntry>{self.entries.iter().cloned().collect()}
 }
 // Only fixed facts may cross into persistent history. Group/display names are
 // deliberately excluded even though the local in-memory view can use them.
 pub fn valid_persistent(e:&LogEntry)->bool{
+ if e.meta.as_ref().is_some_and(|m|m.firewall.is_some()) && (e.event!="host.service" || e.code.as_deref()!=Some(crate::firewall_rule::FIREWALL_ERROR_CODE) || e.tun.is_some()){return false;}
  if e.detail.is_some() && !valid_core_event(e){return false;}
  if e.runtime.as_ref().is_some_and(|r|!r.valid()){return false;}
  if e.event=="runtime.observation"{return ["debug","info","warn","error"].contains(&e.level.as_str())&&e.runtime.is_some()&&e.process.is_none()&&e.tun.is_none()&&e.reason.is_none()&&e.rule.is_none()&&e.cause.is_none()&&e.win32.is_none()&&e.code.is_none()&&e.group.is_none()&&valid_time(&e.time)&&e.seq<=9007199254740991&&e.meta.as_ref().is_some_and(|m|m.valid());}
@@ -34,6 +35,19 @@ pub fn valid_persistent(e:&LogEntry)->bool{
  if valid_core_event(e){return true;}
  const HOST:&[&str]=&["host.tray","host.started","host.settings","host.core","host.proxy","host.tun","host.service","host.startup","host.quit","host.import","host.export","host.backups","host.workspace","host.diagnostics","host.recovery","host.tun_diagnostic","component.started","component.ready","component.exited","component.transport_failed","component.terminate_requested","network.waiting","network.revision","network.recovery","network.cleanup_failed"];
  HOST.contains(&e.event.as_str())&&e.reason.is_none()&&e.rule.is_none()&&e.cause.is_none()&&e.win32.is_none()&&e.code.as_deref().is_none_or(|c|code(c)==Some(c))
+}
+// Preserve stage/HRESULT even if the next helper replaces the report. Never log
+// installer-supplied text, and do not confuse a rule warning with SCM startup.
+fn firewall_entry(error:&crate::firewall_rule::FirewallRuleError)->LogEntry{
+ use crate::log_context::{Component,Context,Domain,Outcome,Phase};
+ let id=crate::log_context::next();
+ let mut meta=Context::new(Component::Service,"firewall.reconcile",id,Phase::Complete,Outcome::Failure);
+ meta.firewall=Some(error.into());
+ meta.domain=if error.hresult.is_some(){Domain::Win32}else{Domain::Control};
+ LogEntry{detail:None,meta:Some(meta),seq:id,time:timestamp(SystemTime::now()),level:"warn".into(),event:"host.service".into(),code:Some(crate::firewall_rule::FIREWALL_ERROR_CODE.into()),group:None,reason:None,rule:None,cause:None,win32:None,tun:None,process:None,runtime:None}
+}
+pub fn firewall_failure(error:&crate::firewall_rule::FirewallRuleError){
+ if error.code==crate::firewall_rule::FIREWALL_ERROR_CODE{crate::safe_archive::enqueue(&firewall_entry(error));}
 }
 fn phase_is_transport(phase:crate::log_context::Phase)->bool{matches!(phase,crate::log_context::Phase::Transport)}
 pub fn component(event:&str,component:crate::log_context::Component,operation:&str,phase:crate::log_context::Phase,code:Option<&str>,primary:Option<u64>)->u64{component_at(0,event,component,operation,phase,code,primary)}
@@ -64,6 +78,25 @@ pub fn core_entries(value:&serde_json::Value)->Result<Vec<LogEntry>,()>{let a=va
 
 #[cfg(test)]mod final_core_enum_tests{use super::*;
  #[test]fn subscription_cleanup_tuple_is_exact(){let base=serde_json::json!({"entries":[{"seq":1,"time":"2026-10-28T00:00:00Z","level":"warn","event":"subscription_cache_cleanup_failed","code":"FILE_IO"}]});assert!(core_entries(&base).is_ok());for(k,v)in [("event","failure"),("code","OTHER"),("level","info"),("group","group")]{let mut b=base.clone();b["entries"][0][k]=v.into();assert!(core_entries(&b).is_err());}}#[test]fn producer_failure_codes_are_exact(){let mut v=serde_json::json!({"entries":[{"seq":1,"time":"2026-10-28T00:00:00.123Z","level":"warn","event":"failure","code":"dns_failed"}]});assert!(core_entries(&v).is_ok());v["entries"][0]["event"]=serde_json::json!("reload_ok");assert!(core_entries(&v).is_err());v["entries"][0]["event"]=serde_json::json!("failure");v["entries"][0]["code"]=serde_json::json!("user_secret");assert!(core_entries(&v).is_err());}}
+
+#[cfg(test)]mod firewall_log_tests {
+ use super::*;
+ #[test]fn firewall_warning_is_closed_and_old_service_start_archives_still_decode(){
+  let err=crate::firewall_rule::FirewallRuleError::new(crate::firewall_rule::FirewallStage::RuleVerify,Some(-1));
+  let entry=firewall_entry(&err);
+  assert!(valid_persistent(&entry));
+  let mut v=serde_json::to_value(entry).unwrap();
+  assert_eq!(v["meta"]["operation"],"firewall.reconcile");
+  assert_eq!(v["meta"]["firewall"]["stage"],"rule_verify");
+  assert_eq!(v["meta"]["firewall"]["hresult"],-1);
+  v["meta"]["firewall"]["raw"]="PRIVATE".into();
+  assert!(serde_json::from_value::<LogEntry>(v.clone()).is_err());
+  v["meta"].as_object_mut().unwrap().remove("firewall");
+  v["meta"]["operation"]="service.start".into();
+  v["level"]="error".into();
+  assert!(valid_persistent(&serde_json::from_value(v).unwrap()));
+ }
+}
 
 #[cfg(test)]mod pipe_regression_tests {
  use super::*;

@@ -113,11 +113,60 @@ pub fn memory_trend(raw: &Value) -> Result<Vec<MemoryPoint>, ()> {
     }).collect()
 }
 
+/// Process-lifetime counters. No endpoint, PID, path or arbitrary text.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UdpAttribution {
+    lookups: u64,
+    cache_hits: u64,
+    cache_hit_bps: u64,
+    miss_total_us: u64,
+    miss_max_us: u64,
+    table_calls: u64,
+    table_total_us: u64,
+    table_max_us: u64,
+    same_pid_verified: u64,
+    wildcard_verified: u64,
+    ambiguous: u64,
+    busy: u64,
+    timeouts: u64,
+}
+
+impl UdpAttribution {
+    pub fn parse(raw: &Value) -> Option<Self> {
+        if !raw.as_object()?.values().all(|n| n.as_u64().is_some_and(|x| x <= 9_007_199_254_740_991)) {
+            return None;
+        }
+        let s = Self::deserialize(raw).ok()?;
+        if s.cache_hits > s.lookups || s.cache_hit_bps > 10_000 { return None; }
+        Some(s)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::safe_log::core_entries;
     use serde_json::json;
+
+    #[test]
+    fn udp_stats_are_optional_and_numeric_only() {
+        let mut d = crate::diagnostics::DiagnosticReply::new(vec![]);
+        d.heap_top(&json!({}));
+        assert!(d.udp_attribution.is_none() && d.errors.is_empty());
+        let mut stats = json!({"lookups":4,"cache_hits":3,"cache_hit_bps":7500,
+            "miss_total_us":400,"miss_max_us":400,"table_calls":2,"table_total_us":135,
+            "table_max_us":70,"same_pid_verified":1,"wildcard_verified":0,
+            "ambiguous":0,"busy":0,"timeouts":0});
+        d.heap_top(&json!({"udp_attribution":stats}));
+        d.bound_export();
+        assert_eq!(serde_json::to_value(&d).unwrap()["udp_attribution"], stats);
+        stats["pid"] = json!(1);
+        assert!(UdpAttribution::parse(&stats).is_none());
+        stats.as_object_mut().unwrap().remove("pid");
+        stats["table_calls"] = json!("secret");
+        assert!(UdpAttribution::parse(&stats).is_none());
+    }
 
     #[test]
     fn strict_page_binding_and_legacy_compatibility() {

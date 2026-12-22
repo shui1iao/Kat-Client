@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/shui1iao/Kat/internal/outbound"
+	oss "github.com/shui1iao/Kat/internal/outbound/ss"
 )
 
 func startStreamFailureTest(t *testing.T) (*Server, *KernelLogEvent) {
@@ -81,6 +82,38 @@ type streamTestLeaf struct {
 }
 
 func (l streamTestLeaf) Type() string { return l.kind }
+
+func TestStreamFailureSafeReadCategory(t *testing.T) {
+	// Obtain a real SS sentinel via local address validation, before any dial.
+	_, invalid := new(oss.Outbound).DialTCP(context.Background(), outbound.Addr{})
+	if invalid == nil || oss.SafeFailure(invalid) != "protocol" {
+		t.Fatal("expected typed SS validation error")
+	}
+	wrapped := fmt.Errorf("secret.example 203.0.113.42: %w", invalid)
+	s := &Server{rt: &routingRuntime{nodes: map[string]outbound.Outbound{"private": streamTestLeaf{kind: "shadowsocks"}}}}
+	f := &flow{s: s, chain: []string{"private"}}
+	for _, tc := range []struct {
+		op       string
+		err      error
+		category string
+	}{
+		{"read", wrapped, "protocol"},
+		{"read", errors.Join(wrapped, os.ErrDeadlineExceeded), "timeout"},
+		{"read", errors.New("secret.example 203.0.113.42"), "unknown"},
+		{"write", wrapped, "unknown"},
+	} {
+		r := streamResult{direction: "download", op: tc.op, err: tc.err, drain: true}
+		line := (streamFailure{f, r}).appendFields([]byte("kat event=failure stage=relay reason=stream_io protocol=other inbound=-1 suppressed=0"), "http")
+		if strings.Contains(string(line), "secret") || strings.Contains(string(line), "203.0.113.42") || strings.Contains(string(line), "private") {
+			t.Fatal("private data reached the failure log")
+		}
+		e, ok := safeClientLog(time.Now(), levelWarn, line)
+		want := StreamEvidence{Inbound: "http", Outbound: "shadowsocks", Direction: "download", Operation: tc.op, Category: tc.category, Drain: true}
+		if !ok || e.Detail == nil || e.Detail.Stream == nil || *e.Detail.Stream != want {
+			t.Fatalf("wrong stream projection: %s", line)
+		}
+	}
+}
 
 func TestStreamFailurePrivateAndRateLimited(t *testing.T) {
 	var buf bytes.Buffer
@@ -153,6 +186,7 @@ func TestStreamRelayErrorIdentityAndDirection(t *testing.T) {
 		{"upload_read", "upload", "read", streamTestConn{readErr: want}, streamTestConn{}, false},
 		{"download_write", "download", "write", streamTestConn{writeErr: want}, streamTestConn{payload: true}, false},
 		{"upload_half_close", "upload", "close", streamTestConn{readErr: io.EOF}, streamTestConn{halfErr: want}, false},
+		{"download_half_close", "download", "close", streamTestConn{halfErr: want}, streamTestConn{readErr: io.EOF}, false},
 		{"download_drain", "download", "read", streamTestConn{readErr: io.EOF}, streamTestConn{}, true},
 	} {
 		for _, size := range []int{4 << 10, 64 << 10} {

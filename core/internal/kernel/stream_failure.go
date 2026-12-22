@@ -14,11 +14,11 @@ import (
 // Keep the original error separate from observations: relay callers, flow
 // accounting and quietFailure all need the exact error returned by the I/O.
 type streamResult struct {
-	err                error
-	direction          string
-	op                 string
-	drain              bool
-	clientDrainExpired bool // both deadline installation and expiration confirmed
+	err              error
+	direction        string
+	op               string
+	drain            bool
+	readDrainExpired bool // source deadline installation and expiration confirmed
 }
 
 type streamFailure struct {
@@ -33,11 +33,22 @@ func (r streamResult) clientClose() bool {
 	if r.err == nil {
 		return false
 	}
-	readClient := r.direction == "upload" && r.operation() == "read"
-	if readClient && r.drain && r.clientDrainExpired && errors.Is(r.err, os.ErrDeadlineExceeded) {
-		return true
+	op := r.operation()
+	if op == "read" && (r.direction == "upload" || r.direction == "download") &&
+		r.drain && r.readDrainExpired {
+		// Accept wrappers around the exact sentinel, but not a joined
+		// failure that also contains a reset or another independent error.
+		for err := r.err; err != nil; err = errors.Unwrap(err) {
+			if err == os.ErrDeadlineExceeded {
+				return true
+			}
+		}
 	}
-	if runtime.GOOS != "windows" || !(readClient || r.direction == "download" && r.operation() == "write") {
+	// Only an explicit close from transfer's CloseWrite identifies the
+	// client endpoint. A nested OpError during a bulk copy may be remote.
+	readClient := r.direction == "upload" && op == "read"
+	toClient := r.direction == "download" && (op == "write" || r.op == "close")
+	if runtime.GOOS != "windows" || !(readClient || toClient) {
 		return false
 	}
 	// Winsock's WSAECONNABORTED / WSAECONNRESET are not Go's synthetic
@@ -113,6 +124,14 @@ func (d streamFailure) appendFields(line []byte, inKind string) []byte {
 		d.op = "unknown"
 	}
 	category, native := outbound.Category(d.err)
+	if category == "unknown" && d.op == "read" {
+		// Keep the existing stream schema and host allowlist. Never infer a
+		// category from error text or replace the actual routed leaf.
+		switch c, _ := safeProtocolFailure(d.err); c {
+		case "authentication_integrity", "authentication_rejected", "protocol", "rejected":
+			category = c
+		}
+	}
 	line = fmt.Appendf(line, " in_kind=%s out_kind=%s direction=%s io_op=%s category=%s", inKind, streamOutboundKind(d.flow), d.direction, d.op, category)
 	if native != nil {
 		line = fmt.Appendf(line, " native=%d", *native)

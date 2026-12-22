@@ -11,6 +11,7 @@ import (
 	"time"
 
 	anytlsout "github.com/shui1iao/Kat/internal/outbound/anytls"
+	"github.com/shui1iao/Kat/internal/procattr"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
 )
 
@@ -67,11 +68,12 @@ type heapTopSite struct {
 }
 
 type heapTopReply struct {
-	MemoryTrend       []memoryPoint `json:"memory_trend"`
-	MemProfileRate    int           `json:"mem_profile_rate"`
-	TotalInUseBytes   int64         `json:"total_inuse_bytes"`
-	TotalInUseObjects int64         `json:"total_inuse_objects"`
-	Top               []heapTopSite `json:"top"`
+	UDPAttribution    *procattr.UDPAttribution `json:"udp_attribution,omitempty"`
+	MemoryTrend       []memoryPoint            `json:"memory_trend"`
+	MemProfileRate    int                      `json:"mem_profile_rate"`
+	TotalInUseBytes   int64                    `json:"total_inuse_bytes"`
+	TotalInUseObjects int64                    `json:"total_inuse_objects"`
+	Top               []heapTopSite            `json:"top"`
 }
 
 func sanitizeHeapSite(raw string) string {
@@ -191,6 +193,7 @@ func (h *Host) getHeapTop(params json.RawMessage) (any, *Error) {
 		return nil, e
 	}
 	reply := collectHeapTop()
+	reply.UDPAttribution = procattr.SnapshotUDPAttribution()
 	h.mu.Lock()
 	reply.MemoryTrend = h.trend.snapshot(time.Now())
 	h.mu.Unlock()
