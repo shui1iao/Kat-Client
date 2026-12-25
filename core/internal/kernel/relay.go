@@ -242,7 +242,7 @@ func (s *Server) relayIdle(ctx context.Context, a, b net.Conn, idle time.Duratio
 func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Duration) (result streamResult) {
 	observedStart := time.Now()
 	defer func() {
-		if !quietFailure(result.err) && s.cfg.clientLog != nil && !result.clientClose() {
+		if !quietFailure(result.err) && s.cfg.clientLog != nil && !result.ordinaryClose() {
 			s.runtimeFailure(ctx, "relay", "unknown", result.err, observedStart)
 		}
 	}()

@@ -142,6 +142,11 @@ func (c *obfsHTTPConn) Read(p []byte) (int, error) {
 				c.rerr = prior
 				return 0, prior
 			}
+			// The peer closed without a single response byte. A plain SS hop
+			// reports this as EOF; keep the preface error, but say so.
+			if errors.Is(e, io.EOF) && len(c.pending) == 0 {
+				return c.failHeader("obfs_no_response")
+			}
 			if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) {
 				return c.failHeader("obfs_incomplete")
 			}

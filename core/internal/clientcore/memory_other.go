@@ -32,3 +32,7 @@ func processMemoryBytes() (uint64, bool) {
 	_, ws, ok := processMemorySnapshot()
 	return ws, ok
 }
+
+func processHandleCount() (uint64, bool) { return 0, false }
+
+func processStaticDataBytes() uint64 { return 0 }

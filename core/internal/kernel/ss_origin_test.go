@@ -113,6 +113,9 @@ func TestSSReadIssueAcrossLayers(t *testing.T) {
 				s := &Server{pool: newBufferPool(65536, 2), rt: &routingRuntime{nodes: map[string]outbound.Outbound{"leaf": leaf}}}
 				s.cfg.SetClientLogSink(func(ClientLogEvent) {})
 				r := s.relayResult(ctx, client, out, time.Minute)
+				if r.ordinaryClose() {
+					t.Fatal("a real preface failure was silenced")
+				}
 				if ss.SafeFailure(r.err) != "read_failed" || r.ssIssue != tc.issue || r.ssOrigin != path.origin || r.drain {
 					t.Fatalf("unexpected relay result: %+v", r)
 				}
@@ -127,6 +130,51 @@ func TestSSReadIssueAcrossLayers(t *testing.T) {
 					t.Fatalf("wrong attribution: %+v", got)
 				}
 			})
+		}
+	}
+}
+
+// A hop that closes without one response byte is an ordinary close, with or
+// without HTTP obfs. The relay error itself must stay the preface error.
+func TestObfsEmptyCloseIsNotAWarning(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		warn   bool
+	}{{"", false}, {"HTTP/1.1 10", true}} {
+		wire, remote := net.Pipe()
+		client, peer := net.Pipe()
+		var via outbound.Dialer = ssOriginCarrier{conn: ssOriginWire{wire, strings.NewReader(tc.header), nil}}
+		for _, hop := range []string{"first", "leaf"} {
+			o := outbound.Options{Name: hop, Type: "shadowsocks", Server: "127.0.0.1", Port: 1, Method: "aes-128-gcm", Password: "fixture"}
+			if hop == "first" {
+				o.Obfs = &outbound.SSObfsOptions{Mode: "http", Host: "example.com"}
+			}
+			node, err := ss.New(o, underlay{via})
+			if err != nil {
+				t.Fatal(err)
+			}
+			via = node
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		out, err := via.DialTCP(ctx, outbound.Addr{Host: "example.org", Port: 443})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = out.Write([]byte{1}); err != nil {
+			t.Fatal(err)
+		}
+		var lines bytes.Buffer
+		l := &failureLog{allow: func() bool { return true }, write: func(p []byte) error { _, e := lines.Write(p); return e }}
+		s := &Server{pool: newBufferPool(4096, 2), core: &core{failures: l}, rt: &routingRuntime{}}
+		s.cfg.SetClientLogSink(func(ClientLogEvent) {})
+		r := s.relayResult(ctx, client, out, time.Minute)
+		s.tcpFailure("http", -1, nil, r)
+		if ss.SafeFailure(r.err) != "read_failed" || (lines.Len() != 0) != tc.warn {
+			t.Fatalf("%q: err=%v log=%q", tc.header, r.err, lines.String())
+		}
+		cancel()
+		for _, c := range []net.Conn{out, client, peer, wire, remote} {
+			c.Close()
 		}
 	}
 }

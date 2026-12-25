@@ -161,6 +161,43 @@ pub struct MemoryPoint {
     gc_cycles: u64,
     active_tcp: u64,
     active_udp: u64,
+    // Joined from memory_trend_detail; never accepted inside a legacy row.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    handles: Option<u64>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    go_threads: Option<u64>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    go_committed_bytes: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryDetail {
+    unix_ms: u64,
+    handles: Option<u64>,
+    go_threads: u64,
+    go_committed_bytes: u64,
+}
+
+/// Validate the whole optional table before changing any sample.
+pub fn memory_trend_detail(points: &mut [MemoryPoint], raw: &Value) -> Result<(), ()> {
+    let rows = raw.as_array().filter(|v| v.len() <= 288).ok_or(())?;
+    let mut joined = Vec::with_capacity(rows.len());
+    let mut last = 0;
+    for row in rows {
+        let d = MemoryDetail::deserialize(row).map_err(|_| ())?;
+        if d.unix_ms <= last || [d.handles.unwrap_or(0), d.go_threads, d.go_committed_bytes]
+            .iter().any(|v| *v > 9_007_199_254_740_991) {return Err(())}
+        last = d.unix_ms;
+        let i = points.binary_search_by_key(&d.unix_ms, |p| p.unix_ms).map_err(|_| ())?;
+        joined.push((i, d));
+    }
+    for (i, d) in joined {
+        points[i].handles = d.handles;
+        points[i].go_threads = Some(d.go_threads);
+        points[i].go_committed_bytes = Some(d.go_committed_bytes);
+    }
+    Ok(())
 }
 
 pub fn memory_trend(raw: &Value) -> Result<Vec<MemoryPoint>, ()> {
@@ -334,5 +371,23 @@ mod tests {
         assert!(memory_trend(&Value::Array(vec![point.clone(); 289])).is_err());
         point["target"] = json!("private");
         assert!(memory_trend(&json!([point])).is_err());
+    }
+
+    #[test]
+    fn trend_detail_is_a_separate_strict_table() {
+        let row = |ms: u64| json!({"unix_ms":ms,"heap_alloc":3,"goroutines":2,"gc_cycles":1,"active_tcp":0,"active_udp":0});
+        let detail = |ms: u64| json!({"unix_ms":ms,"handles":1012,"go_threads":37,"go_committed_bytes":47});
+        let mut points = memory_trend(&json!([row(1), row(2)])).unwrap();
+        for bad in [json!([detail(3)]), json!([detail(2), detail(1)]), json!([detail(1), detail(1)]), json!({}),
+            json!([{"unix_ms":1,"go_threads":1,"go_committed_bytes":1,"path":"private"}])] {
+            assert!(memory_trend_detail(&mut points, &bad).is_err());
+        }
+        assert!(!serde_json::to_string(&points).unwrap().contains("handles"));
+        memory_trend_detail(&mut points, &json!([detail(2)])).unwrap();
+        let out = serde_json::to_value(&points).unwrap();
+        assert!(out[0].get("handles").is_none() && out[1]["handles"] == 1012 && out[1]["go_threads"] == 37);
+        let mut inline = row(1);
+        inline["handles"] = json!(1);
+        assert!(memory_trend(&json!([inline])).is_err());
     }
 }

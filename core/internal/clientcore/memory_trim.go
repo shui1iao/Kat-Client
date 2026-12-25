@@ -31,6 +31,7 @@ func readRuntimeMemoryBreakdown() map[string]uint64 {
 		{Name: "/memory/classes/metadata/mcache/inuse:bytes"},
 		{Name: "/memory/classes/metadata/other:bytes"},
 		{Name: "/memory/classes/other:bytes"},
+		{Name: "/sched/threads/total:threads"},
 	}
 	metrics.Read(samples[:])
 	u := func(i int) uint64 {
@@ -57,6 +58,9 @@ func readRuntimeMemoryBreakdown() map[string]uint64 {
 		"gc_metadata":   u(10),
 		"other_sys":     u(11),
 		"goroutines":    uint64(runtime.NumGoroutine()),
+		"go_threads":    u(12),
+		// Everything mapped by the Go runtime except spans returned to the OS.
+		"go_committed_bytes": u(5) - min(u(5), released),
 	}
 }
 
@@ -70,6 +74,7 @@ type heapTopSite struct {
 type heapTopReply struct {
 	UDPAttribution    *procattr.UDPAttribution `json:"udp_attribution,omitempty"`
 	MemoryTrend       []memoryPoint            `json:"memory_trend"`
+	MemoryTrendDetail []memoryDetail           `json:"memory_trend_detail,omitempty"`
 	MemProfileRate    int                      `json:"mem_profile_rate"`
 	TotalInUseBytes   int64                    `json:"total_inuse_bytes"`
 	TotalInUseObjects int64                    `json:"total_inuse_objects"`
@@ -197,6 +202,7 @@ func (h *Host) getHeapTop(params json.RawMessage) (any, *Error) {
 	h.mu.Lock()
 	reply.MemoryTrend = h.trend.snapshot(time.Now())
 	h.mu.Unlock()
+	reply.MemoryTrendDetail = trendDetails(reply.MemoryTrend)
 	return reply, nil
 }
 

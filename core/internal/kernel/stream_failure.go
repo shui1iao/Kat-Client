@@ -62,8 +62,17 @@ func (r streamResult) clientClose() bool {
 	return errors.Is(r.err, syscall.Errno(10053)) || errors.Is(r.err, syscall.Errno(10054))
 }
 
+// emptyClose is a clean close of an HTTP obfs hop before any response byte.
+// Without obfs the same close is a quiet EOF. Only the client warning is
+// affected: the error, relay teardown and group observations are unchanged.
+func (r streamResult) emptyClose() bool {
+	return r.direction == "download" && r.op == "read" && r.ssIssue == "obfs_no_response"
+}
+
+func (r streamResult) ordinaryClose() bool { return r.clientClose() || r.emptyClose() }
+
 func (s *Server) tcpFailure(protocol string, inbound int, f *flow, result streamResult) {
-	if !quietFailure(result.err) && !(s.cfg.clientLog != nil && result.clientClose()) {
+	if !quietFailure(result.err) && !(s.cfg.clientLog != nil && result.ordinaryClose()) {
 		s.failure(failTCPIO, protocol, inbound, streamFailure{f, result})
 	}
 }

@@ -116,7 +116,7 @@ func TestObfsHTTPValidationAndDeadlines(t *testing.T) {
 
 func TestSSReadIssueKeepsOriginalErrors(t *testing.T) {
 	for _, tc := range []struct{ header, issue string }{
-		{"bad\r\n\r\n", "obfs_invalid"}, {strings.Repeat("x", 8192), "obfs_limit"}, {"HTTP/1.1 101", "obfs_incomplete"},
+		{"bad\r\n\r\n", "obfs_invalid"}, {strings.Repeat("x", 8192), "obfs_limit"}, {"HTTP/1.1 101", "obfs_incomplete"}, {"", "obfs_no_response"},
 	} {
 		x := &obfsHTTPConn{Conn: &obfsMemory{in: strings.NewReader(tc.header)}}
 		c := &tcpConn{Conn: x, sentCh: make(chan struct{}), sent: true, s: testOutbound(t, "aes-128-gcm")}

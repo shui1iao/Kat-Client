@@ -24,6 +24,31 @@ type memoryPoint struct {
 	GC         uint64  `json:"gc_cycles"`
 	TCP        uint64  `json:"active_tcp"`
 	UDP        uint64  `json:"active_udp"`
+
+	detail *memoryDetail // immutable; exported in a separate table
+}
+
+// Installed hosts reject unknown keys inside memory_trend. Bind additions to
+// a sample by its timestamp instead of changing the legacy row.
+type memoryDetail struct {
+	UnixMS      int64   `json:"unix_ms"`
+	Handles     *uint64 `json:"handles,omitempty"`
+	GoThreads   uint64  `json:"go_threads"`
+	GoCommitted uint64  `json:"go_committed_bytes"`
+}
+
+func (d memoryDetail) valid() bool {
+	return d.GoThreads <= maxLogSeq && d.GoCommitted <= maxLogSeq && (d.Handles == nil || *d.Handles <= maxLogSeq)
+}
+
+func trendDetails(rows []memoryPoint) []memoryDetail {
+	var out []memoryDetail
+	for _, p := range rows {
+		if p.detail != nil {
+			out = append(out, *p.detail)
+		}
+	}
+	return out
 }
 
 type memoryTrend struct {
@@ -46,6 +71,10 @@ func (h *Host) sampleMemoryLocked(now time.Time) {
 	p := memoryPoint{UnixMS: now.UnixMilli(), Heap: bd["heap_alloc"], Goroutines: bd["goroutines"], GC: bd["gc_cycles"], TCP: uint64(max(tcp, 0)), UDP: uint64(max(udp, 0))}
 	if priv, ws, ok := processMemorySnapshot(); ok {
 		p.Private, p.WorkingSet = priv, &ws
+	}
+	p.detail = &memoryDetail{UnixMS: p.UnixMS, GoThreads: bd["go_threads"], GoCommitted: bd["go_committed_bytes"]}
+	if n, ok := processHandleCount(); ok {
+		p.detail.Handles = &n
 	}
 	t.push(now, p)
 	t.dirty = true
@@ -71,8 +100,9 @@ func (t *memoryTrend) snapshot(now time.Time) []memoryPoint {
 }
 
 type trendCache struct {
-	Schema int           `json:"schema"`
-	Points []memoryPoint `json:"points"`
+	Schema  int            `json:"schema"`
+	Points  []memoryPoint  `json:"points"`
+	Details []memoryDetail `json:"details,omitempty"`
 }
 
 func (p memoryPoint) valid() bool {
@@ -101,6 +131,21 @@ func (h *Host) loadMemoryTrend(now time.Time) {
 		if !p.valid() || i > 0 && p.UnixMS <= c.Points[i-1].UnixMS {
 			return
 		}
+	}
+	// Details are ordered and each one belongs to exactly one sample. Files
+	// written before this table existed simply have none.
+	next := 0
+	for i := range c.Points {
+		if next < len(c.Details) && c.Details[next].UnixMS == c.Points[i].UnixMS {
+			if !c.Details[next].valid() {
+				return
+			}
+			c.Points[i].detail = &c.Details[next]
+			next++
+		}
+	}
+	if next != len(c.Details) {
+		return
 	}
 	for _, p := range c.Points {
 		if p.UnixMS < now.Add(-trendWindow).UnixMilli() || p.UnixMS > now.UnixMilli() {
@@ -137,7 +182,7 @@ func (t *memoryTrend) pending(now time.Time, force bool) []memoryPoint {
 // The sampler is the only writer until Close joins it. No disk I/O on
 // status or per-flow paths; a failed write leaves the previous file intact.
 func (h *Host) persistMemoryTrend(rows []memoryPoint) error {
-	b, err := json.Marshal(trendCache{Schema: 1, Points: rows})
+	b, err := json.Marshal(trendCache{Schema: 1, Points: rows, Details: trendDetails(rows)})
 	if err != nil {
 		return err
 	}

@@ -118,7 +118,9 @@ are rate-limited observations, not unique flows or exact failure totals.
   increasing `seq` to the matching stream on this page, outside legacy strict
   details. The new host exports the closed code at `detail.stream.ss_issue`.
   `first_send*` means Read needed the initial request sent; `obfs_*` isolates
-  HTTP preface failures (invalid, limit, incomplete EOF or transport error);
+  HTTP preface failures (invalid, limit, incomplete EOF or transport error).
+  A clean close before any response byte is an ordinary close and not a client
+  warning, matching SS without obfs; a partial header is still `obfs_incomplete`.
   `ss_origins` is an optional ordered table keyed by the same page's `ss_reads`
   sequence. For `obfs_invalid`, `obfs_limit`, `obfs_incomplete` or `obfs_transport`,
   `detail.stream.ss_origin` identifies the SS preface parser reporting the error:
@@ -148,7 +150,12 @@ are rate-limited observations, not unique flows or exact failure totals.
   uncached attempts. No addresses or process identifiers are exported.
 - `diagnostics.heap_top` additionally carries `memory_trend`, exported at the
   report root. The existing sampler records process and Go memory, GC cycles,
-  goroutines and active TCP/UDP about every five minutes while running. Up to
+  goroutines and active TCP/UDP about every five minutes while running. The
+  optional `memory_trend_detail` table, bound by `unix_ms`, adds `handles`
+  (Windows), `go_threads` and `go_committed_bytes` (Go mappings not returned to
+  the OS); the new host joins them into each exported sample. The current memory
+  snapshot has the same values plus `static_data_bytes`: writable image data that
+  counts as private from start, mostly a fixed 32 MiB Go reservation. Up to
   288 samples from the last 24 hours are retained across core restarts and
   TUN handovers in the private workspace (`memory-trend.json`, best effort).
   Only numeric samples are cached, separately from traffic history. Expired

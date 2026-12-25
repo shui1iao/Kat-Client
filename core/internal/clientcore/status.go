@@ -208,6 +208,12 @@ func (h *Host) statusLocked() any {
 			}
 			bd["working_set_bytes"] = ws
 		}
+		if n, ok := processHandleCount(); ok {
+			bd["handles"] = n
+		}
+		if n := processStaticDataBytes(); n != 0 {
+			bd["static_data_bytes"] = n
+		}
 		ms := h.server.MemoryStats()
 		anySessions, anyStreams := anytlsout.ActiveStats()
 		bd["route_mmap_sets"] = ms.RouteMmapSets
