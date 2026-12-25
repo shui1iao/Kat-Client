@@ -28,6 +28,7 @@ type memberState struct {
 	coldAt, epoch    time.Time
 	recoveryStop     func() bool
 	recoveryStep     int
+	recoveryDue      time.Time // when recoveryStop fires
 	usage            [10]resultBucket
 	// last probe round
 	probed   bool

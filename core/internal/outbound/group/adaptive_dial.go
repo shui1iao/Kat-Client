@@ -398,8 +398,25 @@ func (g *autoGroup) addSuspectLocked(i int, key string, now time.Time) {
 	if h, _, e := net.SplitHostPort(host); e == nil {
 		host = h
 	}
-	if len(s.suspectHosts) < 2 || !s.suspectHosts[host].IsZero() {
-		s.suspectHosts[host] = now
+	if s.suspectHosts[host].IsZero() && len(s.suspectHosts) >= 2 {
+		// Keep the two latest sites. Ignoring this one would let the older
+		// entries expire and lose the count although failures continue.
+		oldest := ""
+		for h, at := range s.suspectHosts {
+			if oldest == "" || at.Before(s.suspectHosts[oldest]) {
+				oldest = h
+			}
+		}
+		delete(s.suspectHosts, oldest)
+	}
+	s.suspectHosts[host] = now
+	// Two sites and one failed check convict a member. When the second site
+	// follows a check that failed for one site alone, the next check may be
+	// minutes away; run it as soon as a first one. The caller schedules it. A
+	// timer that can no longer be stopped is about to run that check itself.
+	if g.cfg.kind == TypeSmart && !s.recovery.down && len(s.suspectHosts) == 2 && s.recoveryStop != nil && s.recoveryDue.Sub(now) > firstRecoveryDelay && s.recoveryStop() {
+		s.recoveryStop = nil
+		s.recoveryStep = 0
 	}
 }
 func (g *autoGroup) suspectCountLocked(i int, now time.Time) int {

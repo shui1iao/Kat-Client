@@ -46,13 +46,17 @@ func retryBudget(ctx context.Context) bool {
 	return b == nil || b.retry()
 }
 
+// firstRecoveryDelay precedes the first directed check of a member.
+const firstRecoveryDelay = 5 * time.Second
+
 func (g *autoGroup) scheduleRecoveryLocked(i int, now time.Time) {
 	s := &g.st[i]
 	if !g.activeLocked() || s.recoveryStop != nil {
 		return
 	}
-	waits := []time.Duration{5, 15, 30, 60, 300}
-	delay := waits[min(s.recoveryStep, len(waits)-1)] * time.Second
+	waits := []time.Duration{firstRecoveryDelay, 15 * time.Second, 30 * time.Second, 60 * time.Second, 300 * time.Second}
+	delay := waits[min(s.recoveryStep, len(waits)-1)]
+	s.recoveryDue = now.Add(delay)
 	s.recoveryStop = g.clk.AfterFunc(delay, func() {
 		g.mu.Lock()
 		g.st[i].recoveryStop = nil
