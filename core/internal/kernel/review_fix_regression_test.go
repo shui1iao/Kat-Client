@@ -280,10 +280,10 @@ func TestDNSHostEpochClearReloadAndStaleInFlight(t *testing.T) {
 	if err := <-doneEpoch; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "" {
 		t.Fatalf("epoch-1 mapping survived epoch switch: %q", got)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.32")); got != "" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.32")); got != "" {
 		t.Fatalf("stale epoch-1 in-flight query wrote back into epoch-2 dnsHosts: %q", got)
 	}
 	if sendFirst(t, client, outbound.Addr{Host: "198.51.100.32", Port: 22}, []byte("ping")) {
@@ -311,7 +311,7 @@ func TestDNSHostEpochClearReloadAndStaleInFlight(t *testing.T) {
 	if err := <-doneClear; err != nil {
 		t.Fatal(err)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.33")); got != "" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.33")); got != "" {
 		t.Fatalf("pre-ClearDNSCache in-flight query wrote back after ClearDNSCache: %q", got)
 	}
 	items, _, err := s.ListDNSCache()
@@ -326,7 +326,7 @@ func TestDNSHostEpochClearReloadAndStaleInFlight(t *testing.T) {
 	if _, err := s.answerDNS(ctx, buildDNSQuery(t, 0x7005, "live2.mapped.example", dnsmessage.TypeA), false); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "live2.mapped.example" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "live2.mapped.example" {
 		t.Fatalf("expected live2.mapped.example before reload, got %q", got)
 	}
 	gReload := setGate("reload-inflight.mapped.example")
@@ -344,10 +344,10 @@ func TestDNSHostEpochClearReloadAndStaleInFlight(t *testing.T) {
 	if err := <-doneReload; err != nil {
 		t.Fatal(err)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.31")); got != "" {
 		t.Fatalf("pre-reload mapping survived DNS config reload: %q", got)
 	}
-	if got := s.lookupDNSHost(netip.MustParseAddr("198.51.100.34")); got != "" {
+	if got := s.current().lookupDNSHost(netip.MustParseAddr("198.51.100.34")); got != "" {
 		t.Fatalf("pre-reload in-flight query wrote back into post-reload dnsHosts: %q", got)
 	}
 }

@@ -15,6 +15,7 @@ import { normalizeConnections, normalizePreview, normalizeSpeedHistory, normaliz
 import { errorText, isMutationUncertain, subscriptionFailureText } from '../lib/errors';
 import { updatePreferences } from './daily';
 import { DocumentSession } from './session';
+import { createSniffWrites, patchSniff } from './sniff';
 import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
 import { ReadLane, RATE_BEAT_MS, closedLimit, expired, mergeFine } from './realtime';
 export { RATE_BEAT_MS };
@@ -618,6 +619,18 @@ export function useClient(connectionsVisible = false) {
   },[]);
   async function readActualNetwork() { if(!mounted.current)return;try { await refreshNetwork(); } catch { /* refresh owns ordering and failure projection */ } }
   const edit = (fn: (d: DocumentSource) => void,onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.edit(fn); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
+  const sniffWrites = useMemo(() => createSniffWrites(
+    () => patchSniff(doc.source?.client.sniff, {}),
+    () => jobs.current.has('save') || doc.saving,
+    (patch, onError) => edit(d => {
+      if (doc.draftFilename) throw Error('请先保存或取消当前草稿');
+      d.client.sniff = patchSniff(d.client.sniff, patch);
+    }, onError),
+    reportOperationError,
+    () => { if (mounted.current) redraw(n => n + 1); },
+  ), [doc]);
+  // A different editor can still own the save lane after document.apply.
+  useEffect(() => { void sniffWrites.flush(); }, [sniffWrites, busy, doc.saving]);
   const save = (onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.save(); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
   async function migrateOne(name:string){
     if(doc.dirty||doc.draftFilename||doc.editing||doc.saving||doc.uncertain)throw new Error('请先关闭编辑并保存或取消草稿');
@@ -652,8 +665,11 @@ export function useClient(connectionsVisible = false) {
   const probeGroupProgress:NonNullable<CoreStatus['probe_group_rounds']>=status?.probe_group_rounds??{};
   // Frozen Policies interface: a group operation never globally locks peers.
   const groupProbing=(name:string)=>busy.has('probe.group:'+name)||!!probeGroupProgress[name];
-  const probingNames=new Set<string>(probeAllProgress?.names);for(const k of Object.keys(probeGroupProgress))for(const n of probeGroupProgress[k]?.names??[])probingNames.add(n);
-  const memberProbing=(name:string)=>busy.has('probe.node:'+name)||probingNames.has(name);
+  const allNames = useMemo(() => new Set(probeAllProgress?.names), [probeAllProgress?.names]);
+  const groupNames = new Set<string>();
+  for (const round of Object.values(probeGroupProgress)) for (const name of round?.names ?? []) groupNames.add(name);
+  const nodeProbing = (name: string) => busy.has('probe.node:' + name) || allNames.has(name);
+  const memberProbing = (name: string) => nodeProbing(name) || groupNames.has(name);
   const probeLocked=status?.runtime.state!=='running'||!!probeAllProgress||doc.installing||kernelRestarting||appRestarting;
   // An interrupted request isn't a node sample. Keep its feedback visible
   // until a retry or a newer observation; do not rewrite core health or latency.
@@ -993,6 +1009,6 @@ export function useClient(connectionsVisible = false) {
       window.clearInterval(periodic);
     };
   }, [doc.saved !== null, dbAutoUpdateDays]);
-  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
+  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

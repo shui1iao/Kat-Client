@@ -45,7 +45,8 @@ func startTest(t *testing.T, in Inbound, modify func(*Config)) *Server {
 			t.Errorf("resource leak: %+v", got)
 		}
 	})
-	return s
+	// White-box tests exercise generation-local fields and methods.
+	return s.current()
 }
 func waitFor(t *testing.T, f func() bool) {
 	t.Helper()

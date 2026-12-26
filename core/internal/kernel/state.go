@@ -367,7 +367,7 @@ func (s *Server) SelectGroups() []SelectGroup {
 		if gc.Type != group.TypeSelect {
 			continue
 		}
-		v := SelectGroup{Name: gc.Name, Members: append([]string{}, gc.Members...), Default: configuredDefault(gc), Source: "config"}
+		v := SelectGroup{Name: gc.Name, Members: append([]string{}, gc.Members...), Default: g.cfg.selectDefault(gc), Source: "config"}
 		for _, gr := range g.rt.groups {
 			if gr.Name() == gc.Name {
 				v.Current = gr.Current()
@@ -416,7 +416,7 @@ func (s *Server) Select(name, member string) error {
 		return &SelectError{"unknown_member", e.Error()}
 	}
 	k.selMu.Lock()
-	k.selections[name] = selRecord{Selected: member, Config: configuredDefault(*gc)}
+	k.selections[name] = selRecord{Selected: member, Config: g.cfg.selectDefault(*gc)}
 	k.selMu.Unlock()
 	k.saveSelections()
 	k.notice(levelInfo, "kat event=select_changed group="+eventToken(name, 64)+" member="+eventToken(member, 64))

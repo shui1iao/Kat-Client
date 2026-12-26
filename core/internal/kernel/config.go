@@ -85,6 +85,8 @@ const (
 )
 
 type Config struct {
+	// Generation-local source defaults; only read or changed under reloadMu.
+	sourcePreferences map[string]sourcePreference
 	resourceChange    *resourceChangeCheck // transient, single-resource publication check
 	clientKernelLog   func(KernelLogEvent)
 	clientLog         func(ClientLogEvent)

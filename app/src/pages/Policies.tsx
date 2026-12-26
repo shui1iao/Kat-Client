@@ -213,8 +213,11 @@ export function Policies({
     const site = g.type === 'smart' && !g.fixed && !runtime?.fixed && (runtime?.selection_mode ?? g.smart?.scope ?? 'site') === 'site';
     const pending = c.pendingSelection?.(g.name);
     const common = site && headerMember && headerMember === runtime?.most_used_member ? headerMember : null;
-    const currentProbe = headerMember ? scopedMemberProbe(policyIndex, g.name, headerMember) : undefined;
-    const headerLeaf = headerMember && groupByName.has(headerMember) ? pathOf(headerMember).node : headerMember;
+    // For a site summary only the first hop comes from smartHeaderMember.
+    // Nested groups still follow their acknowledged current, just like the sample.
+    const headerLeaf = headerMember && (groupByName.has(headerMember) || policyIndex.groups.has(headerMember))
+      ? pathOf(headerMember).node : headerMember;
+    const currentProbe = headerMember && (!site || headerLeaf) ? scopedMemberProbe(policyIndex, g.name, headerMember) : undefined;
     const headerIssue = headerLeaf && headerMember
       ? c.nodeProbeFeedback?.(headerLeaf, policyMemberProbe(policyIndex, g.name, headerMember)?.probe_at)
       : undefined;
@@ -222,11 +225,11 @@ export function Policies({
     const path = pathOf(g.name);
     const currentLabel = path.node ? c.label(path.node) : '无可用节点';
     const hops = site
-      ? [common ? `常用 ${c.label(common)} · 默认 ${currentLabel}` : `默认 ${currentLabel}`]
+      ? [headerLeaf ? c.label(headerLeaf) : '无可用节点']
       : [...path.via.map(c.label), !pending && g.fixed && activeMember && g.fixed !== activeMember && path.node ? `暂代 ${currentLabel}` : currentLabel];
     return {
       ...summary, wt, pin, busy, currentProbe, headerWeight, hops, hasRuntime: !!runtime,
-      common, site, pending, headerIssue,
+      common, pending, headerIssue,
     };
   };
   const probeText = (g: Group, probe: { probe_ms?: number | null; probe_error?: string } | undefined, weight: number) =>
@@ -238,7 +241,7 @@ export function Policies({
 
   const renderMembers = ({
     g, runtimeMembers, wt, pin, activeMember, allMemberNames, filteredMemberNames, hasRuntime,
-    common, site, pending,
+    common, pending,
   }: ReturnType<typeof describe>) => {
     const visible = hideUnavailable ? filteredMemberNames.filter(m => !shouldHideMember({
       name: m,
@@ -254,14 +257,14 @@ export function Policies({
     const chosen = pending?.member || pickedMember(g, hasRuntime, activeMember);
     return (
       <div className="member-grid">
-        <GlideThumb dep={chosen} className="is-solid" />
+        <GlideThumb dep={chosen} motion="member" />
         {rows.map((m) => {
           const member = runtimeMembers?.get(m);
           const probe = scopedMemberProbe(policyIndex, g.name, m);
           const isPinned = g.fixed === m;
           const picked = chosen === m;
           const standIn = !!g.fixed && !isPinned && activeMember === m && !pending;
-          const waiting = pending?.member === m || (pending?.unpin && isPinned);
+          const showPin = pending ? pin && !pending.unpin && picked : isPinned;
           const nested = groupByName.get(m);
           const isGroup = !!nested || (running && policyIndex.groups.has(m));
           // A nested group shows the latency of the node it currently leaves through: that is the one to measure.
@@ -311,7 +314,7 @@ export function Policies({
               <span className="row-text">
                 <span className="row-t">
                   {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
-                  {isPinned && <Icon name="pin" size={12} />}
+                  {showPin && <Icon name="pin" size={12} />}
                 </span>
                 <span className="row-s">
                   {isGroup
@@ -321,13 +324,8 @@ export function Policies({
                       : protoType
                         ? protocolInfo(protoType).label
                         : '—'}
-                  {waiting ? ' · 等待确认'
-                    : isPinned ? ' · 已固定'
-                    : standIn ? ' · 暂代'
-                    : site && activeMember === m ? ' · 默认'
-                    : picked && !site && g.type !== 'select' && !isGroup ? ' · 自动选中' : ''}
-                  {common === m && ' · 常用'}
-                  {nodeReading && ` · 节点最近 ${nodeReading}`}
+                  {standIn && ' · 暂代'}
+                  {nodeReading && ` · 最近测速 ${nodeReading}`}
                 </span>
               </span>
               <button
@@ -342,7 +340,7 @@ export function Policies({
                 {...tip(
                   !target
                     ? undefined
-                    : (interruption ? `${interruption} · 上次 ${probeText(g, probe, w)}` : '单点测速') +
+                    : (interruption ? `${interruption} · 上次 ${probeText(g, probe, w)}` : '测试此节点') +
                         (nodeReading ? ` · 最近节点测速 ${nodeReading} · 组内 ${probeText(g, probe, w)}` : '') +
                         (probe?.probe_error ? ' · ' + probeFailureTitle(probe.probe_error) : '') +
                         (measuredAt === '—' ? '' : ' · ' + measuredAt),
@@ -358,8 +356,7 @@ export function Policies({
                 {testing ? (
                   <Icon name="refresh" size={14} />
                 ) : (
-                  // Keyed by when it was measured: the same number twice still shows that it was measured again.
-                  <span key={probe?.probe_at ?? ''}>{interruption ?? probeText(g, probe, w)}</span>
+                  <span>{interruption ?? probeText(g, probe, w)}</span>
                 )}
               </button>
             </div>
@@ -427,7 +424,7 @@ export function Policies({
             </span>
             <span
               className={'pc-lat num lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null))}
-              {...tip([d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, d.site && (d.common ? '常用成员延迟' : '默认成员延迟'), probeFailureTitle(currentProbe?.probe_error)].filter(Boolean).join(' · '))}
+              {...tip([d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, d.headerMember && c.label(d.headerMember), probeFailureTitle(currentProbe?.probe_error)].filter(Boolean).join(' · '))}
             >
               {hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—'}
             </span>
@@ -832,7 +829,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
               {owner && (
                 <div className="subscription-overlay-note">
                   {locallyModified && <span className="ktag overlay-tag">已本地修改</span>}
-                  <span>保存为此订阅的本地覆盖</span>
+                  <span>修改仅在本机生效。</span>
                   {locallyModified && (
                     <button
                       type="button"
@@ -1025,7 +1022,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                 {weighted(g.type) && (
                   <details className="pe-details pe-advanced">
                     <summary tabIndex={0}>
-                      切换与高级参数 · {custom ? '已自定义' : '默认 20ms · 10% · 2次确认 · 30秒保持'}
+                      切换条件 · {custom ? '已自定义' : '20 ms · 10% · 确认 2 次 · 保持 30 秒'}
                     </summary>
                     <div className="pe-two">
                       <Field label="切换容差（ms）">

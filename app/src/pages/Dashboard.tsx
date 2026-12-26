@@ -205,7 +205,7 @@ export function Dashboard({ c, diagnostics, onConnections }: {
             <>
               {panelTabs}
               {/* Each view brings its own control; the diagnostics view fills the slot itself. */}
-              <div className="ov-tools" key={panel} ref={setToolSlot}>
+              <div className="ov-tools" ref={setToolSlot}>
                 {panel === 'rate' && (
             <Segmented
               size="sm"

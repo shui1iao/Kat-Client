@@ -229,7 +229,7 @@ func TestRuntimeConfigBufferLimits(t *testing.T) {
 			var c kernel.Config
 			c.Limits.BufferSize = tc.inSize
 			c.Limits.PoolBuffers = tc.inPool
-			got := h.runtimeConfig(c)
+			got := h.runtimeConfig(document{config: c})
 			if got.Limits.BufferSize != tc.wantSize || got.Limits.PoolBuffers != tc.wantPool {
 				t.Fatalf("runtimeConfig(%d, %d) = (%d, %d), want (%d, %d)",
 					tc.inSize, tc.inPool, got.Limits.BufferSize, got.Limits.PoolBuffers, tc.wantSize, tc.wantPool)

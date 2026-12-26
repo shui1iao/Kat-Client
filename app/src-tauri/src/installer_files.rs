@@ -75,6 +75,39 @@ fn copy_verified(input:impl std::io::Read,size:u64,expected:&str,output:&mut std
         "安装包组件大小或 SHA-256 与签名授权不一致",
     )
 }
+/// Journal rollback, not FileUpdate's in-memory undo. A crash after the live
+/// rename but before protect() can leave old bytes with the private stage ACL.
+/// Only an exact owner/DACL snapshot AND hash allow an idempotent no-op.
+#[cfg(any(windows, test))]
+pub(crate) fn restore_journal_file(
+    live: &Path,
+    staged: &Path,
+    old_hash: &str,
+    old_sd: &[u64],
+    mut inspect: impl FnMut(&Path) -> Result<Option<(String, Vec<u64>)>>,
+    stage: impl FnOnce(&Path, &[u64]) -> Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> Result<()>,
+) -> Result<()> {
+    let mut exact = |p: &Path| -> Result<bool> {
+        Ok(inspect(p)?.is_some_and(|(hash, sd)| hash == old_hash && sd == old_sd))
+    };
+    if exact(live)? {
+        return Ok(());
+    }
+    // Don't rewrite security in place, including on a same-byte live file.
+    // Keep the protected backup independent of this disposable replacement.
+    stage(staged, old_sd)?;
+    let mismatch = || Error::new("INSTALL_JOURNAL", "Protected file restoration not confirmed");
+    if !exact(staged)? {
+        return Err(mismatch());
+    }
+    publish(staged, live)?;
+    if !exact(live)? {
+        return Err(mismatch());
+    }
+    Ok(())
+}
+
 struct Changed { name: &'static str, old_moved: bool, new_live: bool }
 pub struct FileUpdate { root: PathBuf, work: PathBuf, changed: Vec<Changed>, names: &'static[&'static str] }
 impl FileUpdate {
@@ -260,6 +293,83 @@ mod tests {
     #[test]fn fresh_install_failure_removes_only_new_fixed_files(){let f=Fixture::new();for &n in FILES{std::fs::remove_file(f.root.join(n)).unwrap();}let mut u=f.stage();let mut i=0;assert!(u.activate(|_|{i+=1;if i==2{Err(Error::new("ACL_SET","Injected"))}else{Ok(())}}).is_err());u.restore().unwrap();for &n in FILES{assert!(!f.root.join(n).exists());}assert!(f.root.join("not-an-installer-file.txt").exists());}
     #[test]fn rollback_failure_is_reported_and_backups_retained(){let f=Fixture::new();let mut u=f.stage();u.activate(|_|Ok(())).unwrap();std::fs::remove_file(f.root.join(FILES[0])).unwrap();std::fs::create_dir(f.root.join(FILES[0])).unwrap();assert!(u.restore().is_err());assert_eq!(std::fs::read(f.work.join("old").join(FILES[0])).unwrap(),b"old");}
     #[cfg(unix)]#[test]fn source_and_target_symlinks_rejected_and_old_hardlink_not_overwritten(){use std::os::unix::fs::symlink;for source_side in [true,false]{let f=Fixture::new();let p=if source_side{f.source.join(FILES[0])}else{f.root.join(FILES[0])};std::fs::remove_file(&p).unwrap();symlink(f.root.join("not-an-installer-file.txt"),p).unwrap();assert!(FileUpdate::stage(&f.source,&f.root,&f.work).is_err());}let f=Fixture::new();let other=f.base.join("hardlink");std::fs::hard_link(f.root.join(FILES[0]),&other).unwrap();let mut u=f.stage();u.activate(|_|Ok(())).unwrap();assert_eq!(std::fs::read(other).unwrap(),b"old");}
+
+    #[test]
+    fn journal_same_bytes_acl_failure_retries_then_exact_reentry_does_not_write() {
+        use sha2::{Digest, Sha256};
+        use std::{cell::Cell, fs};
+        let f = Fixture::new();
+        let live = f.root.join(FILES[0]);
+        let saved = f.work.join("rollback-copy");
+        let staged = f.work.join("restore-0");
+        fs::copy(&live, f.source.join(FILES[0])).unwrap();
+        let mut update = f.stage();
+        fs::copy(&live, &saved).unwrap();
+        let digest = |p: &Path| hex::encode(Sha256::digest(fs::read(p).unwrap()));
+        let hash = digest(&saved);
+        // Only the Win32 descriptor operations are simulated. Use the real
+        // activation cut point, then the durable Journal path, NOT update.restore().
+        let old_sd = [11, 22, 33];
+        let private = [11, 22, 44];
+        let live_sd = Cell::new(old_sd);
+        let stage_sd = Cell::new(private);
+        update.activate(|p| {
+            assert_eq!(p, live);
+            live_sd.set(private);
+            Err(Error::new("ACL_SET", "interrupted after rename"))
+        }).unwrap_err();
+        assert_eq!(digest(&live), hash);
+        let writes = Cell::new(0);
+        let recover = |fault: &str| restore_journal_file(
+            &live, &staged, &hash, &old_sd,
+            |p| {
+                if fault == "inspect" { return Err(Error::new("ACL_VERIFY", "injected")); }
+                let sd = if p == live { live_sd.get() } else { stage_sd.get() };
+                Ok(Some((digest(p), sd.to_vec())))
+            },
+            |p, sd| {
+                assert_eq!(p, staged);
+                assert_eq!(sd, old_sd);
+                writes.set(writes.get() + 1);
+                fs::copy(&saved, p).map_err(io)?;
+                if fault == "set" { return Err(Error::new("ACL_SET", "injected")); }
+                if fault == "bytes" { fs::write(p, b"corrupt").unwrap(); }
+                stage_sd.set(if fault == "stage" { private } else { old_sd });
+                Ok(())
+            },
+            |from, to| {
+                if fault == "move" { return Err(Error::new("INSTALL_JOURNAL", "injected")); }
+                fs::rename(from, to).map_err(io)?;
+                live_sd.set(if fault == "live" { private } else { stage_sd.get() });
+                Ok(())
+            },
+        );
+        assert_eq!(recover("inspect").unwrap_err().code, "ACL_VERIFY");
+        assert_eq!(writes.get(), 0);
+        for fault in ["set", "stage", "bytes", "move", "live"] {
+            assert!(recover(fault).is_err(), "{fault}");
+            assert_eq!(live_sd.get(), private);
+            assert_eq!(digest(&saved), hash);
+        }
+        recover("none").unwrap();
+        assert_eq!(live_sd.get(), old_sd);
+        assert_eq!(digest(&live), hash);
+        let count = writes.get();
+        recover("set").unwrap(); // crash after publish but before transaction completion
+        assert_eq!(writes.get(), count);
+    }
+
+    #[test]
+    fn journal_old_acl_alone_cannot_skip_old_content_or_missing_file() {
+        for initial in [None, Some(("new".to_string(), vec![7]))] {
+            let mut reads = [initial, Some(("old".into(), vec![7])), Some(("old".into(), vec![7]))].into_iter();
+            let mut published = false;
+            restore_journal_file(Path::new("live"), Path::new("stage"), "old", &[7],
+                |_| Ok(reads.next().unwrap()), |_, _| Ok(()),
+                |_, _| { published = true; Ok(()) }).unwrap();
+            assert!(published && reads.next().is_none());
+        }
+    }
 
     fn prepare_order_fixture()->Fixture {
         let mut f=Fixture::new();let work=f.root.join(".kat-update-owned");

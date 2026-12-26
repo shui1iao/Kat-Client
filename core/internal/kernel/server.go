@@ -97,11 +97,10 @@ type core struct {
 	runtimeDiagGate [64]runtimeDiagBucket
 }
 
-// Server is one configuration generation. Connections accepted while it is
-// current keep using it (routing, outbounds, limits of that configuration)
-// until they end; it is released when it is no longer current and its last
-// connection has ended. The *Server returned by Start is the first
-// generation; its exported methods always act on the running process.
+// Server is a process handle or, internally, a configuration generation.
+// Exported methods use the shared core or resolve the running generation
+// through current(). Connections hold the generation that accepted them
+// until they end, even across a reload.
 type Server struct {
 	*core
 	rt           *routingRuntime
@@ -234,7 +233,9 @@ func Start(c Config) (*Server, error) {
 	k.installProviders(prov)
 	k.startStats(&c)
 	k.reloadMu.Unlock()
-	return s, nil
+	// A long-lived caller must not pin the first generation's engine and
+	// mapped rule data after its last connection drains.
+	return &Server{core: k}, nil
 }
 
 // startError maps a preparation error to the 0.6.x startup errors.

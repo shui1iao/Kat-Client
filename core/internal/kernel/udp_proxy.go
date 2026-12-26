@@ -6,12 +6,12 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/shui1iao/Kat/internal/outbound"
-	"github.com/shui1iao/Kat/internal/stats"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
 )
 
@@ -25,25 +25,78 @@ type proxySession struct {
 	last          atomic.Int64 // unix nanos of the last datagram sent or received
 	lastWDeadline time.Time    // sendLoop owns all writes
 	chain         []string     // outbound chain chosen at creation (name, group members)
-	members       sync.Map     // member name -> most recent route for that member
-	route         atomic.Pointer[udpRoute]
+	hops          *hops        // includes lazy group members opened after session setup
+	base          *udpRoute    // the known chain, even when the reply target is unknown
+	routeMu       sync.Mutex
+	routes        map[Address]*udpRoute
+}
+
+// Reply keys are wire peers, not the original target, display host, or
+// most recent member. Normalize without changing the SOCKS address on output.
+func udpPeerHosts(host string) (wire, key string) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		canonical := ip.WithZone("").Unmap().String()
+		return canonical, canonical
+	}
+	return host, strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// Publish before WriteTo: a reply, including one via a fallback member, can
+// arrive before the write returns. Never evict and relabel a delayed reply.
+func (ses *proxySession) remember(a *udpAssociation, dst Address, chain []string, member string, rt *udpRoute) {
+	if rt == nil {
+		return
+	}
+	rt.member = member
+	_, dst.Host = udpPeerHosts(dst.Host)
+	ses.routeMu.Lock()
+	defer ses.routeMu.Unlock()
+	prev := ses.routes[dst]
+	if prev == nil && len(ses.routes) >= a.server.cfg.Limits.UDPTargets {
+		return // excess targets still forward and count toward the session
+	}
+	if ses.routes == nil {
+		ses.routes = make(map[Address]*udpRoute)
+	}
+	ses.routes[dst] = a.flow.commonUDPRoute(prev, rt, chain)
+}
+
+func (ses *proxySession) replyRoute(f *flow, key Address, actual string) *udpRoute {
+	if f == nil {
+		return nil
+	}
+	ses.routeMu.Lock()
+	rt := ses.routes[key]
+	ses.routeMu.Unlock()
+	if rt == nil {
+		rt = ses.base
+	}
+	if actual != "" && actual != rt.member {
+		chain := append(append([]string(nil), ses.chain...), actual)
+		return f.udpRouteFor(rt.rule, chain, rt.domain)
+	}
+	return rt
 }
 
 func udpUnavailable(e error) bool {
 	return errors.Is(e, outbound.ErrUDPUnsupported) || errors.Is(e, outbound.ErrNoMember)
 }
 
-// sendProxy forwards one datagram through the named outbound/group. Any
-// failure drops only this datagram (counted and reported by fixed category).
-func (a *udpAssociation) sendProxyFast(name string, dst Address, payload []byte, target Address, rule int, rt *udpRoute) {
+// A cached route belongs to an existing channel. Only sendLoop creates
+// sessions; if the reader retired this one, redo the normal routing path.
+func (a *udpAssociation) cachedProxy(name string) *proxySession {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.proxies[name]
+}
+
+// Both fast paths report whether they consumed the input (including a
+// failed write). A cache miss must not create a channel with stale meters.
+func (a *udpAssociation) sendProxyFast(name string, dst Address, payload []byte, target Address, rule int, rt *udpRoute) bool {
 	s := a.server
-	ses := a.proxySessionFor(name)
+	ses := a.cachedProxy(name)
 	if ses == nil {
-		a.rcValid = false
-		if a.flow != nil {
-			a.flow.udpFailure(target, rule, []string{name}, "udp_setup_failed")
-		}
-		return
+		return false
 	}
 	now := time.Now()
 	nowNano := now.UnixNano()
@@ -56,35 +109,29 @@ func (a *udpAssociation) sendProxyFast(name string, dst Address, payload []byte,
 		switch {
 		case blockedError(e):
 			s.failure(failBlocked, "udp", -1)
-			return
+			return true
 		case udpUnavailable(e):
 			s.failure(failOutboundUDP, "udp", -1)
 		case !quietFailure(e):
 			s.failure(failUDPIO, "udp", -1)
 		}
 		a.dropProxy(ses)
-		return
+		return true
 	}
 	a.flow.udpUp(rt, len(payload))
 	a.activity.Store(nowNano)
+	return true
 }
 
-func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [][]byte, target Address, rule int, rt *udpRoute) {
+func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [][]byte, target Address, rule int, rt *udpRoute) bool {
 	s := a.server
-	ses := a.proxySessionFor(name)
+	ses := a.cachedProxy(name)
 	if ses == nil {
-		a.rcValid = false
-		if a.flow != nil {
-			a.flow.udpFailure(target, rule, []string{name}, "udp_setup_failed")
-		}
-		return
+		return false
 	}
 	bw, ok := ses.pc.(outbound.BatchPacketWriter)
 	if !ok {
-		for _, pay := range payloads {
-			a.sendProxyFast(name, dst, pay, target, rule, rt)
-		}
-		return
+		return false
 	}
 	now := time.Now()
 	nowNano := now.UnixNano()
@@ -104,7 +151,7 @@ func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [
 		switch {
 		case blockedError(e):
 			s.failure(failBlocked, "udp", -1)
-			return
+			return true
 		case udpUnavailable(e):
 			s.failure(failOutboundUDP, "udp", -1)
 		case !quietFailure(e):
@@ -112,6 +159,7 @@ func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [
 		}
 		a.dropProxy(ses)
 	}
+	return true
 }
 
 func (a *udpAssociation) sendProxy(name string, dst Address, payload []byte, target Address, rule int, allowed []netip.AddrPort) (*udpRoute, bool) {
@@ -153,12 +201,7 @@ func (a *udpAssociation) sendProxy(name string, dst Address, payload []byte, tar
 	}
 	a.flow.setRemoteDNS(chain, dst.Host)
 	rt := a.flow.udpDecided(target, rule, chain)
-	if memberName != "" {
-		ses.members.Store(memberName, rt)
-	}
-	if rt != nil {
-		ses.route.Store(rt)
-	}
+	ses.remember(a, dst, chain, memberName, rt)
 	now := time.Now()
 	nowNano := now.UnixNano()
 	ses.last.Store(nowNano)
@@ -180,12 +223,12 @@ func (a *udpAssociation) sendProxy(name string, dst Address, payload []byte, tar
 		a.dropProxy(ses)
 		return nil, false
 	}
-	if hasMember {
-		if actual := memberPC.MemberFor(outbound.Addr{Host: dst.Host, Port: dst.Port}); actual != "" && actual != memberName {
+	if pc, ok := ses.pc.(interface{ WriteMember() string }); ok {
+		if actual := pc.WriteMember(); actual != "" && actual != memberName {
 			chain = append(append([]string(nil), ses.chain...), actual)
 			a.flow.setRemoteDNS(chain, dst.Host)
 			rt = a.flow.udpDecided(target, rule, chain)
-			ses.members.Store(actual, rt)
+			ses.remember(a, dst, chain, actual, rt)
 		}
 	}
 	a.flow.udpUp(rt, len(payload))
@@ -226,7 +269,7 @@ func (a *udpAssociation) proxySessionFor(name string) *proxySession {
 	}
 	l := s.cfg.Limits
 	ctx, cancel := context.WithTimeout(a.ctx, l.DialTimeout.value()+l.HandshakeTimeout.value())
-	h := &hops{}
+	h := &hops{udpSession: true}
 	pc, e := ob.ListenPacket(context.WithValue(ctx, hopsKey{}, h))
 	cancel()
 	if e != nil {
@@ -243,7 +286,10 @@ func (a *udpAssociation) proxySessionFor(name string) *proxySession {
 		}
 		return nil
 	}
-	ses = &proxySession{name: name, pc: pc, chain: h.chain(name)}
+	ses = &proxySession{name: name, pc: pc, chain: h.chain(name), hops: h}
+	if a.flow != nil {
+		ses.base = a.flow.udpRouteFor(-1, ses.chain, "")
+	}
 	ses.last.Store(time.Now().UnixNano())
 	a.mu.Lock()
 	if a.proxyClosed {
@@ -272,19 +318,30 @@ func (a *udpAssociation) proxyReturnLoop(ses *proxySession) {
 	idle := a.server.cfg.Limits.UDPIdle.value()
 	b := make([]byte, 65535)
 	var (
-		lastDeadlineSet int64
-		forceDeadline   = true
-		cachedClient    netip.AddrPort
-		lastHostRaw     string
-		lastHostClean   string
-		pktSeen         int
-		batchReader, _  = ses.pc.(outbound.BatchPacketReader)
-		_, hasMember    = ses.pc.(interface{ ReadMember() string })
-		rb              *udpmmsg.RecvBatch
-		batchSrcs       [udpmmsg.BatchSize]outbound.Addr
-		outAddrs        [udpmmsg.BatchSize]Address
-		outPays         [udpmmsg.BatchSize][]byte
+		lastDeadlineSet     int64
+		forceDeadline       = true
+		cachedClient        netip.AddrPort
+		lastHostRaw         string
+		lastHostClean       string
+		lastHostKey         string
+		pktSeen             int
+		batchReader, _      = ses.pc.(outbound.BatchPacketReader)
+		memberPC, hasMember = ses.pc.(interface{ ReadMember() string })
+		rb                  *udpmmsg.RecvBatch
+		batchSrcs           [udpmmsg.BatchSize]outbound.Addr
+		outAddrs            [udpmmsg.BatchSize]Address
+		outPays             [udpmmsg.BatchSize][]byte
+		outRoutes           [udpmmsg.BatchSize]*udpRoute
 	)
+	// Only the address spelling is cacheable across reads: a later send
+	// may have made the route for this very peer ambiguous.
+	peer := func(src outbound.Addr) (source, key Address) {
+		if lastHostRaw != src.Host {
+			lastHostRaw = src.Host
+			lastHostClean, lastHostKey = udpPeerHosts(src.Host)
+		}
+		return Address{lastHostClean, src.Port}, Address{lastHostKey, src.Port}
+	}
 	defer func() {
 		if rb != nil {
 			udpmmsg.ReleaseRecvBatch(rb)
@@ -320,7 +377,6 @@ func (a *udpAssociation) proxyReturnLoop(ses *proxySession) {
 				}
 			}
 			valid := 0
-			totalBytes := 0
 			for i := 0; i < cnt; i++ {
 				n := rb.Lens[i]
 				if n > maxDatagram {
@@ -328,29 +384,23 @@ func (a *udpAssociation) proxyReturnLoop(ses *proxySession) {
 					a.server.failure(failUDPInvalid, "udp", -1)
 					continue
 				}
-				host := batchSrcs[i].Host
-				if host == lastHostRaw && lastHostClean != "" {
-					host = lastHostClean
-				} else {
-					lastHostRaw = host
-					if ip, pe := netip.ParseAddr(host); pe == nil {
-						host = ip.WithZone("").Unmap().String()
-					}
-					lastHostClean = host
-				}
-				outAddrs[valid] = Address{host, batchSrcs[i].Port}
+				source, key := peer(batchSrcs[i])
+				outAddrs[valid] = source
 				outPays[valid] = rb.Bufs[i][:n]
-				totalBytes += n
+				if valid > 0 && outAddrs[valid] == outAddrs[valid-1] {
+					outRoutes[valid] = outRoutes[valid-1]
+				} else {
+					outRoutes[valid] = ses.replyRoute(a.flow, key, "")
+				}
 				valid++
 			}
 			if valid == 0 {
 				continue
 			}
-			if e = a.outputBatch(client, outAddrs[:valid], outPays[:valid], idle); e != nil {
+			if e = a.outputBatch(client, outAddrs[:valid], outPays[:valid], idle, outRoutes[:valid]...); e != nil {
 				a.cancel()
 				return
 			}
-			a.flow.udpDown(ses.route.Load(), totalBytes)
 			continue
 		}
 		n, src, e := ses.pc.ReadFrom(b)
@@ -370,16 +420,6 @@ func (a *udpAssociation) proxyReturnLoop(ses *proxySession) {
 		nowNano := time.Now().UnixNano()
 		ses.last.Store(nowNano)
 		a.activity.Store(nowNano)
-		host := src.Host
-		if host == lastHostRaw && lastHostClean != "" {
-			host = lastHostClean
-		} else {
-			lastHostRaw = host
-			if ip, pe := netip.ParseAddr(host); pe == nil {
-				host = ip.WithZone("").Unmap().String()
-			}
-			lastHostClean = host
-		}
 		client := cachedClient
 		if client.Port() == 0 {
 			a.mu.Lock()
@@ -389,31 +429,17 @@ func (a *udpAssociation) proxyReturnLoop(ses *proxySession) {
 				cachedClient = client
 			}
 		}
-		source := Address{host, src.Port}
-		if e = a.output(client, source, b[:n], idle); e != nil {
+		source, key := peer(src)
+		var actual string
+		if hasMember {
+			actual = memberPC.ReadMember()
+		}
+		rt := ses.replyRoute(a.flow, key, actual)
+		if e = a.output(client, source, b[:n], idle, rt); e != nil {
 			// Same as a direct reply write failure: the client side is gone.
 			a.cancel()
 			return
 		}
-		rt := ses.route.Load()
-		if pc, ok := ses.pc.(interface{ ReadMember() string }); ok {
-			actual := pc.ReadMember()
-			if v, ok := ses.members.Load(actual); ok {
-				rt, _ = v.(*udpRoute)
-			}
-			// A fast reply from a fallback member can precede WriteTo's return.
-			// Meter the member carried by the datagram, not the previous target.
-			if actual != "" {
-				r := &udpRoute{}
-				if rt != nil && rt.rule != nil {
-					r.rule = rt.rule
-					r.meters = append(r.meters, rt.rule)
-				}
-				r.meters = append(r.meters, sesMemberCounters(a.server, ses.chain, actual)...)
-				rt = r
-			}
-		}
-		a.flow.udpDown(rt, n)
 		pktSeen++
 		if pktSeen == udpmmsg.UpgradeCnt && batchReader != nil && !hasMember && a.native != nil && a.rawNative != nil {
 			rb = udpmmsg.AcquireRecvBatch()
@@ -442,8 +468,4 @@ func (a *udpAssociation) closeProxies() {
 	for _, ses := range list {
 		ses.pc.Close()
 	}
-}
-
-func sesMemberCounters(s *Server, chain []string, member string) []*stats.Counter {
-	return s.chainCounters(append(append([]string(nil), chain...), member))
 }

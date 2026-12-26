@@ -41,28 +41,15 @@ export function sniffInputError(field:SniffField,value:string):string {
  return value===''||Number.isFinite(Number(value))&&Number(value)>=1&&Number(value)<=2000?'':'等待首包须为 1–2000 毫秒';
 }
 
-function skipDomainMode(rawSkip:unknown):SkipDomainMode {
- return rawSkip===undefined||rawSkip===null?'default':'custom';
-}
-
 export function parseSkipDomainInput(raw:string,mode:SkipDomainMode='custom'):string[]|undefined {
  if(mode==='default')return undefined;
  return raw.split(',').map(s=>s.trim()).filter(Boolean);
 }
 
-function sameSkipDomain(a:string[]|undefined,b:string[]|undefined):boolean {
- if(a===undefined||b===undefined)return a===b;
- return a.length===b.length&&a.every((v,i)=>v===b[i]);
-}
-
-function skipDomainKey(items:string[]|undefined):string {
- return items===undefined?'default':'custom:'+JSON.stringify(items);
-}
-
 // Aligned with Go kernel.ValidateSkipDomains: <=128 entries, valid UTF-8,
 // no C0/C1 control chars (unicode.IsControl), 1..253 UTF-8 bytes after trim,
 // and non-empty/non-whitespace suffix body after stripping +./*./. and trailing dots.
-function skipDomainError(items:string[]|undefined|null):string {
+export function skipDomainError(items:string[]|undefined|null):string {
  if(items===undefined||items===null)return '';
  if(!Array.isArray(items))return '跳过列表格式无效';
  if(items.length>128)return '跳过列表最多 128 项';
@@ -78,7 +65,7 @@ function skipDomainError(items:string[]|undefined|null):string {
  return '';
 }
 
-function shouldBlurOnSkipKeyDown(event:{key:string;isComposing?:boolean;keyCode?:number}):boolean {
+export function shouldBlurOnSniffKeyDown(event:{key:string;isComposing?:boolean;keyCode?:number}):boolean {
  return event.key==='Enter'&&!event.isComposing&&event.keyCode!==229;
 }
 
@@ -102,128 +89,51 @@ export function patchSniff(cur:SniffSettings|undefined,patch:Partial<SniffSettin
  return next;
 }
 
-interface SkipDomainControllerState {
- mode:SkipDomainMode;
- value:string;
- error:string;
-}
-
-/** Stateful interaction controller used by SkipDomainInput and behavior tests:
- *  single-commit on blur, mode persistence, error clearing on edit, and serialized async saves. */
-export function createSkipDomainController(
- initialRawSkip:string[]|undefined|null,
- save:(patch:Partial<SniffSettings>)=>Promise<boolean>,
- onChange?:(state:SkipDomainControllerState)=>void,
+// One in-flight batch and at most one newer value per field. The queue lives
+// with the client, not the settings page. Explicit undefined means remove.
+export function createSniffWrites(
+  saved: () => SniffSettings,
+  blocked: () => boolean,
+  write: (patch: Partial<SniffSettings>, onError: (e: unknown) => void) => Promise<boolean>,
+  report: (e: unknown) => void,
+  changed: () => void,
 ) {
- const normalizeAccepted=(raw:string[]|undefined|null):string[]|undefined=>
-  raw===undefined||raw===null?undefined:Array.isArray(raw)?raw.filter((v):v is string=>typeof v==='string'):[];
- let accepted=normalizeAccepted(initialRawSkip);
- let lastExternal=accepted===undefined?undefined:[...accepted];
- let state:SkipDomainControllerState={
-  mode:skipDomainMode(accepted),
-  value:accepted?accepted.join(', '):'',
-  error:'',
- };
- let opSeq=0;
- let pendingKey:string|null=null;
- let queue:Promise<void>=Promise.resolve();
-
- const emit=(patch:Partial<SkipDomainControllerState>)=>{
-  state={...state,...patch};
-  onChange?.(state);
- };
-
- const enqueueSave=(seq:number,nextSkip:string[]|undefined,onAccepted?:()=>void,onRejected?:()=>void):Promise<void>=>{
-  const targetKey=skipDomainKey(nextSkip);
-  pendingKey=targetKey;
-  queue=queue.then(async()=>{
-   try{
-    if(seq!==opSeq)return;
-    if(sameSkipDomain(accepted,nextSkip)){
-     onAccepted?.();
-     return;
+  type Entry = { value: unknown; done: Promise<boolean>; finish: (ok: boolean) => void };
+  let pending = new Map<keyof SniffSettings, Entry>();
+  let active = new Map<keyof SniffSettings, Entry>();
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const projected = (): Partial<SniffSettings> =>
+    Object.fromEntries([...active, ...pending].map(([key, entry]) => [key, entry.value]));
+  const flush = async () => {
+    if (active.size || !pending.size || blocked()) return;
+    const batch = active = pending;
+    pending = new Map();
+    let ok = false;
+    let failure: unknown;
+    try {
+      ok = await write(projected(), e => { failure = e; });
+    } catch (e) {
+      failure = e;
+    } finally {
+      active = new Map();
+      if (!ok) report(failure ?? '嗅探设置未保存，请稍后重试');
+      for (const entry of batch.values()) entry.finish(ok);
+      changed();
+      void flush();
     }
-    const ok=await save({skip_domain:nextSkip});
-    if(ok){
-     accepted=nextSkip===undefined?undefined:[...nextSkip];
-     lastExternal=accepted===undefined?undefined:[...accepted];
-    }
-    if(seq!==opSeq)return;
-    if(ok){
-     onAccepted?.();
-    }else{
-     onRejected?.();
-    }
-   }finally{
-    if(seq===opSeq&&pendingKey===targetKey)pendingKey=null;
-   }
-  });
-  return queue;
- };
-
- return {
-  getState:()=>state,
-  getAccepted:()=>accepted,
-  syncExternal(rawSkip:string[]|undefined|null){
-   const nextExternal=normalizeAccepted(rawSkip);
-   if(sameSkipDomain(lastExternal,nextExternal))return;
-   lastExternal=nextExternal===undefined?undefined:[...nextExternal];
-   if(sameSkipDomain(accepted,nextExternal))return;
-   opSeq++;
-   pendingKey=null;
-   accepted=nextExternal===undefined?undefined:[...nextExternal];
-   emit({
-    mode:skipDomainMode(accepted),
-    value:accepted?accepted.join(', '):'',
-    error:'',
-   });
-  },
-  editInput(nextValue:string){
-   emit({value:nextValue,error:''});
-  },
-  changeMode(nextMode:SkipDomainMode,disabled=false):Promise<void>{
-   if(disabled||nextMode===state.mode)return queue;
-   const seq=++opSeq;
-   if(nextMode==='default'){
-    emit({mode:'default',value:'',error:''});
-    return enqueueSave(
-     seq,
-     undefined,
-     ()=>emit({mode:'default',value:'',error:''}),
-     ()=>emit({mode:skipDomainMode(accepted),value:accepted?accepted.join(', '):''}),
-    );
-   }
-   emit({mode:'custom',value:'',error:''});
-   return enqueueSave(
-    seq,
-    [],
-    ()=>emit({mode:'custom',value:'',error:''}),
-    ()=>emit({mode:skipDomainMode(accepted),value:accepted?accepted.join(', '):''}),
-   );
-  },
-  commitBlur(disabled=false):Promise<void>{
-   if(disabled||state.mode!=='custom')return queue;
-   const nextSkip=parseSkipDomainInput(state.value,'custom')??[];
-   const err=skipDomainError(nextSkip);
-   if(err){
-    emit({error:err});
-    return queue;
-   }
-   const normalizedText=nextSkip.join(', ');
-   if(state.error)emit({error:''});
-   if(sameSkipDomain(accepted,nextSkip)){
-    if(state.value!==normalizedText)emit({value:normalizedText});
-    return queue;
-   }
-   if(pendingKey===skipDomainKey(nextSkip))return queue;
-   const seq=++opSeq;
-   return enqueueSave(seq,nextSkip,()=>emit({value:normalizedText,error:''}));
-  },
-  keyDown(event:{key:string;isComposing?:boolean;keyCode?:number;preventDefault:()=>void;blur:()=>void}){
-   if(shouldBlurOnSkipKeyDown(event)){
-    event.preventDefault();
-    event.blur();
-   }
-  },
- };
+  };
+  // Repeating the latest unconfirmed value shares its result. Only without one
+  // is the saved value authoritative, so a failed write never looks saved.
+  const set = <K extends keyof SniffSettings>(key: K, value: SniffSettings[K]): Promise<boolean> => {
+    const latest = pending.get(key) ?? active.get(key);
+    if (latest ? same(latest.value, value) : same(saved()[key], value)) return latest?.done ?? Promise.resolve(true);
+    pending.get(key)?.finish(false);
+    let finish!: Entry['finish'];
+    const done = new Promise<boolean>(resolve => { finish = resolve; });
+    pending.set(key, { value, done, finish });
+    changed();
+    void flush();
+    return done;
+  };
+  return { set, projected, flush };
 }

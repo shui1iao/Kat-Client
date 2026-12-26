@@ -162,7 +162,7 @@ export function SubscriptionCard({
         </div>
         {needsConfirm ? (
           <button type="button" className="sub-invalid" onClick={edit}>
-            需确认变化
+            待确认
           </button>
         ) : invalids.length > 0 ? (
           <button type="button" className="sub-invalid" onClick={() => setInvalid(true)}>
@@ -173,7 +173,7 @@ export function SubscriptionCard({
 
       {invalid && (
         <Modal className="overlay-list-modal" title="失效的本地修改" close={() => setInvalid(false)}>
-          <p className="sub-help">远端对象或引用已移除；这些修改已跳过，不影响订阅更新。</p>
+          <p className="sub-help">订阅已移除相关内容，更新时会跳过这些修改。</p>
           <ul className="sub-invalid-list">
             {invalids.map((entry) => (
               <li key={entry}>

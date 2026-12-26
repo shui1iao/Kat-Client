@@ -6,7 +6,7 @@ import type { DisplaySort } from '../client/settings';
 import { tip } from './Tooltip';
 import { useClipboardCopy } from '../lib/clipboard';
 import { pan, reducedMotion, snapshot } from '../lib/continuity';
-import { sameBox, stretch, STRETCH, type Box } from '../lib/stretch';
+import { GLIDE, sameBox, stretch, STRETCH, type Box } from '../lib/stretch';
 
 export function Switch({ on }: { on: boolean }) {
   return <span className={'sw' + (on ? ' on' : '')} aria-hidden="true"><i /></span>;
@@ -171,23 +171,21 @@ function visiblePlate(el: HTMLElement, base: Box): Box {
   return { x: m.e, y: m.f, w: m.a * base.w, h: m.d * base.h };
 }
 
-function movePlate(el: HTMLElement, from: Box | null, to: Box, calm = false) {
+function movePlate(el: HTMLElement, from: Box | null, to: Box, glide?: keyof typeof GLIDE) {
   el.getAnimations().forEach(a => a.cancel());
   if (!to.w || !to.h) { el.hidden = true; return; }
   const frame = (at: Box) => plateFrame(to, at);
   Object.assign(el.style, { width: `${to.w}px`, height: `${to.h}px`, ...frame(to) });
   el.hidden = false;
   if (!from || sameBox(from, to) || reducedMotion()) return;
-  if (calm) el.animate([frame(from), frame(to)], { duration: 140, easing: 'ease-out' });
-  else el.animate(stretch(from, to, frame), el.classList.contains('is-solid') ? { ...STRETCH, duration: 250 } : STRETCH);
+  if (glide === 'nav') el.animate([frame(from), frame(to)], GLIDE.nav);
+  else el.animate(stretch(from, to, frame), glide === 'member' ? GLIDE.member : STRETCH);
 }
 
 /** Selection that glides between items of a positioned container; the selected item carries `data-picked`. */
-export function GlideThumb({ dep, className = '', calm = false }: {
+export function GlideThumb({ dep, motion }: {
   dep: unknown;
-  className?: string;
-  /** Slides over briefly instead of stretching. */
-  calm?: boolean;
+  motion: keyof typeof GLIDE;
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const last = useRef<{ dep: unknown; box: Box } | null>(null);
@@ -209,20 +207,20 @@ export function GlideThumb({ dep, className = '', calm = false }: {
       const old = last.current;
       if (old && old.dep === dep && sameBox(old.box, box)) return;
       const from = old && old.dep !== dep && !thumb.hidden ? visiblePlate(thumb, old.box) : null;
-      movePlate(thumb, from, box, calm);
+      movePlate(thumb, from, box, motion);
       last.current = { dep, box };
     };
     measure.current = place;
     const ro = new ResizeObserver(place);
     ro.observe(host);
     return () => ro.disconnect();
-  }, [ref]);
+  }, [motion]);
   // Sorting and filtering can move the selected item without resizing its parent.
   useLayoutEffect(() => {
     current.current = dep;
     measure.current();
   });
-  return <span ref={ref} className={'glide-thumb ' + className} aria-hidden="true" hidden />;
+  return <span ref={ref} className={motion === 'member' ? 'glide-thumb glide-member' : 'glide-thumb'} aria-hidden="true" hidden />;
 }
 
 /** The changing content of a surface that stays: the old view and the new one pan past as one strip, in the
@@ -459,12 +457,27 @@ export function Segmented<T extends string>({
   );
 }
 
-export function Card({ title, extra, className, children }: { title?: ReactNode; extra?: ReactNode; className?: string; children?: ReactNode }) {
+/** Copy never acts as a label or a second activation target. Controls keep their own accessible names. */
+export function SettingRow({ title, hint, className, children }: {
+  title: string; hint?: ReactNode; className?: string; children: ReactNode;
+}) {
+  return (
+    <div className={'set-row' + (className ? ' ' + className : '')}>
+      <div className="set-row-copy">
+        <b>{title}</b>
+        {hint && <small>{hint}</small>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function Card({ title, icon, extra, className, children }: { title?: ReactNode; icon?: IconName; extra?: ReactNode; className?: string; children?: ReactNode }) {
   return (
     <section className={'card ' + (className ?? '')}>
       {(title || extra) && (
         <header className="card-h">
-          {title && <h3>{title}</h3>}
+          {title && <h3>{icon && <Icon name={icon} size={17} />}{title}</h3>}
           {extra && <div className="card-x">{extra}</div>}
         </header>
       )}

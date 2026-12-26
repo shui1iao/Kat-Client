@@ -135,6 +135,11 @@ func (s *Server) serveUDP(c net.Conn, r request) (retErr error) {
 	f, fparent := s.newFlow(parent, "udp", Address{})
 	ctx, cancel := context.WithCancel(fparent)
 	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, stream: c, req: r, queue: make(chan packet, s.cfg.Limits.UDPQueue), allowed: make(map[netip.AddrPort]time.Time), flow: f}
+	if f != nil {
+		f.mu.Lock()
+		f.socksUDP = a
+		f.mu.Unlock()
+	}
 	a.source = sourceOf(parent)
 	if !a.source.IsValid() {
 		a.source = addrIP(c.RemoteAddr())
@@ -446,8 +451,7 @@ func (a *udpAssociation) sendLoop() {
 					}
 					payBatch[i] = batch[i].payload
 				}
-				if allSame {
-					a.sendProxyFastBatch(a.rcProxy, a.rcDst, payBatch[:n], a.rcTarget, a.rcRule, a.rcRoute)
+				if allSame && a.sendProxyFastBatch(a.rcProxy, a.rcDst, payBatch[:n], a.rcTarget, a.rcRule, a.rcRoute) {
 					for i := 0; i < n; i++ {
 						releaseUDPPayload(batch[i].payload)
 						batch[i] = packet{}
@@ -476,10 +480,11 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 		a.tunSend(ctx, p, idle)
 		return
 	}
-	if a.rcValid && p.target == a.rcTarget && sniffOf(ctx) == a.rcSniff {
-		a.sendProxyFast(a.rcProxy, a.rcDst, p.payload, p.target, a.rcRule, a.rcRoute)
+	if a.rcValid && p.target == a.rcTarget && sniffOf(ctx) == a.rcSniff &&
+		a.sendProxyFast(a.rcProxy, a.rcDst, p.payload, p.target, a.rcRule, a.rcRoute) {
 		return
 	}
+	a.rcValid = false
 	if a.native != nil {
 		a.mu.Lock()
 		source := a.client
@@ -590,7 +595,7 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 		if a.routes == nil {
 			a.routes = map[netip.AddrPort]*udpRoute{}
 		}
-		a.routes[target] = rt
+		a.routes[target] = a.flow.commonUDPRoute(a.routes[target], rt, []string{"direct"})
 	}
 	a.mu.Unlock()
 	socket.SetWriteDeadline(now.Add(a.server.cfg.Limits.DialTimeout.value()))
@@ -635,12 +640,11 @@ func (a *udpAssociation) sendDNS(ctx context.Context, p packet, idle time.Durati
 	a.mu.Lock()
 	client := a.client
 	a.mu.Unlock()
-	if e = a.output(client, p.target, reply, idle); e != nil {
+	if e = a.output(client, p.target, reply, idle, nil); e != nil {
 		a.flow.udpDNS(p.target, "dns_response_failed", e)
 		a.server.counters.Dropped.Add(1)
 		return
 	}
-	a.flow.udpDown(nil, len(reply))
 	a.touchDNSActivity(idle)
 }
 
@@ -674,38 +678,24 @@ func (a *udpAssociation) returnLoop(socket *net.UDPConn) {
 			return
 		}
 		src = netip.AddrPortFrom(src.Addr().Unmap(), src.Port())
-		now := time.Now()
-		a.mu.Lock()
-		client := a.client
-		a.mu.Unlock()
-		if !a.acceptReturn(src, n, now, idle) {
+		client, source, rt, ok := a.acceptReturn(src, n, time.Now(), idle)
+		if !ok {
 			a.server.counters.Dropped.Add(1)
 			a.server.failure(failUDPSource, "udp", -1)
 			continue
 		}
-		payload := b[:n]
-		source := Address{src.Addr().String(), src.Port()}
-		a.mu.Lock()
-		if o, ok := a.reverse[src]; ok {
-			source = o
+		if source.Port == 0 {
+			source = Address{src.Addr().String(), src.Port()}
 		}
-		a.mu.Unlock()
-		if e = a.output(client, source, payload, idle); e != nil {
+		if e = a.output(client, source, b[:n], idle, rt); e != nil {
 			return
-		}
-		if a.flow != nil {
-			a.mu.Lock()
-			rt := a.routes[src]
-			a.mu.Unlock()
-			a.flow.udpDown(rt, n)
 		}
 	}
 }
 
-// output writes one reply datagram back to the client through whichever
-// inbound path owns this association (SS native writeBack, UDPWrite stream,
-// SOCKS5 native socket or a datagram codec). Shared by direct and proxy replies.
-func (a *udpAssociation) output(client netip.AddrPort, source Address, payload []byte, idle time.Duration) error {
+// Meter only payload actually written to the client, never dropped SOCKS
+// frames. An explicit nil route accounts totals only (controlled DNS).
+func (a *udpAssociation) output(client netip.AddrPort, source Address, payload []byte, idle time.Duration, route ...*udpRoute) error {
 	var e error
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
@@ -725,30 +715,25 @@ func (a *udpAssociation) output(client netip.AddrPort, source Address, payload [
 		a.replySniffer.observeReply(source, payload, idle)
 		refreshUDPWriteDeadline(a.native, &a.lastNativeWDeadline, time.Now(), a.server.cfg.Limits.DialTimeout.value())
 		_, e = a.native.WriteToUDPAddrPort(out, client)
+		if e == nil && len(route) != 0 {
+			a.flow.udpDown(route[0], len(payload))
+		}
 	}
 	return e
 }
 
-// Datagram-over-stream parsing always uses ReadFull, never TCP Read boundaries.
-
-// ssIdleExpired uses the same last-valid-activity timestamp as target readers.
-// It is SS-only: other protocols retain their existing idle/default behavior.
-// An exact target must already be authorized and not idle-expired BEFORE a reply
-// can renew it. Unknown/expired sources and oversized datagrams never keep it alive.
-// Refreshing only native SS preserves other protocol target-expiry semantics.
-func (a *udpAssociation) acceptReturn(src netip.AddrPort, n int, now time.Time, idle time.Duration) bool {
+// Authorize and snapshot a direct peer's reply address and meters together,
+// before an expiry or a later send can replace them.
+func (a *udpAssociation) acceptReturn(src netip.AddrPort, n int, now time.Time, idle time.Duration) (netip.AddrPort, Address, *udpRoute, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	last, ok := a.allowed[src]
-	expired := now.Sub(last) > idle
-	if !ok || expired || n > maxDatagram {
-		return false
+	if !ok || now.Sub(last) > idle || n > maxDatagram {
+		return netip.AddrPort{}, Address{}, nil, false
 	}
 	a.activity.Store(now.UnixNano())
-	return true
+	return a.client, a.reverse[src], a.routes[src], true
 }
-
-// Concurrent SS readers/replies must not move the idle deadline backwards.
 
 // touchActivity preserves the monotonic activity timestamp shared by TUN workers.
 func (a *udpAssociation) touchActivity(now time.Time) {
@@ -760,13 +745,17 @@ func (a *udpAssociation) touchActivity(now time.Time) {
 	}
 }
 
-func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, payloads [][]byte, idle time.Duration) error {
+func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, payloads [][]byte, idle time.Duration, routes ...*udpRoute) error {
 	if len(payloads) == 0 {
 		return nil
 	}
 	if len(payloads) == 1 || a.native == nil || a.rawNative == nil || client.Port() == 0 {
 		for i := range payloads {
-			if e := a.output(client, sources[i], payloads[i], idle); e != nil {
+			var route []*udpRoute
+			if len(routes) != 0 {
+				route = routes[i : i+1]
+			}
+			if e := a.output(client, sources[i], payloads[i], idle, route...); e != nil {
 				return e
 			}
 		}
@@ -775,10 +764,11 @@ func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, p
 	a.outputMu.Lock()
 	defer a.outputMu.Unlock()
 	var (
-		pkts  [udpmmsg.BatchSize][]byte
-		addrs [udpmmsg.BatchSize]netip.AddrPort
-		sb    udpmmsg.SendBatch
-		n     int
+		pkts    [udpmmsg.BatchSize][]byte
+		addrs   [udpmmsg.BatchSize]netip.AddrPort
+		indices [udpmmsg.BatchSize]int
+		sb      udpmmsg.SendBatch
+		n       int
 	)
 	// Reuse a.outBuf as contiguous scratch for all SOCKS5 UDP frames in this batch.
 	totalEst := 0
@@ -802,6 +792,7 @@ func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, p
 			continue
 		}
 		a.replySniffer.observeReply(sources[i], payloads[i], idle)
+		indices[n] = i
 		pkts[n] = frame
 		addrs[n] = client
 		n++
@@ -811,6 +802,15 @@ func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, p
 		return nil
 	}
 	refreshUDPWriteDeadline(a.native, &a.lastNativeWDeadline, time.Now(), a.server.cfg.Limits.DialTimeout.value())
-	_, e := udpmmsg.WriteBatch(a.native, a.rawNative, a.v6Native, &sb, pkts[:n], addrs[:n])
+	sent, e := udpmmsg.WriteBatch(a.native, a.rawNative, a.v6Native, &sb, pkts[:n], addrs[:n])
+	// Account even a partial write, combining runs of the same peer.
+	for i := 0; i < sent && len(routes) != 0; {
+		rt, size := routes[indices[i]], 0
+		for i < sent && routes[indices[i]] == rt {
+			size += len(payloads[indices[i]])
+			i++
+		}
+		a.flow.udpDown(rt, size)
+	}
 	return e
 }

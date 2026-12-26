@@ -12,7 +12,7 @@ import type { Client } from '../client/useClient';
 export function HotkeySettings({ c }: { c: Client }) {
   const p = c.desktop?.preferences;
   return (
-    <Card title="全局快捷键" extra={<span className="card-note">支持 Ctrl / Alt / Shift / Win 组合</span>}>
+    <Card icon="settings" title="全局快捷键" extra={<span className="card-note">支持 Ctrl / Alt / Shift / Win 组合</span>}>
       {p ? <HotkeyForm c={c} /> : <Empty>未连接</Empty>}
     </Card>
   );
@@ -55,7 +55,6 @@ function HotkeyForm({ c }: { c: Client }) {
           <div className="set-row" key={action.key}>
             <span className="set-row-copy">
               <b>{action.label}</b>
-              <small>{action.desc}</small>
               {rowError && <span className="hk-err">{rowError}</span>}
             </span>
             <div className="hk-control">
@@ -65,8 +64,8 @@ function HotkeyForm({ c }: { c: Client }) {
                 className={'inp mono hk-inp' + (isRec ? ' is-rec' : '') + (rowError ? ' is-err' : '')}
                 aria-label={action.label}
                 aria-invalid={rowError ? 'true' : undefined}
-                placeholder="点击录入"
-                value={isRec ? '请按下组合键…' : val}
+                placeholder="点击设置"
+                value={isRec ? '按下组合键…' : val}
                 disabled={busy}
                 onFocus={() => setRecording(action.key)}
                 onClick={() => setRecording(action.key)}

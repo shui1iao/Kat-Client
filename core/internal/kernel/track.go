@@ -78,13 +78,16 @@ func flowOf(ctx context.Context) *flow {
 // hops records the members chosen inside groups during one dial / session
 // setup, innermost first.
 type hops struct {
-	mu    sync.Mutex
-	names []string
+	mu         sync.Mutex
+	names      []string
+	udpSession bool // lazy group members can reopen during a single session
 }
 
 func (h *hops) add(name string) {
 	h.mu.Lock()
-	h.names = append(h.names, name)
+	if !h.udpSession || !contains(h.names, name) {
+		h.names = append(h.names, name)
+	}
 	h.mu.Unlock()
 }
 
@@ -382,6 +385,7 @@ type flow struct {
 	result        string
 	dnsFailure    string              // controlled DNS only: a later datagram cannot erase it
 	seen          map[string]struct{} // UDP: targets already counted as a rule hit
+	socksUDP      *udpAssociation     // live proxy sessions, independent of the display chain
 }
 
 // newFlow registers a flow for inbound traffic. network is "tcp" or "udp".
@@ -571,16 +575,16 @@ func (f *flow) addDown(n int) {
 
 // udpRoute is the routing outcome of one UDP destination of an association.
 type udpRoute struct {
-	rule   *stats.Counter
-	meters []*stats.Counter
+	rule           int
+	domain, member string
+	meters         []*stats.Counter
 }
 
 // udpRouteFor builds accounting only: no hit/event before successful TUN send.
 func (f *flow) udpRouteFor(rule int, chain []string, domain string) *udpRoute {
 	rc, _ := f.s.ruleCounter(rule)
-	r := &udpRoute{}
+	r := &udpRoute{rule: rule, domain: domain}
 	if rc != nil {
-		r.rule = &rc.Counter
 		r.meters = append(r.meters, &rc.Counter)
 	}
 	r.meters = append(r.meters, f.s.chainCounters(chain)...)
@@ -599,15 +603,38 @@ func (f *flow) udpDecided(target Address, rule int, chain []string) *udpRoute {
 	if f == nil {
 		return nil
 	}
-	if target.Port != 0 {
-		f.mu.Lock()
-		if f.target == "" {
-			f.target = target.String()
-		}
-		f.mu.Unlock()
+	// sniffHost refreshed the packet's host. The association's display
+	// target, on the other hand, may still be the first datagram's IP.
+	f.mu.Lock()
+	host := f.host
+	f.mu.Unlock()
+	if host == "" {
+		host = target.Host
 	}
-	r := f.udpRouteFor(rule, chain, f.domainKey())
+	r := f.udpRouteFor(rule, chain, normalizeDomainKey(host))
 	f.noteUDPDecision(target, rule, chain)
+	return r
+}
+
+// A shared wire endpoint cannot identify which rule or domain sent a
+// datagram. Keep only the dimensions all its sends agree on, until expiry.
+// The upload route remains immutable and specific to the current packet.
+func (f *flow) commonUDPRoute(prev, next *udpRoute, chain []string) *udpRoute {
+	if prev == nil || prev.rule == next.rule && prev.domain == next.domain {
+		return next
+	}
+	rule, domain := next.rule, next.domain
+	if prev.rule != rule {
+		rule = -1
+	}
+	if prev.domain != domain {
+		domain = ""
+	}
+	if prev.rule == rule && prev.domain == domain && prev.member == next.member {
+		return prev
+	}
+	r := f.udpRouteFor(rule, chain, domain)
+	r.member = next.member
 	return r
 }
 

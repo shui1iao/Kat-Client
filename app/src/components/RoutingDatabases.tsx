@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Card, Select } from './ui';
+import { Card, SettingRow, Select } from './ui';
 import { KState } from './labels';
 import { Icon } from './Icon';
 import { tip } from './Tooltip';
@@ -15,12 +15,12 @@ const DB_META: Record<'geoip' | 'asn', { title: string; file: string; desc: stri
   geoip: {
     title: 'GeoIP 国家数据库',
     file: 'country.mmdb',
-    desc: '用于 GEOIP / SRC-GEOIP 国家地区分流规则，所有订阅共用同一份',
+    desc: '按国家或地区分流（GEOIP / SRC-GEOIP）',
   },
   asn: {
     title: 'ASN 数据库',
     file: 'asn.mmdb',
-    desc: '用于 IP-ASN / SRC-IP-ASN 运营商分流规则，所有订阅共用同一份',
+    desc: '按自治系统分流（IP-ASN / SRC-IP-ASN）',
   },
 };
 
@@ -121,7 +121,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
 
   return (
     <Card
-      title="路由数据库"
+      icon="layers" title="路由数据库"
       className="routing-db-card"
       extra={
         <button
@@ -135,22 +135,17 @@ export function RoutingDatabases({ c }: { c: Client }) {
         </button>
       }
     >
-      <p className="sub-help">全局共享数据库，所有订阅自动共用同一份，切换或删除订阅不会移除。</p>
-      <label className="set-row" htmlFor="routing-db-cycle">
-        <span className="set-row-copy">
-          <b>自动更新周期</b>
-          <small>仅自动更新已下载的数据库，未下载的不会自动拉取</small>
-        </span>
+      <SettingRow title="自动更新周期" hint="只更新已下载的数据库，所有订阅共用。">
         <Select
           id="routing-db-cycle"
-          className="inp sm"
+          className="inp set-inp-md"
           ariaLabel="自动更新周期"
           value={String(days)}
           disabled={!c.desktop || c.busy.has('preferences')}
           onChange={(v) => void saveCycle(Number(v) as RoutingDBUpdateDays)}
           options={UPDATE_CYCLE_OPTIONS.map((opt) => ({ value: String(opt.value), label: opt.label }))}
         />
-      </label>
+      </SettingRow>
       <LocalError text={cycleError} />
       <LocalError text={error} />
       <div className="db-list">
@@ -173,7 +168,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
                 <p className="db-desc">{reason ? `${meta.desc}（${reason}）` : meta.desc}</p>
                 <div className="db-meta num">
                   <span>大小：{item?.size_bytes ? showBytes(item.size_bytes) : '—'}</span>
-                  <span>更新于：{item?.updated_at ? shortDateTimeStr(item.updated_at) : '—'}</span>
+                  <span>更新：{item?.updated_at ? shortDateTimeStr(item.updated_at) : '—'}</span>
                 </div>
               </div>
               <button

@@ -300,12 +300,12 @@ func (h *Host) probe(ctx context.Context, isGroup bool, name, url string) (any, 
 	if h.manualNodes == nil {
 		h.manualNodes = map[string]context.Context{}
 	}
-	nodeEpoch := h.manualCtx
-	h.manualNodes[name] = nodeEpoch
+	epoch, policy := h.manualCtx, h.manualPolicy
+	h.manualNodes[name] = epoch
 	h.activeManualProbes++
 	defer func() {
 		h.mu.Lock()
-		if h.manualNodes[name] == nodeEpoch {
+		if h.manualNodes[name] == epoch {
 			delete(h.manualNodes, name)
 		}
 		h.activeManualProbes--
@@ -315,12 +315,13 @@ func (h *Host) probe(ctx context.Context, isGroup bool, name, url string) (any, 
 	if url == "" {
 		url = h.doc.client.ProbeURL
 	}
-	epoch, policy := h.manualCtx, h.manualPolicy
 	generation := s.GenerationID()
 	budget := time.Duration(h.doc.client.ProbeRoundTimeout)
-	lctx, cancel := context.WithCancel(ctx)
-	if !isGroup {
-		cancel()
+	var lctx context.Context
+	var cancel context.CancelFunc
+	if isGroup {
+		lctx, cancel = context.WithCancel(ctx)
+	} else {
 		lctx, cancel = context.WithTimeout(ctx, budget)
 	}
 	stop := context.AfterFunc(epoch, cancel)

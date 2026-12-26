@@ -313,7 +313,7 @@ func (h *Host) commitSharedDatabaseLocked(ctx context.Context, kind, staged, tex
 		if h.closing.Load() || checkHostEgress(ctx) != nil {
 			return kernel.Config{}, requestCanceled()
 		}
-		return h.runtimeConfig(next.config), nil
+		return h.runtimeConfig(next), nil
 	}
 	finish := func(accepted bool) error {
 		var failure error

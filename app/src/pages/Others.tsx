@@ -12,7 +12,7 @@ import { HotkeySettings } from '../components/HotkeySettings';
 import { SniffSettingsCard } from '../components/DnsTools';
 import { RoutingDatabases } from '../components/RoutingDatabases';
 import { Diagnostics } from '../components/Diagnostics';
-import { Card, Empty, Segmented, Select, SettingSwitch, StableText } from '../components/ui';
+import { Card, SettingRow, Empty, Segmented, Select, SettingSwitch, StableText } from '../components/ui';
 import { KState } from '../components/labels';
 import { LocalError, Modal } from '../components/Editors';
 import { host } from '../client/ipc';
@@ -37,7 +37,7 @@ function KernelCard({ c }: { c: Client }) {
   const restarting = c.kernelRestarting || c.busy.has('core');
   return (
     <Card
-      title="内核运行状态"
+      icon="traffic" title="内核状态"
       className="kernel-settings"
       extra={
         <button
@@ -83,7 +83,7 @@ function KernelCard({ c }: { c: Client }) {
       <div className="kernel-entries">
         {(['http', 'socks', ...((c.source?.client.mixed_port ?? 0) > 0 || (s?.local?.mixed?.port ?? 0) > 0 ? ['mixed' as const] : [])] as const).map((k) => (
           <div key={k}>
-            <span>{k === 'mixed' ? 'Mixed' : k.toUpperCase()} 本地监听入口</span>
+            <span>{k === 'mixed' ? 'Mixed' : k.toUpperCase()} 监听地址</span>
             <span className="kernel-entry-value">
               <b className="num">{s?.local?.[k] ? formatHostPort(s.local[k].host, s.local[k].port) || '—' : '—'}</b>
               <KState tone={s?.local?.[k]?.ready ? 'ok' : 'muted'} label={s?.local?.[k]?.ready ? '就绪' : '未就绪'} />
@@ -94,7 +94,7 @@ function KernelCard({ c }: { c: Client }) {
 
       <div className="kernel-file">
         <div>
-          <span>配置文件路径</span>
+          <span>配置文件</span>
           <span className="path-text">{c.doc.path || '未连接'}</span>
         </div>
         <button
@@ -221,9 +221,10 @@ export function Settings({
     if (ok) setConfirm(null);
   };
 
-  const autostartSub = c.desktop
-    ? `Windows 启动项：${stateLabel(c.desktop.autostart.state)} · ${c.desktop.autostart.enabled ? '已注册' : '未注册'}`
-    : '未连接桌面宿主';
+  const startup = c.desktop?.autostart;
+  const startupHint = startup && (startup.state === 'foreign' || startup.state === 'disabled' ||
+    startup.state === 'error' || startup.enabled !== prefs?.launch_at_login)
+    ? `Windows 启动项：${stateLabel(startup.state)}` : null;
 
   return (
     <div className="settings-page-v2">
@@ -235,15 +236,11 @@ export function Settings({
         <div className="settings-stack">
           {/* 1. 常规 */}
           <div className="settings-group" data-sec-id="general">
-            <Card title="外观与启动">
+            <Card icon="window" title="外观与启动">
               {!prefs && <Empty>未连接</Empty>}
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>界面主题</b>
-                  <small>切换深色、浅色或自动跟随 Windows 系统配色</small>
-                </span>
+              <SettingRow title="界面主题">
                 <Segmented
-                  size="sm"
+                  ariaLabel="界面主题"
                   value={theme}
                   onChange={onTheme}
                   options={[
@@ -252,58 +249,38 @@ export function Settings({
                     { value: 'light', label: '浅色' },
                   ]}
                 />
-              </div>
+              </SettingRow>
 
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>动态背景</b>
-                  <small>新航线只绘制一次，关闭后直接显示静态航线</small>
-                </span>
-                <SettingSwitch ariaLabel="动态背景" on={motion} onToggle={onMotion} />
-              </div>
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>自动定位航线起点</b>
-                  <small>概览直连 ipwho.is，按公网 IP 估算城市。结果仅在内存保留一小时，关闭即清除。</small>
-                </span>
+              <SettingRow title="航线动画">
+                <SettingSwitch ariaLabel="航线动画" on={motion} onToggle={onMotion} />
+              </SettingRow>
+              <SettingRow title="自动定位航线起点" hint="打开概览时直连 ipwho.is 估算所在城市。结果仅在内存保留 1 小时，关闭即清除。">
                 <SettingSwitch ariaLabel="自动定位航线起点" on={locate} onToggle={onLocate} />
-              </div>
+              </SettingRow>
 
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>登录时启动</b>
-                  <small>{autostartSub}</small>
-                </span>
+              <SettingRow title="开机自启" hint={startupHint}>
                 <SettingSwitch
-                  ariaLabel="登录时启动"
+                  ariaLabel="开机自启"
                   on={prefs?.launch_at_login ?? false}
                   locked={!prefs}
                   onToggle={(next) => c.setPreferences({ launch_at_login: next })}
                 />
-              </div>
+              </SettingRow>
               {c.desktop?.autostart.error && <LocalError text={c.desktop.autostart.error} />}
 
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>静默启动</b>
-                  <small>开机登录自启时静默驻留系统托盘，平时手动打开仍正常显示主窗口</small>
-                </span>
+              <SettingRow title="静默启动" hint="开机自启时只显示托盘图标。">
                 <SettingSwitch
                   ariaLabel="静默启动"
                   on={prefs?.start_hidden ?? false}
                   locked={!prefs}
                   onToggle={(next) => c.setPreferences({ start_hidden: next })}
                 />
-              </div>
+              </SettingRow>
 
-              <label className="set-row">
-                <span className="set-row-copy">
-                  <b>关闭窗口行为</b>
-                  <small>点击右上角关闭按钮时的默认动作</small>
-                </span>
+              <SettingRow title="关闭窗口时">
                 <Select
                   className="inp set-inp-md"
-                  ariaLabel="关窗行为"
+                  ariaLabel="关闭窗口时"
                   disabled={!prefs}
                   value={prefs?.close_action ?? 'tray'}
                   onChange={(v) => void c.setPreferences({ close_action: v as 'tray' | 'quit' })}
@@ -312,44 +289,32 @@ export function Settings({
                     { value: 'quit', label: '恢复网络并退出' },
                   ]}
                 />
-              </label>
+              </SettingRow>
 
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>记忆窗口位置与尺寸</b>
-                  <small>下次打开主窗口时恢复上次关闭时的屏幕位置与宽高</small>
-                </span>
+              <SettingRow title="记住窗口位置和大小">
                 <SettingSwitch
-                  ariaLabel="记忆窗口"
+                  ariaLabel="记住窗口位置和大小"
                   on={extraPrefs?.remember_window ?? false}
                   locked={!prefs}
                   onToggle={(next) => c.setPreferences({ remember_window: next })}
                 />
-              </div>
+              </SettingRow>
 
-              <label className="set-row">
-                <span className="set-row-copy">
-                  <b>托盘图标左键点击</b>
-                  <small>单击任务栏通知区域 Kat 图标的响应方式</small>
-                </span>
+              <SettingRow title="单击托盘图标时">
                 <Select
                   className="inp set-inp-md"
-                  ariaLabel="托盘左击"
+                  ariaLabel="单击托盘图标时"
                   disabled={!prefs}
                   value={extraPrefs?.tray_click ?? 'show'}
                   onChange={(v) => void c.setPreferences({ tray_click: v as 'show' | 'toggle' })}
                   options={[
                     { value: 'show', label: '显示窗口' },
-                    { value: 'toggle', label: '显示 / 隐藏' },
+                    { value: 'toggle', label: '显示或隐藏窗口' },
                   ]}
                 />
-              </label>
+              </SettingRow>
 
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>应用生命周期</b>
-                  <small>退出 Kat 时会自动清理系统代理与 TUN 接管路由</small>
-                </span>
+              <SettingRow title="恢复网络并退出">
                 <div className="row-actions">
                   <button
                     type="button"
@@ -360,7 +325,7 @@ export function Settings({
                     退出 Kat
                   </button>
                 </div>
-              </div>
+              </SettingRow>
             </Card>
             <HotkeySettings c={c} />
           </div>
@@ -386,33 +351,23 @@ export function Settings({
           {/* 4. 内核与服务 */}
           <div className="settings-group" data-sec-id="kernel">
             <KernelCard c={c} />
-            <Card title="Windows 网络服务">
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>特权服务状态</b>
-                  <small>负责免 UAC 弹窗快速切换 TUN 虚拟网卡与底层路由</small>
-                </span>
+            <Card icon="shield" title="Windows 网络服务">
+              <SettingRow title="服务状态" hint="安装后，切换 TUN 无需每次授权。">
                 <KState
                   tone={service?.state === 'running' ? 'ok' : service?.installed ? 'warn' : 'muted'}
                   label={stateLabel(service?.state)}
                 />
-              </div>
-              <div className="set-row">
-                <b>系统代理底层状态</b>
+              </SettingRow>
+              <SettingRow title="系统代理">
                 <span className="muted">{stateLabel(c.network?.system_proxy.state)}</span>
-              </div>
-              <div className="set-row">
-                <b>TUN 虚拟网卡状态</b>
+              </SettingRow>
+              <SettingRow title="TUN 虚拟网卡">
                 <span className="muted">{stateLabel(c.network?.tun.state)}</span>
-              </div>
+              </SettingRow>
               {c.network?.system_proxy.error && <LocalError text={c.network.system_proxy.error} />}
               {c.network?.tun.error && <LocalError text={c.network.tun.error} />}
               <LocalError text={typeof (service as any)?.error === 'string' ? (service as any).error : ''} />
-              <div className="set-row">
-                <span className="set-row-copy">
-                  <b>服务安装维护</b>
-                  <small>更新或卸载 Windows 系统服务</small>
-                </span>
+              <SettingRow title="管理网络服务">
                 <div className="row-actions">
                   <button
                     type="button"
@@ -431,7 +386,7 @@ export function Settings({
                     卸载服务
                   </button>
                 </div>
-              </div>
+              </SettingRow>
             </Card>
           </div>
 
@@ -450,11 +405,11 @@ export function Settings({
           size={confirm === 'quit' || confirm === 'uninstall' ? 'sm' : 'md'}
           title={
             confirm === 'update'
-              ? '更新 Kat · 安装程序'
+              ? '更新网络服务'
               : confirm === 'install'
-                ? '安装 Kat · 安装程序'
+                ? '安装网络服务'
                 : confirm === 'uninstall'
-                  ? '卸载网络服务 · UAC'
+                  ? '卸载网络服务'
                   : '退出 Kat'
           }
           close={() => setConfirm(null)}
@@ -472,12 +427,12 @@ export function Settings({
         >
           <span>
             {confirm === 'quit'
-              ? '恢复网络并退出'
+              ? '退出前将关闭系统代理和 TUN，恢复原有网络设置。'
               : confirm === 'update'
-                ? '请先保存或取消草稿，然后运行 Kat Setup 安装程序。新版支持运行中请求确认并正常保存退出；更新会短暂中断代理连接，完成后恢复原运行状态。旧 c22/c24 首次升级需手动正常退出。更新沿用原安装目录，不删除配置和历史。'
+                ? '请先保存或放弃草稿，再运行 Kat Setup。按提示确认退出；旧版若无提示，请先手动退出。更新会短暂中断代理，完成后恢复原运行状态，保留安装目录、配置和历史记录。'
                 : confirm === 'install'
-                  ? '双击 Kat Setup 安装程序安装程序和网络服务。首次安装可选择安全的专用目录；实际系统变更单独请求 Windows 授权。旧版正在运行时请先正常退出；支持安全交接的新版会在 Kat 中请求确认。'
-                  : '此操作仅卸载网络服务，不删除程序和用户配置。完整卸载请正常退出 Kat 后，在 Windows 设置的“已安装的应用”中卸载 Kat。'}
+                  ? '请运行 Kat Setup，选择专用安装目录，并按 Windows 提示授权。如果 Kat 正在运行，请按提示退出；旧版请先手动退出。'
+                  : '仅卸载网络服务，保留 Kat 和配置。请按 Windows 提示授权。如需卸载 Kat，请先退出，再到 Windows 设置的“已安装的应用”中卸载。'}
           </span>
           <LocalError text={c.error} />
         </Modal>

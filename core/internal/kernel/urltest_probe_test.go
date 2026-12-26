@@ -23,7 +23,7 @@ func TestClientURLTestManualNodeAndGroupProbeForwardMeasurement(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close(context.Background())
-	if e := s.prepareManualProbe(context.Background(), "auto"); e != nil {
+	if e := s.current().prepareManualProbe(context.Background(), "auto"); e != nil {
 		t.Fatal(e)
 	}
 	policy, e := NewManualProbePolicy(5*time.Second, 2)

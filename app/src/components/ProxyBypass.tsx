@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import {Card, Empty, Select } from './ui';
+import { Card, SettingRow, Empty, Select } from './ui';
 import { LocalError } from './Editors';
 import { desktopExtras, validateBypass } from '../client/settings';
 import type { Client } from '../client/useClient';
@@ -8,7 +8,7 @@ import type { Client } from '../client/useClient';
 export function ProxyBypass({ c }: { c: Client }) {
   const p = c.desktop?.preferences;
   return (
-    <Card title="系统代理绕过" extra={<span className="card-note">下次启用系统代理生效</span>}>
+    <Card icon="direct" title="系统代理例外" extra={<span className="card-note">下次启用系统代理时生效</span>}>
       {p ? <BypassForm c={c} /> : <Empty>未连接</Empty>}
     </Card>
   );
@@ -38,27 +38,23 @@ function BypassForm({ c }: { c: Client }) {
         }
       }}
     >
-      <label className="set-row">
-        <span className="set-row-copy">
-          <b>绕过规则模式</b>
-          <small>控制本地回环地址、局域网段及指定域名是否跳过系统代理；继承模式会自动追加 *.local</small>
-        </span>
+      <SettingRow title="绕过模式" hint="沿用 Windows 设置时会自动添加 *.local。">
         <Select
           className="inp set-inp-md"
           ariaLabel="绕过模式"
           value={mode}
           onChange={(v) => draft.set('mode', v as typeof mode)}
           options={[
-            { value: 'inherit', label: '沿用 Windows 原值' },
+            { value: 'inherit', label: '沿用 Windows 设置' },
             { value: 'custom', label: '自定义绕过列表' },
           ]}
         />
-      </label>
+      </SettingRow>
 
       {mode === 'custom' && (
         <div className="set-block">
           <div className="set-block-head">
-            <span>自定义绕过列表（以分号 `;` 分隔，支持通配符 `*`）</span>
+            <span>用英文分号分隔，支持通配符 *</span>
           </div>
           <textarea
             className="inp mono"

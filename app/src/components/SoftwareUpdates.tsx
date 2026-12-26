@@ -6,7 +6,7 @@ import { host } from '../client/ipc';
 import { normalizeUpdateState } from '../client/normalize';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
-import { Card, Empty, SettingSwitch, StableText } from './ui';
+import { Card, SettingRow, Empty, SettingSwitch, StableText } from './ui';
 import { Modal, LocalError } from './Editors';
 import { Icon } from './Icon';
 import { fullDateTimeStr, showBytes } from '../client/display';
@@ -119,9 +119,9 @@ function downloading(row: Row) {
 
 function updateBlocker(c: Client) {
   if (c.doc.dirty || c.doc.draftFilename || c.doc.editing)
-    return '请先保存或取消草稿并关闭编辑，再重新点击更新。';
+    return '请先保存或放弃草稿，关闭编辑窗口后再更新。';
   if (c.doc.saving || c.doc.installing || c.doc.uncertain || c.kernelRestarting || c.appRestarting || c.quitCleanupPending)
-    return '请等待当前操作完成，再重新点击更新。';
+    return '请等当前操作完成后再更新。';
   return '';
 }
 
@@ -304,7 +304,7 @@ export function useSoftwareUpdates(c: Client) {
     const reason = updateBlocker(c);
     if (reason || recovering) {
       finish();
-      fail(reason || '请先完成上次更新确认或恢复，再重新点击更新。');
+      fail(reason || '请先确认或恢复上次更新，再重试。');
       return;
     }
     void submit(run.offer, 'install', task?.id, true);
@@ -369,7 +369,7 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
 
   return (
     <Card
-      title="软件更新"
+      icon="download" title="软件更新"
       className="software-update-card"
       extra={
         <button type="button"
@@ -381,25 +381,21 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
         </button>
       }
     >
-      <div className="set-row">
-        <span className="set-row-copy">
-          <b>自动检查更新</b>
-          <small>仅检查版本与更新日志，点击更新后才会下载安装</small>
-        </span>
+      <SettingRow title="自动检查更新" hint="点击“更新”后才会下载安装。">
         <SettingSwitch
           ariaLabel="自动检查更新"
           on={d?.auto_check ?? true}
           locked={!d || u.locked}
           onToggle={(next) => u.action('update_settings', { autoCheck: next })}
         />
-      </div>
+      </SettingRow>
 
       {rows.map((r) => {
         const hasNew = !!(r.latest && r.latest !== r.current && r.offer);
         const hasNotes = !!r.notes?.trim();
         const pct = r.total ? Math.floor(Math.min(100, (r.received / r.total) * 100)) : null;
         const cancelling = r.phase === 'cancelling';
-        const showMsg = downloading(r) || hasNew || Boolean(r.message);
+        const showMsg = downloading(r) || Boolean(r.message);
         return (
           <div className={'update-row' + (downloading(r) ? ' is-downloading' : '')} key={r.kind}>
             <div className="update-row-info">
@@ -420,11 +416,7 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
                       {r.total ? ` / ${showBytes(r.total)} · ${pct}%` : ''}
                     </>
                   ) : (
-                    <>
-                      {hasNew && `可用新版本 ${r.latest}`}
-                      {hasNew && r.message ? ' · ' : ''}
-                      {r.message}
-                    </>
+                    r.message
                   )}
                 </div>
               )}
@@ -574,11 +566,9 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
                   ? `Kat ${label(dialogRow.kind)} ${dialogRow.latest} 现已可用`
                   : `Kat ${label(dialogRow.kind)} ${dialogRow.current}（当前已是最新）`}
               </h4>
-              <p className="num">
-                {dialogRow.offer
-                  ? `您当前正在使用 ${dialogRow.current}${dialogRow.size_bytes ? ` · 安装包大小 ${showBytes(dialogRow.size_bytes)}` : ''}`
-                  : '以下为当前版本的正式发布说明'}
-              </p>
+              {dialogRow.offer && <p className="num">
+                当前版本 {dialogRow.current}{dialogRow.size_bytes ? ` · 安装包 ${showBytes(dialogRow.size_bytes)}` : ''}
+              </p>}
             </div>
           </div>
 
@@ -587,14 +577,14 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
             <ReleaseNotesBody markdown={dialogRow.notes} />
           </div>
 
-          {dialogRow.offer && <p className="update-help">点击后自动下载、安装并重新打开 Kat。代理会短暂中断，请按 Windows 提示授权。{dialogRow.kind === 'core' && '重启后可能还需再次授权以完成内核更新。'}</p>}
+          {dialogRow.offer && <p className="update-help">更新会自动下载安装并重启 Kat。代理会短暂中断，请按 Windows 提示授权。{dialogRow.kind === 'core' && '重启后可能还需再次授权以完成内核更新。'}</p>}
           <LocalError text={u.error || (d?.error ? errorText(d.error) : '')} />
         </Modal>
       )}
 
       {d?.preparing && (
         <Modal title="准备更新" size="sm" closable={false}>
-          <p>{d.proposal ? '正在检查编辑状态，请稍候…' : '正在保存状态并退出内核，请稍候…'}</p>
+          <p>{d.proposal ? '正在检查未保存的修改…' : '正在保存状态并关闭内核…'}</p>
           {u.readError && <>
             <LocalError text={u.readError} />
             <button type="button" className="btn" onClick={() => void u.refresh()}>重新读取</button>

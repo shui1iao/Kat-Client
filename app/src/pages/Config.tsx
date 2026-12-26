@@ -73,7 +73,7 @@ export function Config({ c }: { c: Client }) {
       }
       const current = c.doc.revision, source = c.doc.source;
       const changed = current !== before || source !== accepted;
-      const replace = () => confirm(changed ? '文件对话框期间草稿已变化，仍载入文件？' : '替换未保存草稿？');
+      const replace = () => confirm(changed ? '选择文件期间草稿已更改，仍要载入吗？' : '要替换尚未保存的草稿吗？');
       // stageDraft confirms dirty documents and rechecks the revision. Also
       // guard typing followed by undo (clean again) while the picker was open.
       if (!c.doc.dirty && (changed || c.doc.draftFilename) && !(await replace())) return;
@@ -87,7 +87,7 @@ export function Config({ c }: { c: Client }) {
   const exportFile = () =>
     c.run('files', async () => {
       await exportSaved(
-        () => confirm('导出已保存配置 · 包含节点凭据'),
+        () => confirm('导出的配置包含节点凭据，请妥善保管。继续导出吗？'),
         () => host<SaveReply>('document_export'),
       );
     });
@@ -372,7 +372,7 @@ export function Config({ c }: { c: Client }) {
                 return {
                   value: s.key,
                   disabled: !present,
-                  itemProps: tip(present ? `点击定位到「${s.label}」配置段` : `当前配置没有「${s.label}」段`),
+                  itemProps: tip(present ? `定位到「${s.label}」` : `未配置「${s.label}」`),
                   label: (
                     <>
                       <Icon name={s.icon} size={16} />
@@ -385,7 +385,7 @@ export function Config({ c }: { c: Client }) {
             />
           </nav>
         )}
-        <LocalError text={saveError || (c.doc.coreChangedExternally ? '配置已更新。保存时只合并不冲突的修改；取消更改可查看最新配置。' : '')} inset />
+        <LocalError text={saveError || (c.doc.coreChangedExternally ? '配置已更新。保存时只合并无冲突的修改，取消更改可查看最新配置。' : '')} inset />
 
         {advancedDNS && (
           <div className="cfg-legacy-dns">
@@ -446,7 +446,7 @@ export function Config({ c }: { c: Client }) {
             tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
             label={
               c.doc.saved === null
-                ? '未连接配置文档'
+                ? '未读取配置'
                 : !parsed.ok
                   ? `第 ${parsed.line + 1} 行语法错误`
                   : legacyYAML

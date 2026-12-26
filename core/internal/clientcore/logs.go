@@ -285,7 +285,8 @@ func (r *logRing) read(after uint64, limit int) LogsReply {
 	}
 	return out
 }
-func (h *Host) runtimeConfig(c kernel.Config) kernel.Config {
+func (h *Host) runtimeConfig(d document) kernel.Config {
+	c := d.config
 	if c.Limits.BufferSize == 16384 {
 		if c.Limits.PoolBuffers == 128 {
 			c.Limits.BufferSize = 65536
@@ -298,7 +299,7 @@ func (h *Host) runtimeConfig(c kernel.Config) kernel.Config {
 		c.Limits.UDPQueue = 256
 		c.Limits.UDPQueueBytes = 4 << 20
 	}
-	c = h.withEgress(c)
+	c.SetClientEgress(h.egressHooks(d))
 	c.SetClientLogSink(h.logs.record)
 	c.SetConnectionSink(h.connectionLogs.record)
 	c.SetDNSSink(h.dnsLogs.record)

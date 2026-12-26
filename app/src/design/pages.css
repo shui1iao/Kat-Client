@@ -105,7 +105,6 @@
 .ov-tools {
   display: flex;
   align-items: center;
-  animation: kat-fade-in 260ms var(--ease);
 }
 
 .ov-panel {
@@ -730,14 +729,6 @@
   user-select: none;
 }
 
-.pc-head > .pc-icon-box {
-  transition: scale 420ms var(--spring);
-}
-
-.pcard:hover > .pc-head > .pc-icon-box {
-  scale: 1.1;
-}
-
 .pc-name {
   display: flex;
   align-items: center;
@@ -817,16 +808,9 @@
   white-space: nowrap;
 }
 
-/* Always in place, quiet until the card is pointed at. */
 .pc-actions {
   display: flex;
-  opacity: 0.55;
-  transition: opacity var(--t) var(--ease);
-}
-
-.pcard:hover .pc-actions,
-.pc-actions:focus-within {
-  opacity: 1;
+  gap: 2px;
 }
 
 .pc-chev {
@@ -834,9 +818,13 @@
   place-items: center;
   height: 28px;
   color: var(--text-3);
-  transition: rotate 420ms var(--spring);
 }
 
+:is(.pc-chev, .subscriptions-toggle > svg, .conn-proc-chev) {
+  transition: rotate var(--t-snap) var(--spring);
+}
+
+.subscriptions-toggle[aria-expanded="true"] > svg,
 .pcard.is-open > .pc-head > .pc-chev {
   rotate: 180deg;
 }
@@ -865,31 +853,25 @@
   transition: none;
 }
 
+.member:hover:not(.on) {
+  background: var(--press);
+}
+
 .member > :is(.lead, .pc-icon-box) {
   transition: scale 160ms var(--ease);
 }
 
-.member:is(:hover, .on) > :is(.lead, .pc-icon-box) {
+.member.on > :is(.lead, .pc-icon-box) {
   scale: 1.12;
 }
 
-/* The chosen node is solid; its pane glides there from the last choice. */
-.member:hover {
-  background: var(--press);
-}
-
-/* Keeps its own surface until the pane arrives underneath. */
 .member.on {
   background: transparent;
 }
 
-.member.on :is(.row-t, .row-num),
-.member.on > .lead {
-  color: var(--on-accent);
+.member.on .row-t {
+  color: var(--selected-label);
 }
-
-.member.on .row-s { color: var(--on-accent); }
-.member.on .pc-icon-box { --gi-color: var(--on-accent); color: var(--on-accent); }
 
 /* The latency is its own button: it measures this one node and nothing else. */
 .nt-test {
@@ -900,27 +882,17 @@
   padding: 0 8px;
   border-radius: var(--r-inner);
   white-space: nowrap;
-  transition: background-color var(--t) var(--ease);
-}
-
-.nt-test:hover:not(:disabled) {
-  background: var(--press);
 }
 
 .nt-test:disabled {
   opacity: 1;
 }
 
-/* A fresh reading arrives where the spinner was. */
-.nt-test > span {
-  animation: kat-fade-in 320ms var(--ease);
-}
-
 /* Smooth CSS Grid Accordion Reveal (shared with connections / logs) */
 .pc-reveal {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 320ms var(--ease);
+  transition: grid-template-rows var(--t-reveal) var(--ease);
 }
 
 .conn-entry.is-open > .pc-reveal,
@@ -942,13 +914,13 @@
   overflow: hidden;
   opacity: 0;
   /* Closing: stay readable while the track shrinks and clips, fade at the end. */
-  transition: opacity 220ms var(--ease);
+  transition: opacity var(--t) var(--ease);
 }
 
 /* Contents come out from behind the row that owns them, and go back in. */
 .pc-reveal-inner > * {
   translate: 0 -14px;
-  transition: translate 320ms var(--ease);
+  transition: translate var(--t-reveal) var(--ease);
 }
 
 .pc-reveal.open > .pc-reveal-inner > * {
@@ -966,7 +938,7 @@
 .conn-log-entry.is-open > .pc-reveal > .pc-reveal-inner,
 .pc-reveal.open > .pc-reveal-inner {
   opacity: 1;
-  transition: opacity 180ms var(--ease) 40ms;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 /* Only the outer clip changes. Keep the member grid at its natural height
@@ -976,7 +948,6 @@
   opacity: 1;
   transition: none;
 }
-.pcard .nt-test > span { animation: none; }
 
 /* GroupEditor Modal Extras (fixed-geometry secondary editor) */
 .modal.policy-editor-v2 {
@@ -1407,7 +1378,7 @@
   font-weight: 600;
 }
 .sub-head > :not(h3) { flex: none; }
-.sub-actions { gap: 1px; margin-right: -4px; }
+.sub-actions { gap: 1px; }
 .sub-actions .ib { height: 26px; width: 26px; }
 .sub-actions .btn { height: 26px; padding-inline: 7px; }
 .sub-counts {
@@ -1822,6 +1793,8 @@
 }
 
 .conn-table-wrap {
+  /* Virtual padding already preserves the viewport across row replacement. */
+  overflow-anchor: none;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1870,12 +1843,11 @@
   display: inline-grid;
   place-items: center;
   color: var(--text-3);
-  transition: transform var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
   flex: none;
 }
 
 .conn-proc-chev.is-open {
-  transform: rotate(90deg);
+  rotate: 90deg;
   color: var(--text);
 }
 
@@ -2304,7 +2276,6 @@
 
 .gutter .g-in > div.hl {
   color: var(--accent);
-  font-weight: 600;
 }
 
 .gutter .g-in > div.err {
@@ -2321,8 +2292,9 @@
 .code .line-hl {
   position: absolute;
   left: 0;
-  right: 0;
+  right: 8px;
   height: 22px;
+  border-radius: var(--r-inner);
   background: var(--accent-soft);
   transform: translateY(var(--sy));
   pointer-events: none;
@@ -2375,8 +2347,6 @@
 /* ==========================================================================
    8. SETTINGS (Others.tsx) — Top Quick-Jump Strip + Single-Column Card Stream
    ========================================================================== */
-/* Windows-Settings style: a section rail on the left, one calm column of
-   cards on the right. The rail reuses the scroll-spy Segmented (vertical). */
 .settings-page-v2 {
   width: 100%;
   flex: 1;
@@ -2399,86 +2369,56 @@
   border-radius: var(--r-card);
 }
 
-.settings-stack {
-  max-width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
+.settings-stack,
 .settings-group {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
-.settings-group > .card,
-.settings-stack > .card {
+.settings-group > .card {
   flex: none;
   overflow: visible;
+  padding: 8px 20px 16px;
 }
 
-.settings-group > .card > .card-h,
-.settings-stack > .card > .card-h {
-  height: auto;
-  min-height: 45px;
-  padding: 8px 16px 4px;
-  border-bottom: 0;
+.settings-group .card-h {
+  min-height: 46px;
+  padding: 6px 0;
 }
 
-.settings-group > .card > :not(.card-h),
-.settings-stack > .card > :not(.card-h) {
-  padding-left: 16px;
-  padding-right: 16px;
-}
-
-.settings-group > .card > .kernel-info,
-.settings-stack > .card > .kernel-info {
-  padding-top: 12px;
-}
-
-.settings-group > .card > :last-child,
-.settings-stack > .card > :last-child {
-  padding-bottom: 14px;
-}
+.settings-group .card-h h3 { gap: 9px; }
+.settings-group .set-row > .seg { width: var(--w-setting); }
+.settings-group .set-row > .seg > button { flex: 1 0 auto; }
+.settings-group .kernel-info { padding: 12px 0 16px; }
 
 .set-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 52px;
-  padding: 9px 0;
-  border-top: 1px solid var(--line);
+  min-height: var(--h-setting);
+  padding-block: 11px;
   font-size: var(--fs-body);
   contain: layout style;
-}
-
-.card-h + .set-row,
-.set-row:first-child {
-  border-top: 0;
-}
-
-.sniff-options > .set-row:first-child {
-  border-top: 1px solid var(--line);
 }
 
 .set-row-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
 }
 
-.set-row-copy b,
-.set-row > b {
+.set-row-copy b {
   font-size: var(--fs-body);
   font-weight: 500;
   color: var(--text);
 }
 
 .set-row-copy small {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
+  line-height: 1.5;
   color: var(--text-3);
 }
 
@@ -2496,7 +2436,7 @@
 }
 
 .set-inp-md {
-  width: 176px;
+  width: var(--w-setting);
 }
 
 .set-inp-lg {
@@ -2507,10 +2447,10 @@
 /* Settings selects: fixed width, text starts at the left like every other select */
 .set-row .kat-select {
   flex: none;
-  width: 204px;
+  width: var(--w-setting);
   min-width: 120px;
-  max-width: 240px;
-  height: 34px;
+  max-width: 52%;
+  height: var(--h-ctl);
   padding: 0 26px 0 10px;
   background-position: right 8px center;
   text-align: start;
@@ -2530,14 +2470,7 @@
   text-align: left;
 }
 
-.set-row select#log-retention {
-  width: 96px;
-  min-width: 96px;
-}
-
-.sniff-card input.set-inp-md {
-  width: 168px;
-}
+.set-row .row-actions > .kat-select { max-width: none; }
 
 .set-block {
   padding: 4px 0 12px;
@@ -2561,9 +2494,9 @@
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 10px;
+  padding-top: 14px;
   margin-top: 4px;
-  border-top: 1px solid var(--line);
+  background: var(--sep-fade) top / 100% 1px no-repeat;
 }
 
 .update-help {
@@ -2593,7 +2526,7 @@
   opacity: 0.5;
 }
 
-.sniff-protocols > div {
+.sniff-protocols > div:last-child {
   display: flex;
   gap: 6px;
 }
@@ -2660,15 +2593,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 9px;
-  min-height: 50px;
-  padding-block: 8px;
+  min-height: var(--h-setting);
+  padding-block: 10px;
   background: var(--sep-fade) top / 100% 1px no-repeat;
   font-size: var(--fs-body);
-}
-
-.settings-group > .card > .kernel-file:last-child,
-.settings-stack > .card > .kernel-file:last-child {
-  padding-bottom: 9px;
 }
 
 .kernel-entry-value {
@@ -2701,8 +2629,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 9px;
+  min-height: var(--h-setting);
   padding: 10px 0;
-  border-top: 1px solid var(--line);
 }
 
 .update-progress-rail {
@@ -2798,6 +2726,8 @@
 }
 
 .diagnostic-summary > div b {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -3256,14 +3186,6 @@
   min-height: 0;
 }
 
-.dns-settings-unified .set-row-copy small,
-.sniff-card .set-row-copy small {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* ==========================================================================
    UNIFIED SOFT SEPARATORS, FROSTED STICKY HEADERS & GRADIENT SCROLL FADES
    Eliminates harsh edge-to-edge straight cutoff lines across every page.
@@ -3298,18 +3220,20 @@
 
 /* 2. One table head for every list. The list scrolls under it inside the panel. */
 .flow-head,
+.conn-grid-head,
 .kernel-log-head,
 .safe-log-head {
   position: sticky;
   top: 0;
   z-index: 4;
   height: 40px;
+  border-radius: var(--r-row);
   color: var(--text-3);
   font-size: var(--fs-meta);
 }
 
 :is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]
-  :is(.flow-head, .kernel-log-head, .safe-log-head) {
+  :is(.flow-head:not(.is-nested), .conn-grid-head, .kernel-log-head, .safe-log-head) {
   background: var(--sticky-bg);
   backdrop-filter: var(--sticky-blur);
 }
@@ -3326,6 +3250,14 @@
   gap: 12px;
   padding: 0 10px;
 }
+
+.flow-subject {
+  grid-column: span 2;
+  justify-self: start;
+}
+
+/* The process header already owns the sticky slot above these subrows. */
+.flow-head.is-nested { position: static; }
 
 :is(.flow-head, .flow-row).has-acts {
   --num: 72px;
@@ -3422,7 +3354,7 @@
 }
 
 .card-h + .set-row,
-.set-row:first-child,
+.set-row:first-child:not(.sniff-row-wrap > .set-row, .sniff-options > .set-row),
 .update-row:first-child {
   background-image: none;
 }
@@ -3766,10 +3698,6 @@
 }
 
 /* Routing Databases Card (Settings) */
-.routing-db-card .sub-help {
-  margin: 0 0 10px;
-}
-
 .db-list {
   display: flex;
   flex-direction: column;

@@ -3,6 +3,7 @@ package route
 import (
 	"hash/crc32"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -53,17 +54,38 @@ func (c cacheEntry) resolve() any {
 	if c.pin != nil {
 		return c.pin
 	}
-	switch {
-	case c.set.Value() != nil:
-		return c.set.Value()
-	case c.geo.Value() != nil:
-		return c.geo.Value()
-	case c.asn.Value() != nil:
-		return c.asn.Value()
-	case c.site.Value() != nil:
-		return c.site.Value()
+	if x := c.set.Value(); x != nil {
+		return x
+	}
+	if x := c.geo.Value(); x != nil {
+		return x
+	}
+	if x := c.asn.Value(); x != nil {
+		return x
+	}
+	if x := c.site.Value(); x != nil {
+		return x
 	}
 	return nil
+}
+
+// Reloads re-pin shared data. Register only once per live path/value pair;
+// the cleanup argument must not hold the parsed data itself.
+func cacheWeak[T any](path string, x *T, prev weak.Pointer[T]) weak.Pointer[T] {
+	p := weak.Make(x)
+	if x != nil && p != prev {
+		runtime.AddCleanup(x, cacheEvictDead, path)
+	}
+	return p
+}
+
+func cacheEvictDead(path string) {
+	parsedCache.Lock()
+	defer parsedCache.Unlock()
+	// An old cleanup may run after this path was replaced or re-pinned.
+	if c, ok := parsedCache.m[path]; ok && c.resolve() == nil {
+		delete(parsedCache.m, path)
+	}
 }
 
 func cacheGet(path, key string) any {
@@ -129,23 +151,25 @@ func cachePutWithStat(path, key, statKey string, size int, mtime time.Time, v an
 		return
 	}
 	c := cacheEntry{key: key, statKey: statKey, size: size, mtime: mtime, pin: v}
+	parsedCache.Lock()
+	prev := parsedCache.m[path]
 	switch x := v.(type) {
 	case *setData:
-		c.set = weak.Make(x)
+		c.set = cacheWeak(path, x, prev.set)
 	case *geoDB:
-		c.geo = weak.Make(x)
+		c.geo = cacheWeak(path, x, prev.geo)
 	case *asnDB:
-		c.asn = weak.Make(x)
+		c.asn = cacheWeak(path, x, prev.asn)
 	case *siteDB:
-		c.site = weak.Make(x)
+		c.site = cacheWeak(path, x, prev.site)
 	default:
+		parsedCache.Unlock()
 		return
 	}
-	parsedCache.Lock()
 	if parsedCache.m == nil {
 		parsedCache.m = map[string]cacheEntry{}
 	}
-	if prev, ok := parsedCache.m[path]; ok && prev.key == key && c.statKey == "" && prev.statKey != "" {
+	if prev.key == key && c.statKey == "" && prev.statKey != "" {
 		c.statKey = prev.statKey
 		c.size = prev.size
 		c.mtime = prev.mtime
@@ -156,12 +180,14 @@ func cachePutWithStat(path, key, statKey string, size int, mtime time.Time, v an
 	parsedCache.m[path] = c
 	parsedCache.Unlock()
 
-	time.AfterFunc(startupCachePinTTL, func() {
-		parsedCache.Lock()
-		if cur, ok := parsedCache.m[path]; ok && cur.pinSeq == seq {
-			cur.pin = nil
-			parsedCache.m[path] = cur
-		}
-		parsedCache.Unlock()
-	})
+	time.AfterFunc(startupCachePinTTL, func() { cacheUnpin(path, seq) })
+}
+
+func cacheUnpin(path string, seq uint64) {
+	parsedCache.Lock()
+	defer parsedCache.Unlock()
+	if cur, ok := parsedCache.m[path]; ok && cur.pinSeq == seq {
+		cur.pin = nil
+		parsedCache.m[path] = cur
+	}
 }

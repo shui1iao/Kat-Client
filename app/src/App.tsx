@@ -111,7 +111,6 @@ export default function App() {
 
   const running = c.status?.runtime.state === 'running';
   const orbitOrigin = useOrbitOrigin(page === 'overview' && c.hasHost && running);
-  const activeCount = running ? c.status?.connections?.active ?? c.status?.connections?.items?.length ?? 0 : 0;
 
   return (
     <EditorSessionContext.Provider value={c.doc}>
@@ -133,7 +132,6 @@ export default function App() {
               go(p);
             }}
             onDrag={drag}
-            activeConnections={running ? activeCount : null}
             configDirty={c.doc.dirty}
             hasUpdate={(updates.data?.rows ?? []).some((r) => Boolean(r && r.offer && r.latest && r.latest !== r.current))}
             controls={<NetToggles c={c} collapsed={sidebar.collapsed} />}

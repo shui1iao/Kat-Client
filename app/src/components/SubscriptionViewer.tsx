@@ -42,6 +42,8 @@ export function SubscriptionViewer({
   }, [s.id]);
 
   const content = data ? (data.has_raw ? data.raw : data.snapshot_yaml) : '';
+  const truncated = data?.has_raw ? data.raw_truncated : data?.snapshot_truncated;
+  const visibleBytes = useMemo(() => truncated ? new TextEncoder().encode(content).byteLength : 0, [content, truncated]);
   const lines = useMemo(() => (content ? content.split('\n') : []), [content]);
 
   const matches = useMemo(() => {
@@ -85,7 +87,7 @@ export function SubscriptionViewer({
       title={`订阅文件 · ${s.name}`}
       close={close}
       closeLabel="关闭"
-      headerExtra={<CopyButton text={content} label="复制全文" copiedLabel="已复制" disabled={!content} />}
+      headerExtra={<CopyButton text={content} label={truncated ? '复制已显示部分' : data && !data.has_raw ? '复制快照' : '复制全文'} copiedLabel="已复制" disabled={!content} />}
       footnote={metaParts.length ? metaParts.join(' · ') : (s.active !== false ? '使用中' : '未启用')}
     >
       <div className="sub-viewer-bar">
@@ -98,7 +100,7 @@ export function SubscriptionViewer({
         />
         {query.trim() && (
           <span className="sub-viewer-match num">
-            {matches.length ? `${(matchIdx % matches.length) + 1} / ${matches.length}` : '0 匹配'}
+            {matches.length ? `${(matchIdx % matches.length) + 1} / ${matches.length}` : '未找到'}
           </span>
         )}
         {matches.length > 1 && (
@@ -117,12 +119,11 @@ export function SubscriptionViewer({
         <Icon name={data && !data.has_raw ? 'info' : 'doc'} size={14} />
         <span>
           {loading
-            ? '正在加载原始订阅文件…'
+            ? '订阅原文只读。'
             : data && !data.has_raw
-              ? '此订阅由旧版本导入，未留存原始订阅文件；当前展示已保存的解析快照，下次更新成功后将原样保留原始文件。'
-              : `原始订阅文件（原封不动 · 只读）；修改后当前生效的配置请在左侧「配置」页查看。${
-                  data?.raw_truncated ? `（文件较大，当前仅预览前 ${showBytes(content.length)} / 共 ${showBytes(data.raw_bytes)}）` : ''
-                }`}
+              ? '旧版未保留原文件，暂时显示解析快照。下次更新成功后会保存原文件。'
+              : '订阅原文只读。生效内容请查看“配置”。'}
+          {truncated && `仅显示前 ${showBytes(visibleBytes)}${data?.has_raw ? `，共 ${showBytes(data.raw_bytes)}` : ''}。`}
         </span>
       </div>
 

@@ -320,9 +320,8 @@
 .navcard.active {
   background: none;
   color: var(--selected-label);
-  font-weight: 600;
 }
-.navcard.active :is(.ic, .nav-badge) { color: inherit; }
+.navcard.active .ic { color: inherit; }
 
 .navcard .ico {
   display: grid;
@@ -335,12 +334,7 @@
   white-space: nowrap;
 }
 
-.nav-badge {
-  font: 400 var(--fs-micro) var(--font);
-  color: var(--text-3);
-}
-
-.sidebar-collapsed :is(.nav-txt, .nav-badge) {
+.sidebar-collapsed .nav-txt {
   opacity: 0;
 }
 
@@ -385,6 +379,7 @@
 }
 
 .net-switch {
+  height: var(--h-ctl);
   justify-content: space-between;
   transition: background-color var(--t-fast) var(--ease);
 }
@@ -419,7 +414,8 @@
 }
 
 .net-switch .sw {
-  --switch-width: 52px;
+  --switch-width: 46px;
+  --switch-height: 22px;
   order: 2;
 }
 
@@ -431,7 +427,9 @@
 }
 
 .rail-btn {
-  height: 36px;
+  height: var(--h-ctl);
+  width: var(--h-ctl);
+  justify-self: center;
   border-radius: var(--r-row);
   display: grid;
   place-items: center;

@@ -110,9 +110,10 @@ func (s *Server) TrafficBreakdown() (up, down, directUp, directDown uint64) {
 	return t.Up, t.Down, d.Up, d.Down
 }
 
-// DomainTraffic returns cumulative per-domain traffic counters for the running core.
-func (s *Server) DomainTraffic() []DomainTrafficView {
-	out := []DomainTrafficView{}
+// DomainCounters returns an unordered snapshot. Accounting computes its own
+// delta ranking and does not need to sort the lifetime totals first.
+func (s *Server) DomainCounters() []DomainTrafficView {
+	out := make([]DomainTrafficView, 0, s.core.domainCount.Load())
 	s.core.domainStats.Range(func(key, value any) bool {
 		name, _ := key.(string)
 		ds, _ := value.(*domainStat)
@@ -137,6 +138,12 @@ func (s *Server) DomainTraffic() []DomainTrafficView {
 		})
 		return true
 	})
+	return out
+}
+
+// DomainTraffic ranks cumulative totals for the status view only.
+func (s *Server) DomainTraffic() []DomainTrafficView {
+	out := s.DomainCounters()
 	sort.Slice(out, func(i, j int) bool {
 		iSum := out[i].Up + out[i].Down
 		jSum := out[j].Up + out[j].Down

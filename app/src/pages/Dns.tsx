@@ -301,8 +301,7 @@ export function Dns({
             <LocalError text={recentError} inset />
             <div className="log-scroll" ref={recentScrollRef} role="table" aria-label="最近 DNS 解析">
               <div className="flow-head" role="row">
-                <span />
-                <span>域名 · 时间</span>
+                <span className="flow-subject">域名 · 时间</span>
                 <span>解析结果 · 上游</span>
                 <span className="r">耗时</span>
               </div>
@@ -367,7 +366,7 @@ export function Dns({
               {vRecent.bottomPad > 0 && <div style={{ height: vRecent.bottomPad }} aria-hidden="true" />}
               {!shownRecent.length && (
                 <Empty>
-                  {entries.length ? '无匹配的 DNS 解析记录' : running ? '等待新的 DNS 解析请求…' : '内核未运行'}
+                  {entries.length ? '无匹配的 DNS 解析记录' : running ? '等待 DNS 请求…' : '内核未运行'}
                 </Empty>
               )}
             </div>
@@ -379,8 +378,7 @@ export function Dns({
             <LocalError text={cacheError} inset />
             <div className="log-scroll" ref={cacheScrollRef} role="table" aria-label="DNS 解析缓存">
               <div className="flow-head" role="row">
-                <span />
-                <span>域名 · 类型</span>
+                <span className="flow-subject">域名 · 类型</span>
                 <span>缓存地址 · 上游</span>
                 <span className="r">剩余</span>
               </div>
@@ -426,7 +424,7 @@ export function Dns({
                       ? 'DNS 缓存已关闭（容量设为 0），可在「DNS 设置」中调整缓存条数'
                       : cacheItems.length
                         ? '无匹配的缓存记录'
-                        : '当前暂无存活的 DNS 缓存条目'}
+                        : '暂无有效缓存'}
                 </Empty>
               )}
             </div>
@@ -499,7 +497,7 @@ function DnsAddrCell({
     <span className="dns-addr-cell" role="cell">
       {primaryIp ? (
         <>
-          <button type="button" className="dns-ip-copy" onClick={copyPrimary} {...tip(`点击复制 ${primaryIp}`)}>
+          <button type="button" className="dns-ip-copy" onClick={copyPrimary} {...tip(`复制 ${primaryIp}`)}>
             <span className="dns-ip-val num">{primaryIp}</span>
           </button>
           {extraCount > 0 && (
@@ -533,7 +531,7 @@ function DnsRecordRow({ type, addr }: { type: string; addr: string }) {
     void copyClipboard(addr);
   };
   return (
-    <button type="button" className="dns-rec-row" onClick={copy} {...tip(`点击复制 ${addr}`)}>
+    <button type="button" className="dns-rec-row" onClick={copy} {...tip(`复制 ${addr}`)}>
       <KTag size="xs" label={type} color="var(--text-2)" />
       <span className="dns-rec-addr num">{addr}</span>
       <span className={'dns-rec-copy' + (copied ? ' is-ok' : '')}>
@@ -635,7 +633,7 @@ function DnsQueryPopover({
           title: resolvedName,
           meta,
           records,
-          detail: records.length ? undefined : '上游返回空记录，当前类型无可用地址',
+          detail: records.length ? undefined : '上游未返回此类型的地址',
           fromUrl: parsed.fromUrl,
         });
         onQueried?.();
@@ -709,7 +707,7 @@ function DnsQueryPopover({
 
       <div className="rule-judge-slot" role="status" aria-live="polite">
         {busy ? (
-          <div className="rule-judge-empty">正在通过当前 DNS 链路查询…</div>
+          <div className="rule-judge-empty">正在查询 DNS…</div>
         ) : !notice ? (
           <div className="rule-judge-empty">输入域名或粘贴网站链接，按回车查看解析地址与上游耗时</div>
         ) : notice.tone === 'err' ? (

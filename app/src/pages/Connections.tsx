@@ -249,46 +249,55 @@ export function Connections({
     const targetKey = `${tab}:${groupByProc ? 'proc' : 'flat'}:${selectedId}:${hasLoadedList ? '1' : '0'}`;
     if (scrolledKeyRef.current === targetKey) return;
     const selector = `[data-conn-id="${CSS.escape(String(selectedId))}"]`;
+    const sc = tableRef.current;
+    if (!sc) return;
+    // scrollIntoView treats the area under a sticky header as visible, and can
+    // scroll the clipped process accordion instead of the table while opening.
+    const head = sc.querySelector<HTMLElement>(':scope > .flow-head, :scope > .conn-grid-head');
+    const reveal = () => {
+      if (tableRef.current !== sc || scrolledKeyRef.current !== targetKey) return true;
+      const row = sc.querySelector<HTMLElement>(selector);
+      if (!row) return false;
+      const bounds = sc.getBoundingClientRect();
+      const top = head?.getBoundingClientRect().bottom ?? bounds.top;
+      const rect = row.getBoundingClientRect();
+      if (rect.top < top) sc.scrollTop += rect.top - top;
+      else if (rect.bottom > bounds.bottom) sc.scrollTop += rect.bottom - bounds.bottom;
+      return true;
+    };
+    // A collapsing detail above moves the row after it was revealed. Check once
+    // more when the accordions rest, unless the user has scrolled meanwhile.
+    const settle = (panels: Iterable<Element>) => {
+      const moving = Array.from(panels).flatMap(p => p.getAnimations());
+      const at = sc.scrollTop;
+      if (moving.length) void Promise.allSettled(moving.map(a => a.finished)).then(() => {
+        if (sc.scrollTop === at || sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 1) reveal();
+      });
+    };
+    const panels = sc.querySelectorAll('.pc-reveal');
     if (groupByProc) {
       const bucket = procBuckets.find(b => b.items.some(x => x.id === selectedId));
       if (!bucket) return;
-      if (!autoOpen(bucket)) {
-        setOpenProcs(prev => prev.has(bucket.key) ? prev : new Set(prev).add(bucket.key));
+      if (!autoOpen(bucket) && !openProcs.has(bucket.key)) {
+        setOpenProcs(prev => new Set(prev).add(bucket.key));
+        return;
       }
       scrolledKeyRef.current = targetKey;
-      requestAnimationFrame(() => {
-        tableRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'nearest' });
-      });
+      const panel = sc.querySelector(selector)?.closest('.conn-proc-bucket')?.querySelector(':scope > .pc-reveal');
+      if (!panel?.getAnimations().length) reveal();
+      settle(panels);
       return;
     }
     const idx = sorted.findIndex((x) => x.id === selectedId);
     if (idx < 0) return;
     scrolledKeyRef.current = targetKey;
-    const sc = tableRef.current;
-    if (!sc) return;
-    const existing = sc.querySelector<HTMLElement>(selector);
-    if (existing) {
-      const scRect = sc.getBoundingClientRect();
-      const rowRect = existing.getBoundingClientRect();
-      if (rowRect.top < scRect.top + 36 || rowRect.bottom > scRect.bottom) {
-        existing.scrollIntoView({ block: 'nearest' });
-      }
-      return;
-    }
-    sc.scrollTop = Math.max(0, idx * 52 - Math.max(0, (sc.clientHeight - 52) / 2));
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const mounted = tableRef.current?.querySelector<HTMLElement>(selector);
-        if (mounted) {
-          mounted.scrollIntoView({ block: 'nearest' });
-        } else {
-          requestAnimationFrame(() => {
-            tableRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'nearest' });
-          });
-        }
-      });
-    });
-  }, [selectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, needle]);
+    if (reveal()) return settle(panels);
+    const viewHeight = sc.clientHeight - (head?.offsetHeight ?? 0);
+    sc.scrollTop = Math.max(0, idx * 52 - Math.max(0, (viewHeight - 52) / 2));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!reveal()) requestAnimationFrame(reveal);
+    }));
+  }, [selectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, openProcs, needle]);
 
   const nodeProtoMap = useNodeProtoMap(c);
 
@@ -485,7 +494,7 @@ export function Connections({
             <>
               <div className={'conn-proc-group-grid conn-grid-head' + (tab === 'active' ? ' has-action' : '')} role="row">
                 <span>进程 ({procBuckets.length})</span>
-                <span>连接目标概览</span>
+                <span>连接目标</span>
                 <span className="r">{tab === 'active' ? '总速率' : '最近结束'}</span>
                 <span className="r">总流量</span>
                 {tab === 'active' && <span />}
@@ -564,8 +573,7 @@ export function Connections({
                       {() => (
                         <div className="conn-proc-children">
                           <div className="flow-head is-nested" role="row">
-                            <span />
-                            <span>目标 · 规则</span>
+                            <span className="flow-subject">目标 · 规则</span>
                             <span>落地节点 · 策略</span>
                             <span className="r">{tab === 'active' ? '速率 / 总量' : '结束 / 总量'}</span>
                           </div>
@@ -613,7 +621,7 @@ export function Connections({
           close={() => setConfirmation(null)}
           save={() => void closeCaptured(confirmation)}
         >
-          <span>仅关闭所选活跃连接，不影响其它连接。</span>
+          <span>其他连接不受影响。</span>
         </Modal>
       )}
     </div>
@@ -636,8 +644,7 @@ function FlatConnRows<T>({
   return (
     <>
       <div className="flow-head" role="row">
-        <span />
-        <span>目标 · 进程 · 规则</span>
+        <span className="flow-subject">目标 · 进程 · 规则</span>
         <span>落地节点 · 策略</span>
         <span className="r">{tab === 'active' ? '速率 / 总量' : '结束 / 总量'}</span>
       </div>

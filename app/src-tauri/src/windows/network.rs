@@ -87,6 +87,8 @@ pub struct NetworkController {
     pub(super) desired_tun: std::sync::atomic::AtomicBool,
     pub(super) tun_safety_stop: std::sync::atomic::AtomicBool,
     pub(super) tun_engaged: std::sync::atomic::AtomicBool,
+    // Fast status only. Never gates recovery, ownership, or control intents.
+    pub(super) tun_commit_confirmed: std::sync::atomic::AtomicBool,
     pub(super) tun_fallback_ready: std::sync::atomic::AtomicBool,
     pub(super) operation: tokio::sync::Mutex<()>,
     pub(super) proxy_error: Mutex<Option<String>>,
@@ -165,6 +167,7 @@ impl NetworkController {
             desired_tun: std::sync::atomic::AtomicBool::new(false),
             tun_safety_stop: std::sync::atomic::AtomicBool::new(false),
             tun_engaged: std::sync::atomic::AtomicBool::new(false),
+            tun_commit_confirmed: std::sync::atomic::AtomicBool::new(false),
             tun_fallback_ready: std::sync::atomic::AtomicBool::new(false),
             operation: tokio::sync::Mutex::new(()),
             proxy_error: Mutex::new(err),
@@ -398,6 +401,11 @@ impl NetworkController {
             SwitchStatus {
                 state: "cleanup_pending".into(),
                 cleanup_pending: true,
+                ..SwitchStatus::off()
+            }
+        } else if engaged && !self.tun_commit_confirmed.load(std::sync::atomic::Ordering::SeqCst) {
+            SwitchStatus {
+                state: "starting".into(),
                 ..SwitchStatus::off()
             }
         } else if engaged {

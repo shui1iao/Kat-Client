@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import {Card, Empty, SettingSwitch, StableText, Select } from './ui';
+import { Card, SettingRow, Empty, SettingSwitch, StableText, Select } from './ui';
 import { errorText } from '../lib/errors';
 import { LocalError } from './Editors';
 import { probeDraft, patchProbe, PROBE_URLS } from '../client/settings';
 import type { Client } from '../client/useClient';
 
 export function ProbeSettings({ c }: { c: Client }) {
-  return <Card title="节点测速参数">{c.source ? <ProbeForm c={c} /> : <Empty>未连接</Empty>}</Card>;
+  return <Card icon="bolt" title="节点切换与测速">{c.source ? <ProbeForm c={c} /> : <Empty>未连接</Empty>}</Card>;
 }
 
 function ProbeForm({ c }: { c: Client }) {
@@ -30,35 +30,23 @@ function ProbeForm({ c }: { c: Client }) {
           .catch((err) => setError(errorText(err)));
       }}
     >
-      <div className="set-row close-on-switch">
-        <div className="set-row-copy">
-          <b>切换节点时断开旧连接</b>
-          <small>手动切换策略组节点后立即清理仍走旧节点的连接</small>
-        </div>
+      <SettingRow title="手动切换节点时断开该组的旧连接" className="close-on-switch">
         <SettingSwitch
           ariaLabel="手动切换节点时断开该组的旧连接"
           on={value.close_on_switch}
           onToggle={(next) => set('close_on_switch', next)}
         />
-      </div>
+      </SettingRow>
 
-      <div className="set-row">
-        <div className="set-row-copy">
-          <b>统一延迟</b>
-          <small>测量完整代理握手与 HTTP 往返耗时，排除复用偏差</small>
-        </div>
+      <SettingRow title="统一延迟" hint="计入代理握手和 HTTP 往返时间。">
         <SettingSwitch
           ariaLabel="统一延迟"
           on={value.unified_delay}
           onToggle={(next) => set('unified_delay', next)}
         />
-      </div>
+      </SettingRow>
 
-      <label className="set-row">
-        <span className="set-row-copy">
-          <b>测速预设</b>
-          <small>选择常用无内容响应测速端点或自定义 URL</small>
-        </span>
+      <SettingRow title="测速预设">
         <Select
           className="inp set-inp-md"
           ariaLabel="测速预设"
@@ -73,13 +61,9 @@ function ProbeForm({ c }: { c: Client }) {
             { value: 'custom', label: '自定义地址' },
           ]}
         />
-      </label>
+      </SettingRow>
 
-      <label className="set-row">
-        <span className="set-row-copy">
-          <b>测速 URL</b>
-          <small>手动点按节点或策略组测速时请求的目标地址</small>
-        </span>
+      <SettingRow title="测速地址">
         <input
           className="inp mono set-inp-lg"
           aria-label="手动测速 URL"
@@ -91,13 +75,9 @@ function ProbeForm({ c }: { c: Client }) {
           }}
           spellCheck={false}
         />
-      </label>
+      </SettingRow>
 
-      <div className="set-row">
-        <div className="set-row-copy">
-          <b>超时时限（单节点 / 含前置链）</b>
-          <small>支持填写如 5s、800ms 等时间单位</small>
-        </div>
+      <SettingRow title="测速超时（单节点 / 含前置链）" hint="例如 5s 或 800ms。">
         <div className="row-actions">
           <input
             className="inp mono set-inp-xs"
@@ -115,13 +95,9 @@ function ProbeForm({ c }: { c: Client }) {
             onChange={(e) => set('probe_round_timeout', e.target.value)}
           />
         </div>
-      </div>
+      </SettingRow>
 
-      <label className="set-row">
-        <span className="set-row-copy">
-          <b>测速并发数</b>
-          <small>批量测速时同时发起探测的最大节点数（1–100）</small>
-        </span>
+      <SettingRow title="并发测速节点数（1–100）">
         <input
           className="inp num set-inp-xs"
           aria-label="手动测速并发"
@@ -132,10 +108,10 @@ function ProbeForm({ c }: { c: Client }) {
           value={value.probe_concurrency}
           onChange={(e) => set('probe_concurrency', e.target.value)}
         />
-      </label>
+      </SettingRow>
 
       <LocalError text={error} />
-      {c.doc.dirty && <LocalError text="原文有未保存草稿" raw />}
+      {c.doc.dirty && <LocalError text="配置草稿尚未保存" raw />}
 
       <div className="set-form-foot">
         <button

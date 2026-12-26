@@ -591,7 +591,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		// The saved candidate is still reversible until the kernel admits
 		// commit. After that call succeeds, finish acceptance even if the
 		// caller cancels: never report cancellation for a committed change.
-		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d.config)); err != nil {
+		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d)); err != nil {
 			if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, false); failure != nil {
 				return nil, failure
 			}
@@ -619,7 +619,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 				} else {
 					rollbackFailed = true
 				}
-				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
+				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc)); rerr != nil {
 					rollbackFailed = true
 				}
 				if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, rollbackFailed); failure != nil {
@@ -676,7 +676,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 					h.mixed = nil
 					rollbackFailed = true
 				}
-				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
+				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc)); rerr != nil {
 					rollbackFailed = true
 				}
 				if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, rollbackFailed); failure != nil {
@@ -808,7 +808,12 @@ func (h *Host) startLocked() *Error {
 			return fail("start_failed", "client.mixed_port", "Mixed port unavailable")
 		}
 	}
-	s, e := kernel.Start(h.runtimeConfig(h.doc.config))
+	// The switch is shared by all generations. Initialize it from accepted
+	// state; subsequent family changes happen only after a successful apply.
+	if clientegress.Supported {
+		h.egressSwitch.SetIPv6(h.doc.client.IPv6)
+	}
+	s, e := kernel.Start(h.runtimeConfig(h.doc))
 	if e != nil {
 		if m != nil {
 			m.close()
@@ -916,7 +921,7 @@ func (h *Host) Reload() (any, *Error) {
 	}
 	// Reload only the already accepted source, never a new candidate or edited
 	// external bytes. Original YAML comments and scalar tokens stay untouched.
-	if _, e := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); e != nil {
+	if _, e := h.server.ApplyConfig(h.runtimeConfig(h.doc)); e != nil {
 		return nil, fail("reload_failed", "kernel", "Reload rejected; previous runtime retained")
 	}
 	h.resetManualLocked()

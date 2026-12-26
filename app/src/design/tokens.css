@@ -34,6 +34,7 @@
   --accent: #218FFF;
   --accent-hover: #3D9EFF;
   --selection-blue: #086AF0;
+  --member-fill: rgb(31 110 217 / 32%);
   --accent-text: var(--text);
   --accent-soft: rgba(0, 120, 255, 0.30);
   --accent-soft-hover: rgba(0, 120, 255, 0.39);
@@ -103,6 +104,7 @@
   --accent: #1685FF;
   --accent-hover: #3192FF;
   --selection-blue: #0069ED;
+  --member-fill: rgb(24 108 213 / 17%);
   --accent-text: var(--text);
   --accent-soft: rgba(0, 125, 255, 0.145);
   --accent-soft-hover: rgba(0, 125, 255, 0.20);
@@ -180,6 +182,8 @@
   --fs-meta: 14px;      /* numeric columns, secondary info, hints, footers, code */
   --fs-micro: 13px;     /* tags, badges, axis ticks */
   /* Control heights: one ladder for the whole app */
+  --h-setting: 58px;
+  --w-setting: 208px;
   --h-ctl: 34px;        /* standard input / button */
   --h-ctl-sm: 34px;     /* toolbar & card-header controls */
   /* Soft Concentric Corner Radii */
@@ -200,7 +204,9 @@
   /* Soft gradient separators & dynamic scroll-only edge fade masks */
   --sep-fade: linear-gradient(90deg, transparent 0%, var(--line) 8%, var(--line) 92%, transparent 100%);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --spring: cubic-bezier(0.32, 1.28, 0.5, 1);
+  --spring: cubic-bezier(0.22, 1.18, 0.36, 1);
+  --t-snap: 210ms;
+  --t-reveal: 245ms;
   --t-fast: 0.13s;
   --t: 0.19s;
 }
@@ -225,6 +231,7 @@
       .global-group-pill, .pb-square, .sidebar-toggle, .navcard, .net-switch,
       .rail-btn, .row, .ac-row, .reader-kind, .resource-content-row,
       .resource-content-list, .kernel-log-row, .safe-log, .policies, .settings-scroll,
+      .flow-head, .conn-grid-head, .kernel-log-head, .safe-log-head, .line-hl,
       .conn-entry, .conn-log-entry, .conn-proc-group-row, .check-chip, .ktag, .tag,
       .form-error, .db-row, .sub-review, .sub-invalid-list, .sparkle-notes-box) {
     corner-shape: superellipse(1.6);

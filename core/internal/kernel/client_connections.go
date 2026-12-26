@@ -240,6 +240,9 @@ func (s *Server) ClientCloseConnections(ids []uint64) int {
 // during/after commit are not accidentally closed. Matching includes nested
 // strategy chains, not just their first group, and never closes other groups.
 func (s *Server) ClientGroupConnectionIDs(groups []string) []uint64 {
+	if len(groups) == 0 {
+		return nil
+	}
 	wanted := map[string]bool{}
 	for _, g := range groups {
 		wanted[g] = true
@@ -249,17 +252,46 @@ func (s *Server) ClientGroupConnectionIDs(groups []string) []uint64 {
 	ids := []uint64{}
 	for id, f := range s.flows {
 		f.mu.Lock()
-		match := false
-		for _, g := range f.chain {
-			if wanted[g] {
-				match = true
-				break
-			}
-		}
+		a := f.socksUDP
+		match := a == nil && matchesGroup(f.chain, wanted)
 		f.mu.Unlock()
+		if a != nil {
+			match = a.matchesGroup(wanted)
+		}
 		if match && !f.ended.Load() {
 			ids = append(ids, id)
 		}
 	}
 	return ids
+}
+
+func matchesGroup(chain []string, wanted map[string]bool) bool {
+	for _, g := range chain {
+		if wanted[g] {
+			return true
+		}
+	}
+	return false
+}
+
+// A SOCKS UDP association owns one flow but can keep several outbound
+// sessions alive. Reuse that bounded set, not a history of visited groups.
+func (a *udpAssociation) matchesGroup(wanted map[string]bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, ses := range a.proxies {
+		if matchesGroup(ses.chain, wanted) {
+			return true
+		}
+		// A load balancer opens member channels after ListenPacket returns.
+		if h := ses.hops; h != nil {
+			h.mu.Lock()
+			match := matchesGroup(h.names, wanted)
+			h.mu.Unlock()
+			if match {
+				return true
+			}
+		}
+	}
+	return false
 }

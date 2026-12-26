@@ -11,13 +11,42 @@ pub fn verify_protected(path:&Path)->Result<()>{unsafe{
  no_reparse(path)?;let w:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();let mut owner=std::ptr::null_mut();let mut dacl=std::ptr::null_mut();let mut sd=std::ptr::null_mut();
  let rc=GetNamedSecurityInfoW(w.as_ptr(),SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&mut owner,std::ptr::null_mut(),&mut dacl,std::ptr::null_mut(),&mut sd);
  if rc!=0||sd.is_null()||dacl.is_null(){if !sd.is_null(){LocalFree(sd);}return Err(Error::new("ACL_VERIFY","Cannot verify protected installation ACL"));}
- let result=(||{let owner_text=sid_text(owner)?;if owner_text!="S-1-5-18"&&owner_text!="S-1-5-32-544"{return Err(Error::new("ACL_OWNER","Protected package has an untrusted owner"));}
+ let result=verify_owner_dacl(owner,dacl);LocalFree(sd);result
+}}
+// Apply the same file trust policy to the journal snapshot BEFORE granting
+// anything on the replacement. Validate self-relative offsets against the
+// actual journal buffer before passing it to pointer-only security APIs.
+#[link(name="ntdll")]
+extern "system" {
+    fn RtlValidRelativeSecurityDescriptor(sd: PSECURITY_DESCRIPTOR, len: u32, required: u32) -> u8;
+}
+pub(super) fn verify_file_snapshot(words: &[u64]) -> Result<()> {
+    let invalid = || Error::new("ACL_VERIFY", "Invalid protected file security snapshot");
+    if !(3..=32768).contains(&words.len()) { return Err(invalid()); }
+    let sd = words.as_ptr().cast_mut().cast();
+    let len = std::mem::size_of_val(words) as u32;
+    unsafe {
+        let mut owner = std::ptr::null_mut();
+        let mut dacl = std::ptr::null_mut();
+        let (mut present, mut defaulted) = (0, 0);
+        if RtlValidRelativeSecurityDescriptor(sd, len, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION) == 0
+            || GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) == 0 || owner.is_null()
+            || GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) == 0
+            || present == 0 || dacl.is_null()
+        {
+            return Err(invalid());
+        }
+        verify_owner_dacl(owner, dacl)
+    }
+}
+unsafe fn verify_owner_dacl(owner: PSID, dacl: *mut ACL) -> Result<()> {
+  let owner_text=sid_text(owner)?;if owner_text!="S-1-5-18"&&owner_text!="S-1-5-32-544"{return Err(Error::new("ACL_OWNER","Protected package has an untrusted owner"));}
   for i in 0..(*dacl).AceCount {let mut ace=std::ptr::null_mut();if GetAce(dacl,i as u32,&mut ace)==0{return Err(Error::new("ACL_VERIFY","Cannot verify access entry"));}let header=&*ace.cast::<ACE_HEADER>();
    if header.AceType==0 {let a=&*ace.cast::<ACCESS_ALLOWED_ACE>();let mask=a.Mask;let sid=sid_text((&a.SidStart as *const u32).cast_mut().cast())?;
     if mask&(GENERIC_ALL|GENERIC_WRITE|WRITE_DAC|WRITE_OWNER|DELETE|FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_DELETE_CHILD|FILE_WRITE_EA|FILE_WRITE_ATTRIBUTES)!=0&&sid!="S-1-5-18"&&sid!="S-1-5-32-544"{return Err(Error::new("ACL_WRITABLE","Protected package is writable by a non-administrator"));}
    }else if header.AceType!=1&&header.AceType!=2 {return Err(Error::new("ACL_VERIFY","Unsupported protected-path ACL entry"));}
-  }Ok(())})();LocalFree(sd);result
-}}
+  }Ok(())
+}
 unsafe fn sid_text(sid:PSID)->Result<String>{let mut p=std::ptr::null_mut();if ConvertSidToStringSidW(sid,&mut p)==0{return Err(Error::new("ACL_VERIFY","Invalid security identity"));}let s=identity::string(p);LocalFree(p.cast());Ok(s)}
 pub fn image(h:HANDLE)->Result<PathBuf>{unsafe{let mut b=vec![0u16;32768];let mut n=b.len() as u32;if QueryFullProcessImageNameW(h,0,b.as_mut_ptr(),&mut n)==0{return Err(Error::new("PROCESS_PATH","Cannot verify process image"));}use std::os::windows::ffi::OsStringExt;Ok(PathBuf::from(std::ffi::OsString::from_wide(&b[..n as usize])))}}
 pub fn same_path(a:&Path,b:&Path)->bool{a.to_string_lossy().trim_start_matches(r"\\?\").eq_ignore_ascii_case(b.to_string_lossy().trim_start_matches(r"\\?\"))}

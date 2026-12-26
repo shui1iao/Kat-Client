@@ -363,8 +363,7 @@ function ConnLogTable<T extends { seq: number }>({
     <div className="log-scroll" ref={scrollRef} onScroll={onScroll} role="table" aria-label="连接日志">
       <div className="flow-head has-time" role="row">
         <span>时间</span>
-        <span />
-        <span>目标 · 进程 · 规则</span>
+        <span className="flow-subject">目标 · 进程 · 规则</span>
         <span>落地节点 · 策略</span>
         <span className="r">结果 / 流量</span>
       </div>

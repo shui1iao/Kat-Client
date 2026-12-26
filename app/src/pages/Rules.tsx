@@ -439,8 +439,7 @@ export function Rules({
 
             <div className="rule-table-scroll" ref={ruleScrollRef}>
               <div className="flow-head has-acts">
-                <span />
-                <span>匹配内容 · 类型</span>
+                <span className="flow-subject">匹配内容 · 类型</span>
                 <span>策略 · 来源</span>
                 <span />
                 <span className="r">命中</span>
@@ -571,7 +570,7 @@ export function Rules({
                 </span>
                 <span className="row-text">
                   <span className="row-t">{policy(final)}</span>
-                  <span className="row-s">默认兜底</span>
+                  <span className="row-s">兜底规则</span>
                 </span>
                 <div className="row-actions">
                   <button
@@ -602,8 +601,7 @@ export function Rules({
             {resItems && resItems.length > 0 && (
               <div className="res-list">
                 <div className="flow-head has-acts">
-                  <span />
-                  <span>规则集 · 更新时间</span>
+                  <span className="flow-subject">规则集 · 更新时间</span>
                   <span>状态 · 缓存大小</span>
                   <span />
                   <span className="r">条目</span>
@@ -710,7 +708,7 @@ export function Rules({
 
                 <div className="rule-judge-slot" role="status" aria-live="polite">
                   {judgeBusy ? (
-                    <div className="rule-judge-empty">正在判定匹配规则与出口链路…</div>
+                    <div className="rule-judge-empty">正在匹配规则和出口…</div>
                   ) : judgeError ? (
                     <div className="rule-judge-err">{judgeError}</div>
                   ) : judgeResult ? (
@@ -970,7 +968,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
       }
     >
       {draft.flow && c.source?.subscriptions?.some((s) => s.active !== false) && (
-        <div className="subscription-overlay-note">保存为活动订阅的本地覆盖，不修改远端规则</div>
+        <div className="subscription-overlay-note">仅修改当前订阅的本地规则。</div>
       )}
       {owned && (
         <div className="subscription-overlay-note">
@@ -992,7 +990,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
               </button>
             </>
           )}
-          <span>保存为此订阅的本地覆盖</span>
+          <span>修改仅在本机生效。</span>
           <Checkbox checked={disabled} onChange={setDisabled}>
             禁用此订阅规则
           </Checkbox>
@@ -1161,7 +1159,7 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
       .catch((e) => {
         if (active) setError(e?.code === 'unsupported' ? '规则集不存在或已移除' :
           e?.code === 'core_not_running' ? '内核未运行' :
-          e?.code === 'resource_read_failed' ? '规则集尚未加载成功，暂无可查看的本地内容' : errorText(e));
+          e?.code === 'resource_read_failed' ? '规则集尚未加载成功，暂无本地内容' : errorText(e));
       });
     return () => { active = false; };
   }, [name]);
@@ -1224,7 +1222,7 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
       footerLeft={
         <small className="muted num" role="status">
           {remaining > 0 ? `显示前 ${READER_ROWS} 条，还有 ${remaining} 条，输入关键词筛选` : reply && !reply.binary ? `匹配 ${countStr(matched)} 条` : ''}
-          {reply?.truncated && !reply.binary && ` · 内容已截断：本机共 ${countStr(reply.total)} 条源条目，仅载入前 ${countStr(reply.items.length)} 条供搜索`}
+          {reply?.truncated && !reply.binary && ` · 内容已截断，仅可搜索前 ${countStr(reply.items.length)} 条`}
         </small>
       }
     >
@@ -1233,7 +1231,7 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
           <span className="reader-total num">{reply ? `${countStr(reply.total)} ${reply.binary ? '条索引' : '条规则'}` : '规则集'}</span>
           <span className="reader-meta ell">{reply
             ? [reply.format.toUpperCase(), reply.behavior, '加载于 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
-            : error ? '' : '读取本机已加载内容…'}</span>
+            : error ? '' : '正在读取规则集…'}</span>
         </div>
         <SearchInput value={query} onChange={setQuery} placeholder="搜索规则条目" ariaLabel="搜索规则集内容" />
       </div>

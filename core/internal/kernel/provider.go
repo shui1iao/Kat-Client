@@ -700,14 +700,16 @@ func expandProviderCandidate(c *Config, provs map[string]*providerRT, q *provide
 	}
 	c.providerNodes = len(outs) - written
 	groups := append([]GroupConfig(nil), c.Groups...)
+	c.sourcePreferences = make(map[string]sourcePreference, len(groups))
 	for i := range groups {
 		g := &groups[i]
 		explicit := append([]string(nil), g.Members...)
-		def := g.Selected
-		if def == "" && len(explicit) > 0 {
-			def = explicit[0]
+		pref := sourcePreference{selected: g.Selected, fixed: g.Fixed}
+		if len(explicit) > 0 {
+			pref.firstExplicit = explicit[0]
 		}
-		g.ConfigDefault, g.Expanded = def, true
+		c.sourcePreferences[g.Name] = pref
+		g.ConfigDefault, g.Expanded = pref.selectDefault(), true
 		if g.Type == group.TypeRelay || !group.Options(*g).Dynamic() {
 			continue
 		}

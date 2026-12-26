@@ -185,18 +185,13 @@
   place-items: center;
   color: var(--text-3);
   flex: none;
-  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform 90ms var(--ease);
-}
-
-.ib:hover:not(:disabled) {
-  background: var(--hover);
 }
 
 .ib:active:not(:disabled) {
   background: var(--press);
 }
 
-.ib.danger:hover:not(:disabled) {
+.ib.danger:active:not(:disabled) {
   background: var(--bad-soft);
   color: var(--bad);
 }
@@ -214,14 +209,15 @@
   flex-wrap: wrap;
 }
 
-/* Secondary row actions: the row keeps one resident action at its right edge,
-   the rest appear in reserved space on hover or keyboard focus (no layout shift). */
+/* Table actions are always visible. Only the grouped connection close action is contextual. */
 .row-more {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+.conn-proc-group-row .row-more {
   opacity: 0;
-  transition: opacity var(--t-fast) var(--ease);
 }
 
 :is(.conn-proc-group-row):hover .row-more,
@@ -230,7 +226,7 @@
 }
 
 @media (hover: none), (forced-colors: active) {
-  .row-more {
+  .conn-proc-group-row .row-more {
     opacity: 1;
   }
 }
@@ -527,8 +523,9 @@ textarea.inp {
   box-shadow: var(--sel-edge);
 }
 
-.glide-thumb.is-solid {
-  background: var(--selection-blue);
+/* Only the sliding surface is translucent, not its text or icons. */
+.glide-member {
+  background: var(--member-fill);
 }
 
 .seg > button {
@@ -607,40 +604,42 @@ textarea.inp {
 /* Only the sidebar network switches use the longer track. */
 .sw {
   --switch-width: 40px;
+  --switch-height: 24px;
+  --knob: calc(var(--switch-height) - 4px);
   position: relative;
   display: inline-block;
   width: var(--switch-width);
-  height: 24px;
+  height: var(--switch-height);
   border-radius: var(--r-pill);
   background: var(--switch-off);
   flex: none;
   contain: layout paint;
   isolation: isolate;
   transform: translateZ(0);
-  transition: background-color 240ms var(--ease);
+  transition: background-color var(--t-fast) var(--ease);
 }
 
 .sw i {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 20px;
-  height: 20px;
+  width: var(--knob);
+  height: var(--knob);
   border-radius: var(--r-pill);
   background: #FFFFFF;
   box-shadow: none;
   will-change: transform;
   backface-visibility: hidden;
   transform: translate3d(0, 0, 0);
-  transition: transform 380ms var(--spring), width 200ms var(--ease);
+  transition: transform var(--t-snap) var(--spring), width var(--t-fast) var(--ease);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw i {
-  width: 25px;
+  width: calc(var(--knob) + 3px);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
-  transform: translate3d(calc(var(--switch-width) - 29px), 0, 0);
+  transform: translate3d(calc(var(--switch-width) - var(--switch-height) - 3px), 0, 0);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
@@ -656,10 +655,13 @@ textarea.inp {
 }
 
 .sw.on i {
-  transform: translate3d(calc(var(--switch-width) - 24px), 0, 0);
+  transform: translate3d(calc(var(--switch-width) - var(--switch-height)), 0, 0);
 }
 
 .pref-toggle {
+  flex: none;
+  width: fit-content;
+  height: fit-content;
   display: inline-flex;
   align-items: center;
 }
@@ -1141,7 +1143,6 @@ input[type="checkbox"]:disabled {
 .check-chip.on {
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-weight: 500;
 }
 
 .check-field.is-disabled,
@@ -1309,7 +1310,6 @@ input[type="checkbox"]:disabled {
 .kat-opt.cur {
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-weight: 500;
 }
 
 .kat-opt.cur.active,

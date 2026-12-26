@@ -1,12 +1,12 @@
 import type { Hotkeys } from './types';
 
-export const HOTKEY_ACTIONS: readonly { key: keyof Hotkeys; label: string; desc: string }[] = [
-  { key: 'toggle_window', label: '显示 / 隐藏主窗口', desc: '快速呼出或隐藏 Kat 主窗口' },
-  { key: 'mode_rule', label: '规则模式', desc: '切换到规则分流模式' },
-  { key: 'mode_global', label: '全局模式', desc: '切换到全局代理模式' },
-  { key: 'mode_direct', label: '直连模式', desc: '切换到全部直连模式' },
-  { key: 'toggle_system_proxy', label: '开关系统代理', desc: '切换 Windows 系统代理接管状态' },
-  { key: 'toggle_tun', label: '开关 TUN', desc: '切换 TUN 虚拟网卡接管状态' },
+export const HOTKEY_ACTIONS: readonly { key: keyof Hotkeys; label: string }[] = [
+  { key: 'toggle_window', label: '显示 / 隐藏主窗口' },
+  { key: 'mode_rule', label: '规则模式' },
+  { key: 'mode_global', label: '全局模式' },
+  { key: 'mode_direct', label: '直连模式' },
+  { key: 'toggle_system_proxy', label: '开关系统代理' },
+  { key: 'toggle_tun', label: '开关 TUN' },
 ];
 
 const MOD_ORDER = ['Ctrl', 'Alt', 'Shift', 'Win'] as const;

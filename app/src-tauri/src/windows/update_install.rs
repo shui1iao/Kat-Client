@@ -110,9 +110,51 @@ impl Journal{
   if self.old_service{crate::install_location::validate(&self.old_service_root)?;if !security::same_path(Path::new(&self.old_service_root),Path::new(&self.root))&&!security::same_path(Path::new(&self.old_service_root),Path::new(&self.runtime)){return Err(bad());}}Ok(())
  }
  fn verify_live_pair(&self)->Result<()>{let current=serde_json::to_vec(&super::install_location::read()?).map_err(|_|bad())?;if current!=serde_json::to_vec(&self.old_record).map_err(|_|bad())?&&current!=serde_json::to_vec(&self.new_record).map_err(|_|bad())?{return Err(bad());}
-  for f in &self.files{let p=self.file(f);if p.exists(){security::verify_protected(&p)?;let h=digest(&read_regular(&p,MAX_ASSET)?);if Some(&h)!=f.old.as_ref()&&Some(&h)!=f.new.as_ref(){return Err(bad());}}if let Some(h)=&f.old{let p=self.backup(f);security::verify_protected(&p)?;if digest(&read_regular(&p,MAX_ASSET)?)!=*h{return Err(bad());}}}Ok(())
+  for f in &self.files {
+   let p = self.file(f);
+   if p.try_exists().map_err(io)? {
+    security::verify_protected(&p)?;
+    let h = digest(&read_regular(&p, MAX_ASSET)?);
+    if Some(&h) != f.old.as_ref() && Some(&h) != f.new.as_ref() { return Err(bad()); }
+   }
+   if let Some(h) = &f.old {
+    security::verify_file_snapshot(f.sd.as_deref().ok_or_else(bad)?)?;
+    let p = self.backup(f);
+    security::verify_protected(&p)?;
+    if digest(&read_regular(&p, MAX_ASSET)?) != *h { return Err(bad()); }
+   }
+  }
+  Ok(())
  }
- fn restore_files(&self)->Result<()>{self.verify_live_pair()?;for(index,f)in self.files.iter().enumerate().rev(){let p=self.file(f);if let Some(h)=&f.old{if p.exists()&&digest(&read_regular(&p,MAX_ASSET)?)==*h{continue;}let b=read_regular(&self.backup(f),MAX_ASSET)?;let restore=self.work(f.area==Area::Runtime).join(format!("restore-{index}"));remove_regular(&restore)?;private_write(&restore,&b,false)?;restore_security(&restore,f.sd.as_ref().ok_or_else(bad)?)?;move_replace(&restore,&p)?;}else{remove_regular(&p)?;}}Ok(())}
+ fn restore_files(&self) -> Result<()> {
+  self.verify_live_pair()?;
+  for (index, f) in self.files.iter().enumerate().rev() {
+   let live = self.file(f);
+   let Some(h) = &f.old else { remove_regular(&live)?; continue; };
+   let staged = self.work(f.area == Area::Runtime).join(format!("restore-{index}"));
+   crate::installer_files::restore_journal_file(
+    &live, &staged, h, f.sd.as_deref().ok_or_else(bad)?,
+    |p| {
+     if !p.try_exists().map_err(io)? { return Ok(None); }
+     security::verify_protected(p)?;
+     let hash = digest(&read_regular(p, MAX_ASSET)?);
+     if hash != *h && Some(&hash) != f.new.as_ref() { return Err(bad()); }
+     Ok(Some((hash, security_snapshot(p)?)))
+    },
+    |p, sd| {
+     let backup = self.backup(f);
+     security::verify_protected(&backup)?;
+     let bytes = read_regular(&backup, MAX_ASSET)?;
+     if digest(&bytes) != *h { return Err(bad()); }
+     remove_regular(p)?;
+     private_write(p, &bytes, false)?;
+     restore_security(p, sd)
+    },
+    move_replace,
+   )?;
+  }
+  Ok(())
+ }
  fn restore_metadata(&self)->Result<()>{let p=Path::new(&self.root).join(METADATA);if let Some(m)=&self.old_metadata{atomic_json(&p,m,true)}else{remove_regular(&p)}}
  pub(super) fn rollback(&mut self,dir:&Path,token:&Handle)->Result<()>{
   self.validate(dir)?;

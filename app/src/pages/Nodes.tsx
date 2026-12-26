@@ -54,7 +54,13 @@ export function Nodes({ c }: { c: Client }) {
   const providers = source?.kernel.providers ?? [];
   const subscriptionCount = subs.length + providers.length;
   const nodeScrollRef = useRef<HTMLDivElement>(null);
-  const runtimeByName = useMemo(() => new Map((c.status?.nodes ?? []).map((x) => [x.name, x])), [c.status?.nodes]);
+  const { label, policyIndex } = c;
+  const runtimeByName = useMemo(() => {
+    // Only malformed duplicate names differ: the node list used the last sample.
+    const runtime = c.status?.nodes;
+    return runtime && runtime.length !== policyIndex.nodes.size
+      ? new Map(runtime.map(n => [n.name, n])) : policyIndex.nodes;
+  }, [policyIndex.nodes, c.status?.nodes]);
   const rows = useMemo(() => nodeRows(source, c.status?.nodes), [source, c.status?.nodes]);
   const existingNames = useMemo(() => new Set(rows.map((r) => r.name)), [rows]);
 
@@ -72,33 +78,34 @@ export function Nodes({ c }: { c: Client }) {
   }, [source?.kernel.groups, c.status?.groups]);
 
   const needle = search.trim().toLowerCase();
-  const filteredRows = rows.filter((n) => {
-    if (
-      hideUnavailable &&
-      shouldHideNodeRow({
-        name: n.name,
-        type: n.type,
-        probeError: runtimeByName.get(n.name)?.probe_error,
-        protectedNames,
-      })
-    ) return false;
-    if (!needle) return true;
-    const label = c.label(n.name).toLowerCase();
-    const proto = protocolInfo(n.type).label.toLowerCase();
-    const src = (n.source ?? '').toLowerCase();
-    const addr = (n.address ?? '').toLowerCase();
-    return label.includes(needle) || n.name.toLowerCase().includes(needle) || proto.includes(needle) || n.type.toLowerCase().includes(needle) || src.includes(needle) || addr.includes(needle);
-  });
+  const nodes = useMemo(() => {
+    const filteredRows = rows.filter((n) => {
+      if (
+        hideUnavailable &&
+        shouldHideNodeRow({
+          name: n.name,
+          type: n.type,
+          probeError: runtimeByName.get(n.name)?.probe_error,
+          protectedNames,
+        })
+      ) return false;
+      if (!needle) return true;
+      const displayName = label(n.name).toLowerCase();
+      const proto = protocolInfo(n.type).label.toLowerCase();
+      const src = (n.source ?? '').toLowerCase();
+      const addr = (n.address ?? '').toLowerCase();
+      return displayName.includes(needle) || n.name.toLowerCase().includes(needle) || proto.includes(needle) || n.type.toLowerCase().includes(needle) || src.includes(needle) || addr.includes(needle);
+    });
 
-  const nodes = displaySorted(
-    filteredRows,
-    sort,
-    (n) => c.label(n.name),
-    (n) => runtimeByName.get(n.name)?.probe_ms,
-  );
+    return displaySorted(
+      filteredRows,
+      sort,
+      (n) => label(n.name),
+      (n) => runtimeByName.get(n.name)?.probe_ms,
+    );
+  }, [rows, hideUnavailable, runtimeByName, protectedNames, needle, label, sort]);
   const vNodes = useVirtualRows(nodeScrollRef, nodes.length, 52);
   const makeCopyName = (orig: string) => copyNodeName(orig, existingNames);
-  const runtimeNames = Array.from(runtimeByName.keys());
   const editable = c.connected && !c.doc.saving;
   const canImport = editable && !c.busy.has('subscription:new');
   const addSubscription = () => setFull({ initialMode: 'remote' });
@@ -108,7 +115,7 @@ export function Nodes({ c }: { c: Client }) {
     if (
       await c.edit((d) => {
         removeEntity(d, deleting.kind, deleting.name);
-        validateGraph(d, runtimeNames);
+        validateGraph(d, Array.from(runtimeByName.keys()));
       })
     )
       setDeleting(null);
@@ -122,7 +129,7 @@ export function Nodes({ c }: { c: Client }) {
             <button type="button" className="btn subscriptions-toggle" aria-expanded={expanded && subscriptionCount > 0}
               disabled={!subscriptionCount} aria-controls="subscriptions" onClick={() => setExpanded(v => !v)}>
               订阅 {subscriptionCount}
-              <Icon name={expanded && subscriptionCount ? 'chevUp' : 'chevDown'} size={15} />
+              <Icon name="chevDown" size={15} />
             </button>
             <button type="button" className="btn" aria-haspopup="dialog" disabled={!canImport} onClick={addSubscription}>
               <Icon name="plus" size={14} />
@@ -238,8 +245,7 @@ export function Nodes({ c }: { c: Client }) {
       <section className="card table-card nodes-panel" aria-label="节点列表">
         <div className="node-table-scroll" ref={nodeScrollRef}>
           <div className="flow-head has-acts">
-            <span />
-            <span>名称 · 协议</span>
+            <span className="flow-subject">名称 · 协议</span>
             <span>地址 · 来源</span>
             <span />
             <span className="r">延迟</span>
@@ -252,7 +258,7 @@ export function Nodes({ c }: { c: Client }) {
             const shareUri = copy ? formatNodeUri(copy, c.label(n.name)) : null;
             const runtime = runtimeByName.get(n.name);
             const interruption = c.nodeProbeFeedback?.(n.name, runtime?.probe_at);
-            const busy = c.busy.has('probe.node:' + n.name) || !!c.probeAllProgress?.names.includes(n.name);
+            const busy = c.nodeProbing(n.name);
             return (
               <div key={n.name} className="row flow-row has-acts" data-node={n.name}>
                 {region ? (

@@ -701,6 +701,9 @@ func (s *Server) reloadCandidateLockedContext(ctx context.Context, trigger strin
 	} else {
 		// Never reuse prepared Config pointers or read a half-written user file.
 		c, e = decodeConfig(prev.cfg.raw)
+		if e == nil && q != nil {
+			c.restoreSourcePreferences(&prev.cfg)
+		}
 		// raw is the pre-projection document: keep the accepted desktop URL
 		// and its trust boundary across resource/provider-generated rebuilds.
 		if e == nil && prev.cfg.clientProbe != nil {

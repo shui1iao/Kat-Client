@@ -27,6 +27,14 @@ pub async fn status(error:Option<String>,network:&NetworkController)->Result<(Sw
 }
 
 include!("tun_operation.rs");
+
+async fn discard_startup_candidate(pre: Option<(crate::supervisor::Supervisor, String)>) {
+    if let Some((next, lease)) = pre {
+        let _ = next.terminate(Duration::from_secs(5)).await;
+        super::elevated::abort(&lease).await;
+    }
+}
+
 impl NetworkController {
  pub(super) fn observe_tun(&self,v:&Value){
   let Some(raw)=v.get("tun_diagnostics")else{return;};
@@ -51,12 +59,19 @@ impl NetworkController {
    return Err(primary)
   }
 
+  self.prepare_commit_tun_unlocked(core).await
+ }
+ async fn prepare_commit_tun_unlocked(&self,core:&crate::core_process::CoreProcess)->Result<()>{
   let hello=core.hello().await?;if !hello["capabilities"].as_array().is_some_and(|a|a.iter().any(|v|v=="network.tun-core.v1")){return Err(Error::new("TUN_UNSUPPORTED","Authenticated core TUN role is unavailable"))}
+  // Cleanup ownership starts before prepare, but is not evidence of a route commit.
+  self.tun_commit_confirmed.store(false,Ordering::SeqCst);
   self.tun_engaged.store(true,Ordering::SeqCst);
   let prepared=core.request("network.tun.prepare",json!({}),Duration::from_secs(70)).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CorePrepare))?;
   let token=prepared["token"].as_u64().filter(|n|*n!=0).ok_or_else(||Error::new("TUN_NOT_READY","Core TUN readiness was not confirmed"))?;
   let status=core.request("network.tun.commit",json!({"token":token}),Duration::from_secs(70)).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreCommit))?;
-  if status["enabled"]!=true{return Err(Error::new("TUN_NOT_READY","Core TUN route commit was not confirmed"))};Ok(())
+  if status["enabled"]!=true{return Err(Error::new("TUN_NOT_READY","Core TUN route commit was not confirmed"))};
+  self.tun_commit_confirmed.store(true,Ordering::SeqCst);
+  Ok(())
  }
  pub(super) async fn tun_recover_owned_unlocked(&self)->Result<()>{
   self.desired_tun.store(false,Ordering::SeqCst);
@@ -98,7 +113,7 @@ impl NetworkController {
   // UAC ran outside both locks. A later explicit switch owns the intent,
   // even if this earlier launch is only now returning an error.
   if self.tun_attempt.load(Ordering::SeqCst)!=attempt {
-   if let Ok(Some((next,lease)))=launch{let _=next.terminate(Duration::from_secs(5)).await;super::elevated::abort(&lease).await;}
+   if let Ok(pre)=launch{discard_startup_candidate(pre).await;}
    return self.status_unlocked().await;
   }
   let pre=match launch{
@@ -115,26 +130,25 @@ impl NetworkController {
    self.before_tun_enable_unlocked().await
   }.await;
   if !matches!(admission,Ok(true)){
-   if let Some((next,lease))=pre{let _=next.terminate(Duration::from_secs(5)).await;super::elevated::abort(&lease).await;}
+   discard_startup_candidate(pre).await;
    admission?;
    return self.status_unlocked().await;
   }
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
   self.desired_tun.store(true,Ordering::SeqCst);self.tun_safety_stop.store(false,Ordering::SeqCst);
   let result=async{
-   let intent=if core.elevated(){None}else{super::proxy::handover_intent()?};
+   // finish_startup_elevation has not taken ownership yet.
+   let intent=if core.elevated(){None}else{match super::proxy::handover_intent(){
+    Ok(intent)=>intent,
+    Err(e)=>{discard_startup_candidate(pre).await;return Err(e);}
+   }};
    let attempted=std::sync::atomic::AtomicBool::new(false);
    let elevated=core.finish_startup_elevation(pre,|next,epoch|{attempted.store(true,Ordering::SeqCst);let mut owned=self.watchdog.lock().unwrap();if let Some(child)=owned.as_mut(){if matches!(child.try_wait(),Ok(None)){super::watchdog::rebind(child,next.pid(),next.creation_stamp(),epoch)?;}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}Ok(())}).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover));
    if let Err(primary)=elevated{
     if attempted.load(Ordering::SeqCst){if let Err(recovery)=self.recover_handover_proxy_unlocked(intent.as_ref()).await{*self.proxy_error.lock().unwrap()=Some(recovery.code);return Err(Error::new("HANDOVER_PROXY_RECOVERY_PENDING","TUN activation failed and proxy recovery is not confirmed; network remains in recovery"));}}
     return Err(primary)
    }
-   let hello=core.hello().await?;if !hello["capabilities"].as_array().is_some_and(|a|a.iter().any(|v|v=="network.tun-core.v1")){return Err(Error::new("TUN_UNSUPPORTED","Authenticated core TUN role is unavailable"))}
-   self.tun_engaged.store(true,Ordering::SeqCst);
-   let prepared=core.request("network.tun.prepare",json!({}),Duration::from_secs(70)).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CorePrepare))?;
-   let token=prepared["token"].as_u64().filter(|n|*n!=0).ok_or_else(||Error::new("TUN_NOT_READY","Core TUN readiness was not confirmed"))?;
-   let status=core.request("network.tun.commit",json!({"token":token}),Duration::from_secs(70)).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreCommit))?;
-   if status["enabled"]!=true{return Err(Error::new("TUN_NOT_READY","Core TUN route commit was not confirmed"))};Ok(())
+   self.prepare_commit_tun_unlocked(core).await
   }.await;
   if result.as_ref().is_err_and(|e|e.code=="WAITING_NETWORK"){self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return self.status_unlocked().await;}
   if result.as_ref().is_err_and(|e|e.code=="RECOVERY_PENDING"){self.desired_tun.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return Err(result.unwrap_err());}

@@ -32,8 +32,8 @@ await mkdir(evidence, { recursive: true });
 for (const dir of ['tmp', 'daily/xdg', 'daily/chromium']) {
   await mkdir(resolve(app, 'tests-ui/.cache', dir), { recursive: true });
 }
-await mkdir('/tmp/kat-pw-tmp', { recursive: true });
-process.env.TMPDIR = '/tmp/kat-pw-tmp';
+process.env.TMPDIR ||= '/tmp/kat-pw-tmp';
+await mkdir(process.env.TMPDIR, { recursive: true });
 process.env.TEMP = process.env.TMPDIR;
 process.env.TMP = process.env.TMPDIR;
 process.env.XDG_CACHE_HOME = resolve(app, 'tests-ui/.cache/daily/xdg');
@@ -90,6 +90,12 @@ const external = [];
 const checks = [];
 try {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 960 }, colorScheme: 'light' });
+  await ctx.route('**/*', route => {
+    const url = route.request().url();
+    if (url.startsWith(base + '/') || url.startsWith('data:')) return route.continue();
+    external.push(url);
+    return route.abort();
+  });
   await ctx.addInitScript(installTransport);
   await ctx.addInitScript(installDailyTransport);
   await ctx.addInitScript(() => {
@@ -113,6 +119,11 @@ try {
           preparing: false,
           error: '',
         };
+      }
+      if (command === 'core_request' && args.method === 'document.apply' && window.__TEST.holdApply) {
+        window.__TEST.holdApply = false;
+        await new Promise(resolve => { window.__TEST.releaseApply = resolve; });
+        delete window.__TEST.releaseApply;
       }
       if (command === 'core_request' && args.method === 'logs.dns') {
         return { instance: 1, entries: [], next_seq: 0, dropped: 0 };
@@ -159,7 +170,14 @@ try {
   assert.equal(await page.evaluate(() => JSON.parse(window.__TEST.text).kernel.dns.server), '1.1.1.1');
   checks.push('custom DNS: 4096 saves target cache field only, legacy dns.server untouched');
 
-  await page.getByLabel('DNS 模式').selectOption('system');
+  async function choose(combo, label) {
+    await combo.click();
+    await page.getByRole('option', { name: label, exact: true }).click();
+    assert.equal(await combo.innerText(), label);
+  }
+  const dnsMode = page.getByRole('combobox', { name: 'DNS 模式', exact: true });
+  assert.equal(await dnsMode.innerText(), '自定义 DNS');
+  await choose(dnsMode, '系统 DNS');
   assert.equal(await input.inputValue(), '4096');
   assert.equal(await page.locator('.dns-bare-form').getByRole('alert').count(), 0);
   await page.getByRole('button', { name: '保存 DNS', exact: true }).click();
@@ -208,20 +226,22 @@ try {
   await page.getByRole('button', { name: '取消更改', exact: true }).click();
 
   // M5 & M6: Sniff skip_domain mode selector, explicit [] save, validation & a11y
-  const modeSelect = page.getByLabel('跳过目标覆盖模式');
+  assert.equal(await input.inputValue(), '512');
+  await page.goto(base + '/#settings-dns');
+  const modeSelect = page.getByRole('combobox', { name: '域名例外设置', exact: true });
   await modeSelect.waitFor();
-  assert.equal(await modeSelect.inputValue(), 'default');
+  assert.equal(await modeSelect.innerText(), '使用默认');
   await page.locator('.sniff-card').filter({ hasText: '+.push.apple.com, Mijia Cloud, +.io.mi.com, +.cloudflare-ech.com' }).waitFor();
 
-  await modeSelect.selectOption('custom');
+  await choose(modeSelect, '自定义');
   await page.waitForFunction(() => {
     const s = JSON.parse(window.__TEST.text).client.sniff;
     return s && Array.isArray(s.skip_domain) && s.skip_domain.length === 0;
   });
-  const skipInput = page.getByLabel('跳过目标覆盖', { exact: true });
+  const skipInput = page.getByLabel('域名例外', { exact: true });
   await skipInput.waitFor();
   assert.equal(await skipInput.inputValue(), '');
-  await page.locator('.sniff-card').filter({ hasText: '空列表，不跳过任何域名' }).waitFor();
+  await page.locator('.sniff-card').filter({ hasText: '未设置例外域名。局域网 IP 始终不变。' }).waitFor();
   checks.push('sniff skip_domain: mode switch to custom persists explicit [] and renders empty-list status');
 
   await skipInput.fill('+...');
@@ -242,18 +262,103 @@ try {
   );
   checks.push('sniff skip_domain: malformed suffix alert + aria-invalid, edit clears error, Enter commits once via blur');
 
-  await modeSelect.selectOption('default');
+  await choose(modeSelect, '使用默认');
   await page.waitForFunction(() => !('skip_domain' in (JSON.parse(window.__TEST.text).client.sniff ?? {})));
   checks.push('sniff skip_domain: mode switch back to default omits skip_domain field');
+
+  // Hold the actual write instead of relying on a particular frame or IPC latency.
+  const tcp = page.getByLabel('TCP 嗅探端口');
+  const udp = page.getByLabel('UDP 嗅探端口（QUIC）');
+  const timeout = page.getByLabel('首包超时', { exact: true });
+  await page.evaluate(() => { window.__TEST.holdApply = true; });
+  await tcp.fill('80');
+  await tcp.press('Tab');
+  await page.waitForFunction(() => !!window.__TEST.releaseApply);
+  assert.equal(await udp.isEnabled(), true);
+  await udp.fill('443');
+  await udp.blur();
+  await tcp.fill('8000-8100');
+  await page.evaluate(() => window.__TEST.releaseApply());
+  await page.waitForFunction(() => JSON.parse(window.__TEST.text).client.sniff?.udp_ports === '443');
+  assert.equal(await tcp.inputValue(), '8000-8100');
+  assert.equal(await page.evaluate(() => JSON.parse(window.__TEST.text).client.sniff.tcp_ports), '80');
+  checks.push('sniff: TCP acknowledgement cannot replace newer typing; UDP blur during TCP apply persists');
+
+  await page.evaluate(() => { window.__TEST.holdApply = true; });
+  await tcp.press('Enter');
+  await page.waitForFunction(() => !!window.__TEST.releaseApply);
+  await udp.fill('none');
+  await udp.blur();
+  await udp.fill('');
+  await udp.blur();
+  await timeout.fill('450');
+  await page.goto(base + '/#dns-cache');
+  await tcp.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.__TEST.releaseApply());
+  await page.waitForFunction(() => JSON.parse(window.__TEST.text).client.sniff?.timeout === '450ms');
+  assert.deepEqual(await page.evaluate(() => JSON.parse(window.__TEST.text).client.sniff), {
+    enabled: true, override_destination: true, tcp_ports: '8000-8100', timeout: '450ms',
+  });
+  checks.push('sniff: queued fields coalesce, including explicit removal; focused timeout survives navigation');
+
+  await page.goto(base + '/#settings-dns');
+  await tcp.fill('invalid');
+  await tcp.blur();
+  assert.equal(await tcp.getAttribute('aria-invalid'), 'true');
+  await tcp.press('Escape');
+  assert.equal(await tcp.inputValue(), '8000-8100');
+  const holdFailure = () => page.evaluate(() => {
+    Object.assign(window.__TEST, { holdApply: true, failure: 'document.apply', failureCode: 'save_failed' });
+  });
+  const applyCount = () => page.evaluate(() => window.__TEST.calls.filter(c => c.method === 'document.apply').length);
+  const beforeFailure = await applyCount();
+  await holdFailure();
+  await tcp.fill('8080');
+  await tcp.blur();
+  await page.waitForFunction(() => !!window.__TEST.releaseApply);
+  await tcp.focus();
+  await tcp.blur();
+  await page.evaluate(() => window.__TEST.releaseApply());
+  const failure = page.getByRole('alertdialog').filter({ hasText: '配置保存失败' });
+  await failure.getByRole('button', { name: '知道了' }).click();
+  assert.equal(await page.evaluate(() => JSON.parse(window.__TEST.text).client.sniff.tcp_ports), '8000-8100');
+  assert.equal(await tcp.inputValue(), '8080');
+  assert.equal(await applyCount(), beforeFailure + 1);
+  await tcp.press('Enter');
+  await page.waitForFunction(() => JSON.parse(window.__TEST.text).client.sniff.tcp_ports === '8080');
+  assert.equal(await applyCount(), beforeFailure + 2);
+  checks.push('sniff: cancellation, validation, repeated blur shares one failed apply, draft retained for explicit retry');
+
+  await holdFailure();
+  await choose(modeSelect, '自定义');
+  await page.waitForFunction(() => !!window.__TEST.releaseApply);
+  // The error dialog also blurs the input; keep an unfinished suffix local.
+  await skipInput.fill('+...');
+  await page.evaluate(() => window.__TEST.releaseApply());
+  await failure.getByRole('button', { name: '知道了' }).click();
+  assert.equal(await skipInput.inputValue(), '+...');
+  assert.equal(await page.evaluate(() => 'skip_domain' in JSON.parse(window.__TEST.text).client.sniff), false);
+  await skipInput.fill('');
+  await skipInput.blur();
+  await page.waitForFunction(() => JSON.parse(window.__TEST.text).client.sniff.skip_domain?.length === 0);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(window.__TEST.text).client.sniff.skip_domain), []);
+  assert.equal(await modeSelect.innerText(), '自定义');
+  checks.push('sniff: clearing the retained custom draft after a failed mode change persists [] instead of default');
 
   // M7: DnsCacheView allows clearing even when entries list is empty while running
   await page.goto(base + '/#dns-cache');
   const clearBtn = page.getByRole('button', { name: '清除缓存', exact: true });
   await clearBtn.waitFor();
-  await page.locator('.dns-empty').filter({ hasText: '当前暂无存活的 DNS 缓存条目' }).waitFor();
+  const emptyCache = page.getByRole('table', { name: 'DNS 解析缓存' }).getByText('暂无有效缓存', { exact: true });
+  await emptyCache.waitFor();
+  await page.waitForFunction(() => window.__TEST.calls.some(c => c.method === 'dns.cache.list'));
   assert.equal(await clearBtn.isDisabled(), false);
   await clearBtn.click();
-  await page.getByRole('status').filter({ hasText: '已清除 0 条' }).waitFor();
+  await page.getByRole('button', { name: '已清除 0', exact: true }).waitFor();
+  const cacheCalls = await page.evaluate(() => window.__TEST.calls.map(c => c.method).filter(m => m?.startsWith('dns.cache.')));
+  assert.deepEqual(cacheCalls.slice(cacheCalls.indexOf('dns.cache.clear'), cacheCalls.indexOf('dns.cache.clear') + 2),
+    ['dns.cache.clear', 'dns.cache.list']);
+  await emptyCache.waitFor();
   assert.equal(
     await page.evaluate(() => window.__TEST.calls.filter((c) => c.method === 'dns.cache.clear').length),
     1,
@@ -268,7 +373,7 @@ try {
     JSON.stringify(
       {
         passed: true,
-        scope: 'system/custom DNS cache 0..4096 acceptance and -1/4097 rejection; synthetic transport, not native peer or Windows',
+        scope: 'system/custom DNS cache limits and refresh, sniff save ordering and errors; synthetic transport, not native peer or Windows',
         checks,
         consoleErrors: errors,
         externalRequests: external,

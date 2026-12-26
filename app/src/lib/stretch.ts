@@ -1,7 +1,11 @@
 /** One motion for every sliding selection: the leading edge arrives first, the tail catches up. */
 export interface Box { x: number; y: number; w: number; h: number }
 
-export const STRETCH: KeyframeAnimationOptions = { duration: 420, easing: 'linear' };
+export const STRETCH: KeyframeAnimationOptions = { duration: 270, easing: 'linear' };
+export const GLIDE = {
+  nav: { duration: 140, easing: 'ease-out' },
+  member: { ...STRETCH, duration: 250 },
+} as const;
 
 const LEAD = 'cubic-bezier(0.3, 0, 0.2, 1)';
 const SETTLE = 'cubic-bezier(0.2, 0.9, 0.25, 1)';

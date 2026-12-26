@@ -253,7 +253,7 @@ func (h *Host) refreshDownloadedResource(ctx context.Context, base document, s *
 	if de = tx.checkPublished(); de != nil {
 		return rollback(de)
 	}
-	if _, err = s.ApplyResourceConfigContext(ctx, h.runtimeConfig(d.config), target.kind, target.name, generation); err != nil {
+	if _, err = s.ApplyResourceConfigContext(ctx, h.runtimeConfig(d), target.kind, target.name, generation); err != nil {
 		if ctx.Err() != nil {
 			return rollback(requestCanceled())
 		}

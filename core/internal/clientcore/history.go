@@ -452,7 +452,7 @@ func (h *Host) sampleLocked(now time.Time) {
 	up, down, directUp, directDown := h.server.TrafficBreakdown()
 	var domains []kernel.DomainTrafficView
 	if up != h.history.lastUp || down != h.history.lastDown {
-		domains = h.server.DomainTraffic()
+		domains = h.server.DomainCounters()
 	}
 	h.history.addDetailed(now, up, down, directUp, directDown, domains)
 	h.sampleMemoryLocked(now)

@@ -5,7 +5,7 @@ import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { KTag } from './labels';
 import { MenuField, PageBarFill, type PageBarSlots } from './PageBar';
 import { Icon } from './Icon';
-import { Card, Empty, SearchInput, Select } from './ui';
+import { Card, SettingRow, Empty, SearchInput, Select } from './ui';
 import { LocalError } from './Editors';
 import { host } from '../client/ipc';
 import { normalizeDiagnostics } from '../client/normalize';
@@ -133,14 +133,10 @@ export function Diagnostics({
 
       {showSummary && (
         <div>
-          <label className="set-row" htmlFor="log-retention">
-            <span className="set-row-copy">
-              <b>日志保留时长</b>
-              <small>仅保存精简诊断，最多 16 MiB</small>
-            </span>
+          <SettingRow title="日志保留时间" hint="仅保留诊断摘要，最多 16 MiB。">
             <Select
               id="log-retention"
-              className="inp sm"
+              className="inp set-inp-md"
               ariaLabel="日志保留时长"
               value={String(days)}
               disabled={!c.desktop || c.busy.has('preferences')}
@@ -151,7 +147,7 @@ export function Diagnostics({
                 { value: '30', label: '30 天' },
               ]}
             />
-          </label>
+          </SettingRow>
           <LocalError text={retentionError} />
         </div>
       )}
@@ -277,7 +273,7 @@ export function Diagnostics({
   if (part === 'events') return <>{eventBar}{body}</>;
   return (
     <Card
-      title={part === 'summary' ? '日志保留与诊断包' : '诊断与日志'}
+      icon="logs" title={part === 'summary' ? '日志与诊断' : '诊断与日志'}
       className="diagnostics-card"
       extra={
           <div className="row-actions">

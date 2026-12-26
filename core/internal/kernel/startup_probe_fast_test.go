@@ -122,7 +122,7 @@ func TestDesktopStartupStreamingProbeUnblocksGroupsAndNestedDependenciesBeforeDe
 	// Verify real business TCP traffic through Top-Nested also succeeds immediately without waiting 5s on dead-0!
 	dialCtx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
-	conn, err := s.rt.nodes["Top-Nested"].DialTCP(dialCtx, outbound.Addr{Host: "127.0.0.1", Port: uint16(probeSrv.Listener.Addr().(*net.TCPAddr).Port)})
+	conn, err := s.current().rt.nodes["Top-Nested"].DialTCP(dialCtx, outbound.Addr{Host: "127.0.0.1", Port: uint16(probeSrv.Listener.Addr().(*net.TCPAddr).Port)})
 	if err != nil {
 		t.Fatalf("business TCP dial through Top-Nested blocked or failed behind dead-0: %v", err)
 	}

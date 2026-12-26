@@ -29,7 +29,7 @@ func groupsStart(t *testing.T, c Config) *Server {
 		defer cancel()
 		s.Close(ctx)
 	})
-	return s
+	return s.current()
 }
 func providerURI(name string, port int) string {
 	return fmt.Sprintf("socks5://127.0.0.1:%d#%s\n", port, name)

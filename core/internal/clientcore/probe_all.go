@@ -73,21 +73,23 @@ func (h *Host) startProbeBatch(ctx context.Context, groupName, overrideURL strin
 	if groupName != "" && h.groupRounds[groupName] != nil {
 		return nil, fail("probe_busy", "params.name", "该策略组正在测速")
 	}
-	names := []string{}
-	for _, o := range s.CurrentConfig().Outbounds {
-		if o.Name != "direct" && o.Name != "reject" && o.Type != "direct" && o.Type != "reject" {
-			names = append(names, o.Name)
+	var names []string
+	if groupName == "" {
+		for _, o := range s.CurrentConfig().Outbounds {
+			if o.Name != "direct" && o.Name != "reject" && o.Type != "direct" && o.Type != "reject" {
+				names = append(names, o.Name)
+			}
 		}
-	}
-	if groupName != "" {
-		names = nil
+	} else {
 		found := false
 		for _, g := range s.GroupSnapshots() {
 			if g.Name == groupName {
 				found = true
-				for _, m := range g.Members {
-					names = append(names, m.Name)
+				names = make([]string, len(g.Members))
+				for i, m := range g.Members {
+					names[i] = m.Name
 				}
+				break
 			}
 		}
 		if !found {

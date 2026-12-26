@@ -204,7 +204,7 @@ export function NetworkDiagnostics({ c, tools, state }: {
 
           {kind === 'connectivity' &&
             (!r ? (
-              <Empty>点上方刷新图标开始检测</Empty>
+              <Empty>点击刷新按钮检测连通性</Empty>
             ) : (
               <div className="diag-list" role="list" aria-label="连通性检测结果">
                 {connectivityItems?.map((x) => (
@@ -237,7 +237,7 @@ export function NetworkDiagnostics({ c, tools, state }: {
 
           {kind === 'exit' &&
             (!cache.exit ? (
-              <Empty>点上方刷新图标查看出口 IP</Empty>
+              <Empty>点击刷新按钮查看出口 IP</Empty>
             ) : (cache.exit.items ?? []).length ? (
               <div className="diag-list" role="list" aria-label="出口 IP">
                 {(cache.exit.items ?? []).map((x) => {
@@ -263,7 +263,7 @@ export function NetworkDiagnostics({ c, tools, state }: {
       </Swap>
 
       {adding && (
-        <Modal className="url-add-modal" title="添加连通性网址" close={() => setAdding(false)} save={() => void add()} busy={c.busy.has('preferences')}>
+        <Modal className="url-add-modal" title="添加检测网址" close={() => setAdding(false)} save={() => void add()} busy={c.busy.has('preferences')}>
           <Field label="HTTPS 网址">
             <input
               className="inp"

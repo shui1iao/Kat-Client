@@ -1,60 +1,49 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { Card, Select, SettingSwitch } from './ui';
+import { useLayoutEffect, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
+import { Card, SettingRow, Select, SettingSwitch } from './ui';
 import { LocalError } from './Editors';
 import { tip } from './Tooltip';
 import { KTag } from './labels';
 import {
   DEFAULT_SKIP_DOMAINS,
-  createSkipDomainController,
+  shouldBlurOnSniffKeyDown,
+  skipDomainError,
   parseSkipDomainInput,
   patchSniff,
   sniffInputError,
   sniffTimeoutInput,
-  type SkipDomainMode,
   type SniffField,
+  type SkipDomainMode,
 } from '../client/sniff';
-import type { SniffSettings } from '../client/types';
 import type { Client } from '../client/useClient';
 
 /** Only expose the options the existing generated inbound already supports. */
 export function SniffSettingsCard({ c }: { c: Client }) {
-  const cur: SniffSettings = patchSniff(c.source?.client.sniff, {});
-  const disabled = !c.source || !c.connected || c.doc.dirty;
-  const set = async (patch: Partial<SniffSettings>) =>
-    c.edit((d) => {
-      d.client.sniff = patchSniff(d.client.sniff, patch);
-    }, c.reportOperationError);
+  const { set, projected } = c.sniffWrites;
+  const cur = patchSniff(c.source?.client.sniff, projected());
+  const disabled = !c.source || !c.connected || c.doc.dirty || !!c.doc.draftFilename;
   const off = disabled || !cur.enabled;
   const body = (
     <>
-      <div className="set-row">
-        <div className="set-row-copy">
-          <b>启用流量域名嗅探</b>
-          <small>从纯 IP 连接的首包握手中提取真实访问域名以匹配域名规则</small>
-        </div>
+      <SettingRow title="启用域名嗅探" hint="从连接首包识别域名，用于匹配分流规则。">
         <SettingSwitch
           ariaLabel="启用域名嗅探"
           on={cur.enabled}
           locked={disabled}
-          onToggle={(next) => set({ enabled: next })}
+          onToggle={(next) => set('enabled', next)}
         />
-      </div>
+      </SettingRow>
       <div className={'sniff-options' + (!cur.enabled ? ' is-off' : '')}>
-        <div className="set-row sniff-protocols">
-          <div className="set-row-copy">
-            <b>支持协议</b>
-            <small>内核自动识别以下握手头中的域名</small>
-          </div>
+        <SettingRow title="支持的协议" className="sniff-protocols">
           <div aria-label="内核支持的嗅探协议">
             <KTag label="TLS SNI" color="#4C8DFF" />
             <KTag label="HTTP Host" color="#10B981" />
             <KTag label="QUIC SNI" color="#A371F7" />
           </div>
-        </div>
+        </SettingRow>
         <SniffInput
           field="tcp_ports"
           label="TCP 嗅探端口"
-          sub="逗号分隔，可写范围 8000-8100；填 none 不嗅探 TCP"
+          sub="用逗号分隔，如 80,8000-8100。填 none 关闭。"
           placeholder="80,443,8080,8443"
           saved={cur.tcp_ports ?? ''}
           disabled={off}
@@ -63,7 +52,7 @@ export function SniffSettingsCard({ c }: { c: Client }) {
         <SniffInput
           field="udp_ports"
           label="UDP 嗅探端口（QUIC）"
-          sub="逗号分隔，可写范围；填 none 不嗅探 UDP"
+          sub="用逗号分隔，支持端口范围。填 none 关闭。"
           placeholder="443"
           saved={cur.udp_ports ?? ''}
           disabled={off}
@@ -71,39 +60,79 @@ export function SniffSettingsCard({ c }: { c: Client }) {
         />
         <SniffInput
           field="timeout"
-          label="首包等待上限"
-          sub="超过此时长未收到协议首包则直接按目标 IP 转发"
+          label="首包超时"
+          sub="超时后按原 IP 转发。"
           placeholder="300"
           saved={sniffTimeoutInput(cur.timeout)}
           disabled={off}
           save={set}
         />
-        <div className="set-row">
-          <div className="set-row-copy">
-            <b>用嗅探域名覆盖目标地址</b>
-            <small>开启后远端节点直接收到域名并由远端解析，避免本地 DNS 污染</small>
-          </div>
+        <SettingRow title="用域名替换目标 IP" hint="将识别出的域名交给远端节点解析。">
           <SettingSwitch
             ariaLabel="用嗅探到的域名替换目标地址"
             on={cur.override_destination}
             locked={off}
-            onToggle={(next) => set({ override_destination: next })}
+            onToggle={(next) => set('override_destination', next)}
           />
-        </div>
+        </SettingRow>
         <SkipDomainInput
           rawSkip={cur.skip_domain}
           disabled={off || !cur.override_destination}
           save={set}
         />
       </div>
-      {c.doc.dirty && <LocalError text="原文有未保存草稿" raw />}
+      {(c.doc.dirty || c.doc.draftFilename) && <LocalError text="配置草稿尚未保存" raw />}
     </>
   );
   return (
-    <Card title="域名嗅探" className="sniff-card">
+    <Card icon="dns" title="域名嗅探" className="sniff-card">
       {body}
     </Card>
   );
+}
+
+// Local typing wins over an older acknowledgement, even after editing back
+// to the original text. Only an unchanged, successful submission clears it.
+function useSniffDraft(saved: string, disabled: boolean, validate: (value: string) => string, submit: (value: string) => Promise<boolean>) {
+  const [draft, setDraft] = useState<{ text: string } | null>(null);
+  const [error, setError] = useState('');
+  const needsBlur = useRef(false);
+  const reset = () => {
+    needsBlur.current = false;
+    setDraft(null);
+    setError('');
+  };
+  const commit = async () => {
+    needsBlur.current = false;
+    if (disabled || !draft) return;
+    const text = draft.text.trim();
+    const err = validate(text);
+    setError(err);
+    if (err) return;
+    if (await submit(text)) setDraft(current => current === draft ? null : current);
+  };
+  // Hash/keyboard navigation can remove a focused input without a blur event.
+  const latest = useRef(commit);
+  useLayoutEffect(() => { latest.current = commit; });
+  useLayoutEffect(() => () => { if (needsBlur.current) void latest.current(); }, []);
+  return {
+    reset, error, editing: !!draft,
+    input: {
+      value: draft?.text ?? saved,
+      onChange: (e: ChangeEvent<HTMLInputElement>) => {
+        needsBlur.current = true;
+        setDraft({ text: e.target.value });
+        setError('');
+      },
+      onBlur: () => void commit(),
+      onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+        if (shouldBlurOnSniffKeyDown(e.nativeEvent)) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape' && !e.nativeEvent.isComposing) reset();
+      },
+    },
+  };
 }
 
 function SkipDomainInput({
@@ -113,50 +142,44 @@ function SkipDomainInput({
 }: {
   rawSkip: string[] | undefined;
   disabled: boolean;
-  save: (patch: Partial<SniffSettings>) => Promise<boolean>;
+  save: Client['sniffWrites']['set'];
 }) {
-  const saveRef = useRef(save);
-  saveRef.current = save;
-  const [, redraw] = useState(0);
-  const ctrlRef = useRef<ReturnType<typeof createSkipDomainController> | null>(null);
-  if (!ctrlRef.current) {
-    ctrlRef.current = createSkipDomainController(
-      rawSkip,
-      (patch) => saveRef.current(patch),
-      () => redraw((n) => n + 1),
-    );
-  }
-  const ctrl = ctrlRef.current;
+  const { input, error, editing, reset } = useSniffDraft(
+    rawSkip?.join(', ') ?? '', disabled,
+    text => skipDomainError(parseSkipDomainInput(text)),
+    text => save('skip_domain', parseSkipDomainInput(text)),
+  );
   const id = useId();
   const descId = id + '-desc';
   const errId = id + '-error';
-  useEffect(() => {
-    ctrl.syncExternal(rawSkip);
-  }, [ctrl, rawSkip]);
-  const { mode, value, error } = ctrl.getState();
-  const customItems = mode === 'custom' ? (parseSkipDomainInput(value, 'custom') ?? []) : [];
+  const mode: SkipDomainMode = rawSkip === undefined && !editing ? 'default' : 'custom';
+  const customItems = mode === 'custom' ? (parseSkipDomainInput(input.value) ?? []) : [];
   const subText =
     mode === 'default'
       ? `默认跳过：${DEFAULT_SKIP_DOMAINS.join(', ')}（局域网 IP 始终保留原地址）`
       : customItems.length === 0
-        ? '空列表，不跳过任何域名（局域网 IP 仍不替换目标地址）'
-        : '逗号分隔，支持 +.后缀；命中的域名与局域网 IP 不替换目标地址';
+        ? '未设置例外域名。局域网 IP 始终不变。'
+        : '用逗号分隔，支持 +.后缀。局域网 IP 始终不变。';
   return (
     <div className="sniff-row-wrap">
       <div className="set-row">
-        <label className="set-row-copy" htmlFor={mode === 'default' ? id : id + '-mode'}>
-          <b>跳过目标覆盖</b>
+        <div className="set-row-copy">
+          <b>域名例外</b>
           <small id={descId} {...tip(subText, true)}>{subText}</small>
-        </label>
+        </div>
         <div className="row-actions">
           <Select
             id={mode === 'default' ? id : id + '-mode'}
             className="inp set-inp-md"
-            ariaLabel="跳过目标覆盖模式"
+            ariaLabel="域名例外设置"
             ariaDescribedBy={mode === 'default' ? descId : undefined}
             disabled={disabled}
             value={mode}
-            onChange={(v) => void ctrl.changeMode(v as SkipDomainMode, disabled)}
+            onChange={v => {
+              if (disabled || v === mode) return;
+              reset();
+              void save('skip_domain', v === 'default' ? undefined : []);
+            }}
             options={[
               { value: 'default', label: '使用默认' },
               { value: 'custom', label: '自定义' },
@@ -169,23 +192,12 @@ function SkipDomainInput({
           <input
             id={id}
             className="inp mono sniff-skip-full"
-            aria-label="跳过目标覆盖"
+            aria-label="域名例外"
             placeholder="逗号分隔，支持 +.后缀（留空表示不跳过任何域名）"
             disabled={disabled}
-            value={value}
+            {...input}
             aria-invalid={!!error}
             aria-describedby={error ? `${descId} ${errId}` : descId}
-            onChange={(e) => ctrl.editInput(e.target.value)}
-            onBlur={() => void ctrl.commitBlur(disabled)}
-            onKeyDown={(e) =>
-              ctrl.keyDown({
-                key: e.key,
-                isComposing: e.nativeEvent.isComposing,
-                keyCode: e.keyCode,
-                preventDefault: () => e.preventDefault(),
-                blur: () => e.currentTarget.blur(),
-              })
-            }
           />
         </div>
       )}
@@ -213,39 +225,28 @@ function SniffInput({
   placeholder: string;
   saved: string;
   disabled: boolean;
-  save: (patch: Partial<SniffSettings>) => Promise<boolean>;
+  save: Client['sniffWrites']['set'];
 }) {
-  const [value, setValue] = useState(saved);
-  const [error, setError] = useState('');
   const id = useId();
-  useEffect(() => {
-    setValue(saved);
-    setError('');
-  }, [saved]);
-  const commit = async () => {
-    if (disabled || value === saved) return;
-    const text = value.trim();
-    const err = sniffInputError(field, text);
-    setError(err);
-    if (err) return;
-    if (await save({ [field]: text === '' ? undefined : field === 'timeout' ? Number(text) + 'ms' : text })) {
-      setValue(text);
-    }
-  };
+  const { input, error } = useSniffDraft(
+    saved, disabled,
+    text => sniffInputError(field, text),
+    text => save(field, text === '' ? undefined : field === 'timeout' ? Number(text) + 'ms' : text),
+  );
   return (
     <div className="sniff-row-wrap">
       <div className="set-row">
-        <label className="set-row-copy" htmlFor={id}>
+        <div className="set-row-copy">
           <b>{label}</b>
           {sub && <small>{sub}</small>}
-        </label>
+        </div>
         <div className="sniff-input">
           <input
             id={id}
             className={'inp mono ' + (field === 'timeout' ? 'set-inp-xs num' : 'set-inp-md')}
             aria-label={label}
             disabled={disabled}
-            value={value}
+            {...input}
             placeholder={placeholder}
             type={field === 'timeout' ? 'number' : 'text'}
             min={field === 'timeout' ? 1 : undefined}
@@ -253,17 +254,6 @@ function SniffInput({
             step="any"
             aria-invalid={!!error}
             aria-describedby={error ? id + '-error' : undefined}
-            onChange={(e) => {
-              setValue(e.target.value);
-              setError('');
-            }}
-            onBlur={() => void commit()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
-            }}
           />
           {field === 'timeout' && <span className="sniff-unit">ms</span>}
         </div>

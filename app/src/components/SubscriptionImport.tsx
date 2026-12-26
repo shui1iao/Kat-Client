@@ -182,8 +182,8 @@ export function SubscriptionImport({
       >
         <p>
           {old.active !== false
-            ? '此订阅正在使用。确认后将变为“无订阅”，仅保留手动节点、自建策略组与规则。'
-            : '此订阅的远端快照与本地覆盖将一并移除。'}
+            ? '正在使用此订阅。删除后不再启用任何订阅，仅保留手动节点、自建策略组和规则。'
+            : '订阅快照和本地修改将一并删除。'}
         </p>
       </ConfirmModal>
     );
@@ -352,13 +352,13 @@ export function SubscriptionImport({
             />
             <p className="sub-help">
               {downloadMode === 'auto'
-                ? '按上次成功路线、直连、Kat 内核、第三方系统代理自动尝试；总预算 60 秒'
+                ? '依次尝试上次可用的线路、直连、Kat 和系统代理，最多 60 秒。'
                 : downloadMode === 'proxy'
-                  ? '仅使用 Kat 内核或受支持的第三方系统代理；不支持 PAC 或认证代理'
-                  : '只使用受控直连，不切换至代理路线'}
+                  ? '使用 Kat 或系统代理，不支持 PAC 和需要认证的代理。'
+                  : '直连失败时不使用代理。'}
             </p>
             <p className="sub-help subscription-preserve-note">预览失败不会改动现有配置</p>
-            {old?.last_route && <p className="sub-help">最后成功路线：{routeLabel(old.last_route)}</p>}
+            {old?.last_route && <p className="sub-help">上次使用：{routeLabel(old.last_route)}</p>}
           </div>
         </>
       )}

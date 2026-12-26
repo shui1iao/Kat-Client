@@ -2,7 +2,7 @@ import { Icon } from './Icon';
 import { tip } from './Tooltip';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText } from './ui';
+import { Card, SettingRow, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText } from './ui';
 import { LocalError } from './Editors';
 import {
   dnsCacheError,
@@ -63,7 +63,8 @@ export function NetworkSettings({
           </div>
         ) : undefined
       }
-      title={section === 'dns' ? 'DNS 策略与上游' : '本地监听入口'}
+      icon={section === 'dns' ? 'dns' : 'connections'}
+      title={section === 'dns' ? 'DNS 策略与上游' : '本地代理'}
       className={section === 'dns' ? 'dns-card' : ''}
     >
       {c.source ? <NetworkForm c={c} section={section} /> : <Empty>未连接</Empty>}
@@ -130,11 +131,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
     >
       {section === 'ports' && (
         <>
-          <label className="set-row">
-            <span className="set-row-copy">
-              <b>HTTP 端口</b>
-              <small>本地 HTTP 与系统代理监听端口</small>
-            </span>
+          <SettingRow title="HTTP 端口" hint="系统代理使用此端口。">
             <input
               className="inp num set-inp-xs"
               aria-label="HTTP 端口"
@@ -144,27 +141,19 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               value={value.http_port}
               onChange={(e) => set('http_port', e.target.value)}
             />
-          </label>
-          <label className="set-row">
-            <span className="set-row-copy">
-              <b>SOCKS 端口</b>
-              <small>本地 SOCKS5 代理监听端口</small>
-            </span>
+          </SettingRow>
+          <SettingRow title="SOCKS5 端口">
             <input
               className="inp num set-inp-xs"
-              aria-label="SOCKS 端口"
+              aria-label="SOCKS5 端口"
               type="number"
               min="1"
               max="65535"
               value={value.socks_port}
               onChange={(e) => set('socks_port', e.target.value)}
             />
-          </label>
-          <label className="set-row">
-            <span className="set-row-copy">
-              <b>混合端口（可选）</b>
-              <small>可选单端口同时支持 HTTP 与 SOCKS5，留空为关闭</small>
-            </span>
+          </SettingRow>
+          <SettingRow title="混合端口" hint="同时支持 HTTP 和 SOCKS5，留空关闭。">
             <input
               className="inp num set-inp-xs"
               aria-label="混合端口"
@@ -175,31 +164,23 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               value={value.mixed_port}
               onChange={(e) => set('mixed_port', e.target.value)}
             />
-          </label>
-          <div className="set-row">
-            <div className="set-row-copy">
-              <b>允许 IPv6</b>
-              <small>开启后本地入站与节点解析支持 IPv6</small>
-            </div>
+          </SettingRow>
+          <SettingRow title="启用 IPv6">
             <SettingSwitch
-              ariaLabel="IPv6"
+              ariaLabel="启用 IPv6"
               on={value.ipv6}
               locked={!c.connected}
               onToggle={(next) => set('ipv6', next)}
             />
-          </div>
-          <div className="set-row">
-            <div className="set-row-copy">
-              <b>允许局域网连接</b>
-              <small>允许同局域网设备通过本机 IP 接入代理</small>
-            </div>
+          </SettingRow>
+          <SettingRow title="允许局域网连接" hint="同一网络的设备可通过本机 IP 使用代理。">
             <SettingSwitch
               ariaLabel="允许局域网连接"
               on={value.allow_lan}
               locked={!c.connected}
               onToggle={(next) => set('allow_lan', next)}
             />
-          </div>
+          </SettingRow>
           {value.allow_lan && (
             <div className="set-block lan-entries">
               <div className="set-block-head">
@@ -238,7 +219,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               ) : (
                 !lanLoading && <span className="lan-hint">未检测到可用局域网 IPv4 地址</span>
               )}
-              <span className="lan-hint">若局域网设备无法连接，请检查 Windows 防火墙入站规则</span>
+              <span className="lan-hint">无法连接？请检查 Windows 防火墙的入站规则。</span>
             </div>
           )}
         </>
@@ -246,11 +227,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
 
       {section === 'dns' && (
         <>
-          <label className="set-row">
-            <span className="set-row-copy">
-              <b>DNS 模式</b>
-              <small>TUN 开启时接管普通 DNS 并返回真实 IP；仅系统代理时不接管应用 DNS</small>
-            </span>
+          <SettingRow title="DNS 模式" hint="仅 TUN 接管普通 DNS 请求并返回真实 IP。">
             <Select
               className="inp set-inp-md"
               ariaLabel="DNS 模式"
@@ -265,7 +242,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
                 { value: 'custom', label: '自定义 DNS' },
               ]}
             />
-          </label>
+          </SettingRow>
 
           {value.advanced_dns && <LocalError text="此配置包含已停用的高级 DNS，请选择系统 DNS 或自定义 DNS 后保存" raw />}
 
@@ -303,26 +280,18 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
                   ))}
                 </div>
               </div>
-              <div className="set-row">
-                <div className="set-row-copy">
-                  <b>上游 DNS 遵循分流规则</b>
-                  <small>自定义 DNS 上游按路由规则走代理或直连，避免海外解析超时</small>
-                </div>
+              <SettingRow title="上游 DNS 遵循分流规则">
                 <SettingSwitch
                   ariaLabel="上游 DNS 遵循分流规则"
                   on={value.respect_rules}
                   locked={!c.connected}
                   onToggle={(next) => set('respect_rules', next)}
                 />
-              </div>
+              </SettingRow>
             </>
           )}
 
-          <label className="set-row">
-            <span className="set-row-copy">
-              <b>DNS 缓存条数</b>
-              <small>内核解析缓存容量上限（0–4096）</small>
-            </span>
+          <SettingRow title="DNS 缓存上限（0–4096 条）">
             <input
               className="inp num set-inp-xs"
               aria-label="DNS 缓存条数"
@@ -332,12 +301,12 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               value={value.cache_entries}
               onChange={(e) => set('cache_entries', e.target.value)}
             />
-          </label>
+          </SettingRow>
         </>
       )}
 
       <LocalError text={dnsCacheError(value) || error} />
-      {c.doc.dirty && <LocalError text="原文有未保存草稿" raw />}
+      {c.doc.dirty && <LocalError text="配置草稿尚未保存" raw />}
 
       <div className="set-form-foot">
         <button
@@ -365,8 +334,8 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
 export function TunExcludeSettings({ c }: { c: Client }) {
   return (
     <Card
-      title="TUN 排除网段"
-      extra={<span className="card-note">最多 {MAX_TUN_EXCLUDE_CIDRS} 条，下次启用或重载生效</span>}
+      icon="route" title="TUN 排除网段"
+      extra={<span className="card-note">下次启用或重载 TUN 时生效</span>}
     >
       {c.source ? <TunExcludeForm c={c} /> : <Empty>未连接</Empty>}
     </Card>
@@ -400,7 +369,7 @@ function TunExcludeForm({ c }: { c: Client }) {
     >
       <div className="set-block">
         <div className="set-block-head">
-          <span>排除 CIDR 网段（每行或逗号分隔，支持 IPv4 / IPv6，不含默认路由）</span>
+          <span>填写 IPv4 / IPv6 网段（CIDR），用逗号或换行分隔，不含默认路由</span>
           <span className="muted num">
             {parsed.cidrs.length} / {MAX_TUN_EXCLUDE_CIDRS}
           </span>
@@ -419,7 +388,7 @@ function TunExcludeForm({ c }: { c: Client }) {
       </div>
 
       <LocalError text={parsed.error || error} />
-      {c.doc.dirty && <LocalError text="原文有未保存草稿" raw />}
+      {c.doc.dirty && <LocalError text="配置草稿尚未保存" raw />}
 
       <div className="set-form-foot">
         <button

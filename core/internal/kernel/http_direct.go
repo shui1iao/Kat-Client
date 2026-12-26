@@ -38,7 +38,7 @@ func parseHostPortTarget(address string) (Address, error) {
 	return Address{Host: host, Port: uint16(p)}, nil
 }
 
-func (s *Server) beginHTTPDirect(c net.Conn, p HTTPDirectParams) (*Server, context.Context, func(), error) {
+func (s *Server) beginHTTPDirect(c net.Conn, p HTTPDirectParams, closeOnDone bool) (*Server, context.Context, func(), error) {
 	if s == nil || s.core == nil {
 		return nil, nil, nil, ErrCoreNotRunning
 	}
@@ -98,7 +98,7 @@ func (s *Server) beginHTTPDirect(c net.Conn, p HTTPDirectParams) (*Server, conte
 			if lifeStop != nil {
 				lifeStop()
 			}
-			if c != nil {
+			if closeOnDone && c != nil {
 				_ = c.Close()
 			}
 			g.mu.Lock()
@@ -116,13 +116,14 @@ func (s *Server) beginHTTPDirect(c net.Conn, p HTTPDirectParams) (*Server, conte
 // ServeHTTPConnect routes an accepted HTTP CONNECT client socket directly through
 // the kernel's sniff -> dial -> relay pipeline (zero loopback TCP/SOCKS5 hop).
 // respond200 is called once the outbound connection succeeds (or earlier when
-// sniffing requires the client's first payload bytes).
+// sniffing requires the client's first payload bytes). The HTTP handler owns
+// the socket: it may still need to send a 502 before closing it on dial failure.
 func (s *Server) ServeHTTPConnect(tunnelCtx context.Context, client net.Conn, targetAddr string, p HTTPDirectParams, respond200 func() error) (err error) {
 	target, err := parseHostPortTarget(targetAddr)
 	if err != nil {
 		return err
 	}
-	g, ctx, done, err := s.beginHTTPDirect(client, p)
+	g, ctx, done, err := s.beginHTTPDirect(client, p, false)
 	if err != nil {
 		return err
 	}
@@ -252,7 +253,7 @@ func (s *Server) DialHTTPDirect(reqCtx context.Context, targetAddr string, p HTT
 	}
 	anchor, peer := net.Pipe()
 	_ = peer.Close()
-	g, ctx, done, err := s.beginHTTPDirect(anchor, p)
+	g, ctx, done, err := s.beginHTTPDirect(anchor, p, true)
 	if err != nil {
 		_ = anchor.Close()
 		return nil, err
