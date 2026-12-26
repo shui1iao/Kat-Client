@@ -209,10 +209,11 @@ func (h *Host) getHeapTop(params json.RawMessage) (any, *Error) {
 // TrimMemory releases idle pooled buffers across the active kernel generation,
 // AnyTLS receive buffer pool, and UDP batch pools so the runtime scavenger
 // can return spans to the OS.
-func (h *Host) TrimMemory() int {
+// The second result reports whether this sweep already forced a GC.
+func (h *Host) TrimMemory() (int, bool) {
 	dropped := anytlsout.TrimRecvBufPool() + udpmmsg.TrimPool()
 	if h == nil {
-		return dropped
+		return dropped, false
 	}
 	h.mu.Lock()
 	s := h.server
@@ -226,5 +227,5 @@ func (h *Host) TrimMemory() int {
 		debug.FreeOSMemory()
 		trimOSWorkingSet()
 	}
-	return dropped
+	return dropped, idle
 }

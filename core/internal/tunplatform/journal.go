@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"slices"
 	"sync"
 	"time"
 )
@@ -137,10 +139,103 @@ type Broker interface {
 	Finish(context.Context, uint64) (JournalState, error)
 	Read(context.Context) (JournalState, error)
 }
+
+var errJournalUncertain = errors.New("JOURNAL_UNCERTAIN")
+
 type JournalClient struct {
 	Launch   Launch
 	Exchange Exchange
 	mu       sync.Mutex
+	last     *Journal
+	pending  *JournalRequest
+}
+
+func validState(s JournalState, launch Launch) bool {
+	j := s.Journal
+	return j != nil && s.Schema == JournalSchema && s.Engine == Engine && s.Epoch == launch.Epoch &&
+		j.Schema == s.Schema && j.Engine == s.Engine && j.Launch == launch && j.Seq == s.Seq &&
+		j.Phase == s.Phase && j.LastRequest == s.LastRequest && s.CleanupComplete == (s.Phase == "complete")
+}
+
+// A read is not an ACK unless both envelopes identify this exact mutation.
+// Commit/finish carry no adapter on the wire; bind them to the prior receipt.
+func (c *JournalClient) acceptReceipt(r JournalRequest, s JournalState) bool {
+	if !validState(s, c.Launch) || s.LastRequest != r.RequestID || s.Seq != r.ExpectedSeq+1 || s.Seq == 0 ||
+		s.Phase != "active" && s.Phase != "complete" || s.CleanupComplete != (r.Op == "finish") {
+		return false
+	}
+	j := *s.Journal
+	var expected []Change
+	switch r.Op {
+	case "begin":
+		if j.Adapter.LUID != 0 || j.Adapter.GUID == "" || j.Adapter.Compartment != 1 || len(j.Changes) != 0 {
+			return false
+		}
+	case "write_ahead":
+		if r.Adapter == nil || j.Adapter != *r.Adapter {
+			return false
+		}
+		expected = r.Desired
+	default:
+		if c.last == nil || c.last.Seq != r.ExpectedSeq || j.Adapter != c.last.Adapter {
+			return false
+		}
+		expected = c.last.Changes
+	}
+	// Rust preserves the exact row set and order, changing only the state
+	// projection. A truncated receipt must not discard outstanding ownership.
+	if !slices.EqualFunc(expected, j.Changes, func(want, got Change) bool {
+		switch r.Op {
+		case "write_ahead":
+			want.State = "pending"
+		case "commit":
+			want.State = "restored"
+			if want.Desired {
+				want.State = "applied"
+			}
+		}
+		return reflect.DeepEqual(want, got)
+	}) {
+		return false
+	}
+	j.Changes = slices.Clone(j.Changes)
+	c.last, c.pending = &j, nil
+	return true
+}
+
+// Never replay a mutation or guess a newer sequence. Only the exact previous
+// receipt proves no advance; a foreign or unreadable state keeps the fence.
+func (c *JournalClient) recoverPending(ctx context.Context) (JournalState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pending == nil {
+		return JournalState{}, nil
+	}
+	return c.readReceipt(ctx)
+}
+
+func (c *JournalClient) readReceipt(ctx context.Context) (JournalState, error) {
+	r := *c.pending
+	r.Op, r.Adapter, r.Desired, r.Observed = "read", nil, nil, nil
+	s, err := c.Exchange(ctx, r)
+	if err != nil {
+		// A rejected first Begin has no previous journal to compare. Only
+		// the authenticated service's explicit absence can clear it.
+		var f *Failure
+		if c.pending.Op == "begin" && errors.As(err, &f) && f.Detail.Code == "JOURNAL_ABSENT" {
+			c.pending = nil
+			return JournalState{}, nil
+		}
+		return JournalState{}, err
+	}
+	if c.acceptReceipt(*c.pending, s) {
+		return s, nil
+	}
+	if validState(s, c.Launch) && c.last != nil && s.LastRequest != "" && (s.Seq == r.ExpectedSeq || c.pending.Op == "begin" && s.CleanupComplete) && reflect.DeepEqual(s.Journal, c.last) {
+		c.pending = nil
+		return JournalState{}, nil
+	}
+	return JournalState{}, errors.New("JOURNAL_ACK")
 }
 
 func (c *JournalClient) call(ctx context.Context, op string, seq uint64, a *Adapter, desired []Change, observed []Observation) (JournalState, error) {
@@ -154,35 +249,45 @@ func (c *JournalClient) call(ctx context.Context, op string, seq uint64, a *Adap
 		return JournalState{}, e
 	}
 	r := JournalRequest{Schema: JournalSchema, Engine: Engine, Epoch: c.Launch.Epoch, Op: op, ExpectedSeq: seq, RequestID: hex.EncodeToString(nonce[:]), Adapter: a, Desired: desired, Observed: observed}
-	s, e := c.Exchange(ctx, r)
-	check := func(s JournalState) error {
-		if s.Schema != JournalSchema || s.Engine != Engine || s.Epoch != r.Epoch {
-			return errors.New("JOURNAL_IDENTITY")
-		}
-		return nil
+	readOnly := op == "read" || op == "status"
+	if !readOnly && c.pending != nil {
+		return JournalState{}, errors.New("RECOVERY_PENDING")
 	}
-	if e == nil {
-		if e = check(s); e == nil && op != "read" && op != "status" && (s.LastRequest != r.RequestID || s.Seq != seq+1) {
-			e = errors.New("JOURNAL_ACK")
+	s, e := c.Exchange(ctx, r)
+	if readOnly {
+		if e == nil && !validState(s, c.Launch) {
+			e = errors.New("JOURNAL_IDENTITY")
 		}
 		return s, e
 	}
-	if op == "read" || op == "status" {
-		return JournalState{}, e
+	if e == nil {
+		if c.acceptReceipt(r, s) {
+			return s, nil
+		}
+		e = errors.New("JOURNAL_ACK")
 	}
-	// An uncertain ACK is not permission to mutate. Read from the same bound
-	// epoch, using a new bounded request; never consume/reuse a late ACK.
+	// Begin can precede this launch's first receipt. When it was definitely
+	// rejected before saving, a read may only see an earlier launch's log.
+	// Transport writes, missing ACKs and journal_save remain uncertain.
+	var failure *Failure
+	if op == "begin" && errors.As(e, &failure) {
+		switch failure.Detail.Stage {
+		case "service_identity", "service_connect", "service_encode",
+			"journal_owner", "journal_validate", "journal_replay", "journal_busy",
+			"journal_legacy", "journal_alias", "journal_guid":
+			return JournalState{}, e
+		}
+	}
+	c.pending = &r
 	readCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	r.Op = "read"
-	r.Adapter = nil
-	r.Desired = nil
-	r.Observed = nil
-	s, re := c.Exchange(readCtx, r)
-	if re == nil && check(s) == nil && s.LastRequest == r.RequestID && s.Seq == seq+1 {
-		return s, nil
+	if s, re := c.readReceipt(readCtx); re == nil {
+		if s.Journal != nil {
+			return s, nil
+		}
+		return JournalState{}, e
 	}
-	return JournalState{}, fmt.Errorf("JOURNAL_UNCERTAIN: %w", e)
+	return JournalState{}, fmt.Errorf("%w: %w", errJournalUncertain, e)
 }
 func (c *JournalClient) Begin(ctx context.Context) (JournalState, error) {
 	return c.call(ctx, "begin", 0, nil, nil, nil)

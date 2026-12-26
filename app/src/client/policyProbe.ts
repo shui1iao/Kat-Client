@@ -1,23 +1,28 @@
-import type {CoreStatus, MemberStatus, ProbeResult} from './types';
+import { PolicyIndex } from './policyIndex';
+import type { CoreStatus, MemberStatus, ProbeResult } from './types';
+
+type ProbeSource = PolicyIndex | CoreStatus | null | undefined;
+// Raw callers may change their data between calls. Only an explicit snapshot
+// shares the index across the tray and policy rows.
+const indexOf = (s: ProbeSource) => s instanceof PolicyIndex ? s : new PolicyIndex(s?.groups, s?.nodes);
 
 type PolicyProbe = Pick<MemberStatus, 'probe_ms' | 'probe_at' | 'probe_error'>;
 const measured = (p?: PolicyProbe): p is PolicyProbe => !!p && (p.probe_ms != null || !!p.probe_error);
 
 // The group-name sample describes an earlier route. Follow the acknowledged
 // choice at each level, requiring a current membership edge even at the leaf.
-function leafMember(status: CoreStatus | null | undefined, owner: string, member: string, seen = new Set<string>()): MemberStatus | undefined {
-  const groups = status?.groups ?? [];
-  while (!seen.has(owner)) {
-    seen.add(owner);
-    const scoped = groups.find(g => g.name === owner)?.members?.find(m => m.name === member);
+function leafMember({ groups }: PolicyIndex, owner: string, member: string, seen?: Set<string>): MemberStatus | undefined {
+  while (!seen?.has(owner)) {
+    const scoped = groups.get(owner)?.members.get(member);
     if (!scoped) return;
-    const nested = groups.find(g => g.name === member);
+    const nested = groups.get(member)?.runtime;
     if (!nested) {
       // A missing child group is not a terminal, even if an old route has a reading.
       if (['select', 'smart', 'url-test', 'fallback', 'load-balance'].includes(scoped.protocol ?? '')) return;
       return scoped;
     }
     if (!nested.current) return;
+    (seen ??= new Set()).add(owner);
     owner = member;
     member = nested.current;
   }
@@ -25,16 +30,17 @@ function leafMember(status: CoreStatus | null | undefined, owner: string, member
 
 // Group headers, sorting and tray badges must never take a newer measurement
 // from another target URL or expected status. The core already matches these.
-export function scopedMemberProbe(status: CoreStatus | null | undefined, owner: string, member: string): PolicyProbe | undefined {
-  const scoped = leafMember(status, owner, member);
+export function scopedMemberProbe(status: ProbeSource, owner: string, member: string): PolicyProbe | undefined {
+  const scoped = leafMember(indexOf(status), owner, member);
   return measured(scoped) ? scoped : undefined;
 }
 
 // Independent latest leaf reading, for the explicitly labelled node value only.
-export function policyMemberProbe(status: CoreStatus | null | undefined, owner: string, member: string, seen = new Set<string>()): PolicyProbe | undefined {
-  const scoped = leafMember(status, owner, member, new Set(seen));
+export function policyMemberProbe(status: ProbeSource, owner: string, member: string, seen?: Set<string>): PolicyProbe | undefined {
+  const index = indexOf(status);
+  const scoped = leafMember(index, owner, member, seen && new Set(seen));
   if (!scoped) return;
-  const node = status?.nodes?.find(n => n.name === scoped.name);
+  const node = index.nodes.get(scoped.name);
   if (!measured(scoped)) return measured(node) ? node : undefined;
   if (measured(node) && (Date.parse(node.probe_at ?? '') || 0) > (Date.parse(scoped.probe_at ?? '') || 0)) return node;
   return scoped;

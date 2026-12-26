@@ -1,11 +1,88 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byteAxis } from '../src/charts/scale.ts';
-import { trafficSlices } from '../src/client/display.ts';
+import { clockStr, dateStr, hmStr, showBytes, trafficClock, trafficSlices } from '../src/client/display.ts';
+import { domainRanking, todayTraffic, usageStats } from '../src/charts/traffic.ts';
 import { normalizeConnections, normalizeSpeedHistory, normalizeStatus, captureCloseTargets } from '../src/client/normalize.ts';
 import { connectionRates, confirmedClosures } from '../src/client/presentation.ts';
 import { ReadLane, closedLimit, expired, mergeFine, windowSamples } from '../src/client/realtime.ts';
-import { speedColumnsInWindow } from '../src/charts/speedColumns.ts';
+import { columnAt, speedColumnsInWindow } from '../src/charts/speedColumns.ts';
+
+const trafficOf = (traffic: object) => normalizeStatus({ runtime: { state: 'running' }, traffic }).traffic;
+
+test('UTC+8 midnight rolls the date, hourly highlight and speed labels together', () => {
+  const midnight = Date.parse('2026-12-31T16:00:00Z');
+  assert.deepEqual(trafficClock(midnight - 1), { date: '2026-12-31', hour: 23 });
+  const { date, hour } = trafficClock(midnight);
+  assert.equal(date, '2027-01-01');
+  assert.equal(date, dateStr(midnight));
+  assert.equal(hour, 0);
+  assert.equal(clockStr(midnight - 1), '23:59:59');
+  assert.equal(hmStr(midnight), '00:00');
+  const t = trafficOf({ today_up: 3, today_down: 7 });
+  const usage = usageStats(t, 'today', todayTraffic(t, date), hour);
+  assert.equal(usage.total, 10);
+  assert.equal(usage.bars.length, 24);
+  assert.equal(usage.bars[0].today, true);
+  assert.equal(usage.bars.filter(b => b.elapsed).length, 1);
+  assert.ok(usage.bars.every(b => b.up === null && b.down === null && b.proxy === null && b.direct === null));
+});
+
+test('a daily total never fills missing hours, even when all known hours report zero', () => {
+  const date = '2026-12-01';
+  const daily = [{ date, up: 11, down: 89, direct_down: 20 }];
+  const t = trafficOf({ daily, today_up: 1, today_down: 1, hourly: [
+    { hour: 3, up: 0, down: 0 }, { hour: 4, up: -1, down: 3 }, { hour: 5, down: 8 },
+  ] });
+  const usage = usageStats(t, 'today', todayTraffic(t, date), 6);
+  assert.deepEqual([usage.total, usage.proxy, usage.direct], [100, 80, 20]);
+  assert.equal(showBytes(usage.bars[3].down), '0 B');
+  for (const i of [4, 5, 6]) assert.equal(showBytes(usage.bars[i].down), '—');
+  assert.equal(usage.bars[6].today, true);
+  const measured = trafficOf({ daily, hourly: [{ hour: 6, up: 2, down: 8, direct_up: 1 }] });
+  const bar = usageStats(measured, 'today', todayTraffic(measured, date), 6).bars[6];
+  assert.deepEqual([bar.up, bar.down, bar.proxy, bar.direct], [2, 8, 9, 1]);
+});
+
+test('usage and domain ranks stop at the same Shanghai date across month and leap-day boundaries', () => {
+  const day = (date: string, down: number) => ({ date, up: 0, down, domains: [{ name: 'a', up: 0, down }] });
+  const t = trafficOf({ daily: [
+    day('2024-02-23', 1), day('2024-02-24', 2), day('2024-02-29', 4), day('2024-03-01', 8), day('2024-03-02', 16),
+  ] });
+  const rollover = Date.parse('2024-02-29T16:00:00Z');
+  const before = trafficClock(rollover - 1);
+  assert.equal(usageStats(t, 'month', todayTraffic(t, before.date), before.hour).bars.length, 29);
+  const { date, hour } = trafficClock(rollover);
+  const today = todayTraffic(t, date);
+  const month = usageStats(t, 'month', today, hour);
+  assert.deepEqual(month.bars.map(b => b.label), ['03-01']);
+  assert.equal(month.total, 8);
+  assert.equal(domainRanking(t, 'month', date).items[0].total, month.total);
+  const week = usageStats(t, '7d', today, hour);
+  assert.deepEqual(week.bars.map(b => b.label), ['02-24', '02-25', '02-26', '02-27', '02-28', '02-29', '03-01']);
+  assert.equal(week.total, 14);
+  assert.equal(domainRanking(t, '7d', date).items[0].total, week.total);
+});
+
+test('domain fallback is runtime-only and never leaks into an empty historical window', () => {
+  const domains = [{ name: 'b', up: 1, down: 2 }, { name: 'a', up: 2, down: 1 }];
+  const fallback = domainRanking(trafficOf({ domains }), 'today', '2027-01-01');
+  assert.ok(fallback.runtime);
+  assert.deepEqual(fallback.items.map(x => x.name), ['a', 'b']);
+  const t = trafficOf({ domains, daily: [{ date: '2026-12-31', up: 3, down: 3, domains }] });
+  assert.deepEqual(domainRanking(t, 'month', '2027-01-01'), { items: [], runtime: false });
+});
+
+test('ordered and unsorted speed samples give the same bins; hit testing keeps exact edges', () => {
+  const p = (at: number) => ({ from: at - 100, at, down: at, up: 0 });
+  const unsorted = Object.freeze([p(400), p(NaN), p(100), p(100), p(300)]);
+  const cols = speedColumnsInWindow(unsorted, 0, 400, 16, 64, 4);
+  assert.deepEqual(cols, speedColumnsInWindow([p(100), p(300), p(400)], 0, 400, 16, 64, 4));
+  assert.deepEqual(cols.map(c => c.down), [100, null, 300, 400]);
+  assert.deepEqual([63, 64, 67.99, 68, 72, 76, 80, 81, NaN].map(x => columnAt(cols, x)),
+    [null, 0, 0, 1, 2, 3, 3, null, null]);
+  assert.equal(columnAt([], 0), null);
+});
 
 test('a newer pending read does not hide a slow failure, but a newer result or lifecycle does', async () => {
   const reads = new ReadLane();

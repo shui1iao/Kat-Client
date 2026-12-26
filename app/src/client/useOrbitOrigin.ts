@@ -22,7 +22,6 @@ export function useOrbitOrigin(active: boolean) {
     try { return localStorage.getItem(PREF) !== 'off'; } catch { return false; }
   });
   const [origin, setOrigin] = useState<OrbitOrigin | null>(null);
-  const [pending, setPending] = useState(false);
   const expires = useRef(0);
   const flight = useRef<Promise<OrbitOrigin | null> | null>(null);
   const toggle = (on: boolean) => {
@@ -31,7 +30,6 @@ export function useOrbitOrigin(active: boolean) {
       flight.current = null;
       expires.current = 0;
       setOrigin(null);
-      setPending(false);
     }
     setEnabled(on);
   };
@@ -54,7 +52,6 @@ export function useOrbitOrigin(active: boolean) {
         return;
       }
       setOrigin(null);
-      setPending(true);
       const query = flight.current ??= core<unknown>('diagnostics.network', { kind: 'origin', run: true })
         .then(cityOf).catch(() => null);
       void query.then(result => {
@@ -62,11 +59,10 @@ export function useOrbitOrigin(active: boolean) {
         flight.current = null;
         expires.current = performance.now() + (result ? HOUR : RETRY);
         setOrigin(result);
-        setPending(false);
         refresh();
       });
     };
-    const online = () => { flight.current = null; setPending(false); expires.current = 0; refresh(); };
+    const online = () => { flight.current = null; expires.current = 0; refresh(); };
     refresh();
     window.addEventListener('online', online);
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, refresh);
@@ -79,5 +75,5 @@ export function useOrbitOrigin(active: boolean) {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [active, enabled]);
-  return { origin, pending, enabled, toggle };
+  return { origin, enabled, toggle };
 }

@@ -12,7 +12,7 @@ func HTTPFlowOrigin(q Query) (string, string, bool) {
 	o := httpFlows.m[key{q.ControlSource, q.ControlDestination}]
 	httpFlows.Unlock()
 	if o != nil && q.ControlSource.IsValid() && q.ControlDestination.IsValid() {
-		return o.query.Source.String(), "system_proxy", true
+		return o.query.Source.String(), o.inbound, true
 	}
 	return "", "", false
 }
@@ -26,11 +26,8 @@ func FlowOrigin(ctx context.Context, q Query) (string, string) {
 // OriginFromIdentity uses the SAME proof the routing decision already uses.
 // It deliberately does not call Lookup (especially not for a UDP display).
 func OriginFromIdentity(q Query, id Identity) (string, string) {
-	httpFlows.Lock()
-	o := httpFlows.m[key{q.ControlSource, q.ControlDestination}]
-	httpFlows.Unlock()
-	if o != nil && q.ControlSource.IsValid() && q.ControlDestination.IsValid() {
-		return o.query.Source.String(), "system_proxy"
+	if source, kind, ok := HTTPFlowOrigin(q); ok {
+		return source, kind
 	}
 	if id.InboundKind != "" {
 		return id.SourceAddr, id.InboundKind

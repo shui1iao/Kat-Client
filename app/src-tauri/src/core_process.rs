@@ -20,7 +20,6 @@ use tokio::{
 
 struct Slot {
     transition: AtomicBool,
-    elevated_session: AtomicBool,
     current: RwLock<Supervisor>,
     launch: Mutex<Command>,
     epoch: AtomicU64,
@@ -72,7 +71,6 @@ impl CoreProcess {
         let (life, _) = watch::channel(Life::Ready);
         let this = Self(Arc::new(Slot {
             transition: AtomicBool::new(false),
-            elevated_session: AtomicBool::new(false),
             current: RwLock::new(core.clone()),
             launch: Mutex::new(cmd),
             epoch: AtomicU64::new(0),
@@ -222,7 +220,6 @@ impl CoreProcess {
                     let _p = self.0.publication.lock().unwrap_or_else(|p| p.into_inner());
                     self.0.epoch.fetch_add(1, Ordering::SeqCst);
                     *self.0.current.write().unwrap() = next.clone();
-                    self.0.elevated_session.store(false, Ordering::SeqCst);
                 }
                 self.observe(next.clone(), self.0.epoch.load(Ordering::SeqCst));
                 next.hello()
@@ -262,7 +259,6 @@ impl CoreProcess {
                 return Err(e);
             }
             *self.0.current.write().unwrap() = next.clone();
-            self.0.elevated_session.store(false, Ordering::SeqCst);
             self.0.life.send_replace(Life::Ready);
             self.observe(next, self.0.epoch.load(Ordering::SeqCst));
             Ok(forced)
@@ -272,6 +268,44 @@ impl CoreProcess {
             self.0.life.send_replace(Life::Exited(e.clone()));
         }
         outcome
+    }
+
+    #[cfg(any(windows, all(test, unix)))]
+    async fn recover_after_handover(
+        &self,
+        launch: &mut Command,
+        old: Supervisor,
+        running: bool,
+    ) -> Result<Supervisor> {
+        let replace = old.resume_after_update_failure().await?;
+        let core = if replace {
+            let child = Supervisor::spawn_command(launch).await?;
+            // Old child exit is confirmed. Transfer ownership before any fallible
+            // handshake; transition still blocks normal requests.
+            let _p = self.0.publication.lock().unwrap_or_else(|p| p.into_inner());
+            *self.0.current.write().unwrap() = child.clone();
+            child
+        } else {
+            old
+        };
+        let ready = async {
+            if replace {
+                core.hello().await?;
+            }
+            if running {
+                core.request("core.start", Value::Null, Duration::from_secs(20)).await?;
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = ready {
+            if replace {
+                // Even a failed exit wait leaves the exact supervisor in current.
+                core.terminate(Duration::from_secs(5)).await?;
+            }
+            return Err(e);
+        }
+        Ok(core)
     }
 
     pub async fn shutdown(&self) {
@@ -437,10 +471,9 @@ impl CoreProcess {
         }
         .await;
         if result.is_ok() {
-            self.0.elevated_session.store(true, Ordering::SeqCst);
             *self.0.current.write().unwrap() = next.clone();
-            self.observe(next, epoch);
             self.0.life.send_replace(Life::Ready);
+            self.observe(next, epoch);
         } else {
             if let Err(e) = next.terminate(Duration::from_secs(8)).await {
                 self.0.transition.store(false, Ordering::SeqCst);
@@ -448,30 +481,14 @@ impl CoreProcess {
                 return Err(e);
             }
             crate::windows::elevated::abort(&lease).await;
-            let recovery = async {
-                if old.resume_after_update_failure().await? {
-                    let replacement = Supervisor::spawn_command(launch).await?;
-                    replacement.hello().await?;
-                    if running {
-                        replacement
-                            .request("core.start", Value::Null, Duration::from_secs(20))
-                            .await?;
-                    }
-                    *self.0.current.write().unwrap() = replacement.clone();
-                    self.observe(replacement, epoch);
-                } else {
-                    if running {
-                        old.request("core.start", Value::Null, Duration::from_secs(20)).await?;
-                    }
-                    self.observe(old.clone(), epoch);
+            match self.recover_after_handover(launch, old, running).await {
+                Ok(core) => {
+                    self.0.life.send_replace(Life::Ready);
+                    self.observe(core, epoch);
                 }
-                Ok::<(), Error>(())
-            }
-            .await;
-            if let Err(e) = recovery {
-                self.0.life.send_replace(Life::Exited(e));
-            } else {
-                self.0.life.send_replace(Life::Ready);
+                Err(e) => {
+                    self.0.life.send_replace(Life::Exited(e));
+                }
             }
         }
         self.0.transition.store(false, Ordering::SeqCst);
@@ -482,6 +499,31 @@ impl CoreProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_fallback_hello_or_start_keeps_exact_child_and_confirms_exit() {
+        for (protocol, expected) in [(0, "CORE_PROTOCOL"), (1, "START_FAILED")] {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg("exec cat >/dev/null");
+            let owner = CoreProcess::spawn(cmd).await.unwrap();
+            let old = owner.snapshot();
+            old.terminate(Duration::from_secs(2)).await.unwrap();
+            let mut replacement = Command::new("/bin/sh");
+            replacement.arg("-c").arg(format!(r#"
+                read -r line || exit 1
+                echo '{{"id":"h1","ok":true,"result":{{"protocol":{protocol}}}}}'
+                read -r line || exit 0
+                echo '{{"id":"h2","ok":false,"error":{{"code":"START_FAILED","message":"injected"}}}}'
+                exec cat >/dev/null
+            "#));
+            let result = owner.recover_after_handover(&mut replacement, old.clone(), true).await;
+            assert_eq!(result.err().unwrap().code, expected);
+            let child = owner.snapshot();
+            assert_ne!(old.pid(), child.pid());
+            assert!(child.resume_after_update_failure().await.unwrap());
+        }
+    }
 
     #[test]
     fn entry_mutation_classifies_stateful_methods_only() {

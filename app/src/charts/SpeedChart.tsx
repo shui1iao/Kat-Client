@@ -1,5 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Empty, useSize } from '../components/ui';
+import { clockStr, hmStr } from '../client/display';
 import { rateStr, clock } from '../lib/format';
 import { speedAxis, axisLabel, speedTimeTicks } from './scale';
 import {
@@ -14,15 +15,13 @@ import {
 const PAD = { l: 64, r: 2, t: 8, b: 20 };
 const DENSITY = { default: { pitch: 4, fill: 0.7 }, relaxed: { pitch: 6, fill: 0.52 } } as const;
 
-function msClock(ms: number, withSec: boolean): string {
-  const d = new Date(ms);
-  return clock(d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds(), withSec);
-}
+const EMPTY: number[] = [];
+const msClock = (ms: number, withSec: boolean) => withSec ? clockStr(ms) : hmStr(ms);
 
 export function SpeedChart({
-  down = [],
-  up = [],
-  times = [],
+  down = EMPTY,
+  up = EMPTY,
+  times = EMPTY,
   samples,
   windowMs,
   nowMs,
@@ -52,7 +51,7 @@ export function SpeedChart({
   const gradId = 'kat-speed-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const windowed = typeof windowMs === 'number' && Number.isFinite(windowMs) && windowMs > 0;
-  const windowEnd = nowMs ?? Date.now();
+  const windowEnd = windowed ? nowMs ?? Date.now() : 0;
   const windowStart = windowed ? windowEnd - windowMs : 0;
 
   const iw = Math.max(0, w - PAD.l - PAD.r);
@@ -61,39 +60,21 @@ export function SpeedChart({
   const base = PAD.t + half;
   const d = DENSITY[density];
 
-  const validWindowSamples = windowed
-    ? (samples ?? []).filter(
-        (s) =>
-          Number.isFinite(s?.at) &&
-          s.at > windowStart &&
-          s.at <= windowEnd &&
-          Number.isFinite(s.down) &&
-          s.down >= 0 &&
-          Number.isFinite(s.up) &&
-          s.up >= 0,
-      )
-    : [];
-
-  const timedCols = windowed
-    ? speedColumnsInWindow(validWindowSamples, windowStart, windowEnd, iw, PAD.l, d.pitch, minSlotMs)
-    : [];
-  const legacyCols = windowed ? [] : speedColumns(down, up, iw, PAD.l, d.pitch);
+  // Hover and tooltip measurements affect opacity/position only. Keep both
+  // the weighted buckets and their independent axes stable between samples.
+  const { timedCols, legacyCols, hasData, downAxis, upAxis } = useMemo(() => {
+    const timedCols = windowed
+      ? speedColumnsInWindow(samples ?? [], windowStart, windowEnd, iw, PAD.l, d.pitch, minSlotMs)
+      : [];
+    const legacyCols = windowed ? [] : speedColumns(down, up, iw, PAD.l, d.pitch);
+    return {
+      timedCols, legacyCols,
+      hasData: windowed ? timedCols.some((c) => c.count > 0) : down.length >= 2,
+      downAxis: speedAxis(windowed ? timedCols.map((c) => c.down ?? 0) : down),
+      upAxis: speedAxis(windowed ? timedCols.map((c) => c.up ?? 0) : up),
+    };
+  }, [windowed, samples, windowStart, windowEnd, iw, d.pitch, minSlotMs, down, up]);
   const columns = windowed ? timedCols : legacyCols;
-
-  const downValues = windowed
-    ? timedCols.length > 0
-      ? timedCols.map((c) => c.down ?? 0)
-      : validWindowSamples.map((s) => s.down)
-    : down;
-  const upValues = windowed
-    ? timedCols.length > 0
-      ? timedCols.map((c) => c.up ?? 0)
-      : validWindowSamples.map((s) => s.up)
-    : up;
-
-  const hasData = windowed ? validWindowSamples.length > 0 : down.length >= 2;
-  const downAxis = speedAxis(downValues);
-  const upAxis = speedAxis(upValues);
   const downMax = downAxis.top * downAxis.unit;
   const upMax = upAxis.top * upAxis.unit;
 
@@ -101,8 +82,14 @@ export function SpeedChart({
   const timedCol = windowed && hover != null ? timedCols[hover] : undefined;
   const legacyCol = !windowed && hover != null ? legacyCols[hover] : undefined;
 
-  const bar = (c: { x0: number; x1: number; down: number | null; up: number | null }, series: 'down' | 'up') =>
-    speedBar(c, c[series], series === 'down' ? downMax : upMax, half, base, series === 'down' ? -1 : 1, d.fill);
+  const paths = useMemo(() => (['down', 'up'] as const).map((series) => {
+    const max = series === 'down' ? downMax : upMax;
+    const direction = series === 'down' ? -1 : 1;
+    return { series, bars: columns.map((c) => {
+      const shape = speedBar(c, c[series], max, half, base, direction, d.fill);
+      return shape && columnPath(shape);
+    }) };
+  }), [columns, downMax, upMax, half, base, d.fill]);
   const center = column ? (column.x0 + column.x1) / 2 : 0;
 
   useLayoutEffect(() => {
@@ -214,18 +201,17 @@ export function SpeedChart({
                   </text>
                 ))}
             {column && <line x1={center} x2={center} y1={PAD.t} y2={height - PAD.b} className="speed-cross" />}
-            {(['down', 'up'] as const).map((series) =>
-              columns.map((c, i) => {
-                const shape = bar(c, series);
+            {paths.map(({ series, bars }) =>
+              bars.map((path, i) => {
                 const baseOpacity = 0.48 + (0.52 * i) / Math.max(1, columns.length - 1);
                 const opacity = hover == null ? baseOpacity : hover === i ? 1 : baseOpacity * 0.42;
                 return (
-                  shape && (
+                  path && (
                     <path
                       key={`${series}-${i}`}
                       data-series={series}
                       data-column={i}
-                      d={columnPath(shape)}
+                      d={path}
                       fill={`url(#${gradId}-${series})`}
                       opacity={opacity}
                     />

@@ -159,7 +159,7 @@ fn build_status_snapshot(engine: &Engine, elevated: &super::elevated::Broker) ->
 
 fn run_bound(binding: &Binding) -> Result<()> {
     crate::safe_archive::init_service();
-    super::elevated_stderr::retention(crate::safe_archive::snapshot().retention_days);
+    super::elevated_stderr::retention(crate::safe_archive::retention_days());
     crate::safe_log::component(
         "component.started",
         crate::log_context::Component::Service,
@@ -294,11 +294,7 @@ fn run_bound(binding: &Binding) -> Result<()> {
                         res
                     }
                     ServiceRequest::SafeHistory => {
-                        let mut s = crate::safe_archive::snapshot();
-                        if s.entries.len() > 16 {
-                            s.omitted += s.entries.len() as u64 - 16;
-                            s.entries = s.entries.split_off(s.entries.len() - 16);
-                        }
+                        let mut s = crate::safe_archive::snapshot_tail(16);
                         while serde_json::to_vec(&s)
                             .map(|v| v.len() > 24000)
                             .unwrap_or(true)

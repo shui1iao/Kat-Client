@@ -1,12 +1,27 @@
 // Only core-generated, sniffed data URIs are stored. No URL or file is fetched
-// by WebView; the map survives page unmounts for the entire App lifetime.
+// by WebView. Count UTF-16 key + URI bytes conservatively (not decoded pixels).
+const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_ENTRIES = 1024;
 const images = new Map<string, string>();
 const listeners = new Map<string, Set<(uri: string) => void>>();
+const idle = new Set<string>(); // oldest unobserved key first
+let bytes = 0;
+
+// Only subscribed entries may keep the cache over budget. Retry immediately
+// on the last unsubscribe, without evicting or notifying active subscribers.
+function trim() {
+  while (idle.size && (bytes > MAX_BYTES || images.size > MAX_ENTRIES)) {
+    forgetIcon(idle.values().next().value!);
+  }
+}
 
 export const validCachedImage = (uri: unknown): uri is string =>
   typeof uri === 'string' && /^data:image\/(png|jpeg|webp|gif|x-icon|vnd\.microsoft\.icon|svg\+xml);base64,/.test(uri);
 
-export const cachedIcon = (key: string) => images.get(key) ?? '';
+export function cachedIcon(key: string) {
+  if (idle.delete(key)) idle.add(key);
+  return images.get(key) ?? '';
+}
 
 export function subscribeIcon(key: string, cb: (uri: string) => void): () => void {
   if (!key) return () => {};
@@ -14,27 +29,39 @@ export function subscribeIcon(key: string, cb: (uri: string) => void): () => voi
   if (!set) {
     set = new Set();
     listeners.set(key, set);
+    idle.delete(key);
   }
   set.add(cb);
   return () => {
     const cur = listeners.get(key);
     if (!cur) return;
     cur.delete(cb);
-    if (cur.size === 0) listeners.delete(key);
+    if (cur.size === 0) {
+      listeners.delete(key);
+      if (images.has(key)) idle.add(key);
+      trim();
+    }
   };
 }
 
 export function rememberIcon(key: string, uri: string) {
   if (!key || !validCachedImage(uri)) return;
-  if (images.get(key) === uri) return;
+  if (cachedIcon(key) === uri) return;
+  forgetIcon(key);
   images.set(key, uri);
+  bytes += 2 * (key.length + uri.length);
   const subs = listeners.get(key);
+  if (!subs) idle.add(key);
+  trim();
   if (subs) {
     for (const cb of subs) cb(uri);
   }
 }
 
 export function forgetIcon(key: string) {
+  const uri = images.get(key);
+  if (uri) bytes -= 2 * (key.length + uri.length);
+  idle.delete(key);
   images.delete(key);
 }
 

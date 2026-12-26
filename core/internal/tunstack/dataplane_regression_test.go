@@ -191,3 +191,48 @@ func BenchmarkTUNIPFragReassembly60K(b *testing.B) {
 		}
 	}
 }
+
+func TestFragmentExpiryAndRetainedBudget(t *testing.T) {
+	ra := newIPReassembler()
+	raw := buildTestIPv4UDP(netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("198.51.100.1"), 3333, 443, []byte("datagram"), false)
+	pieces := fragmentTestIPv4(raw, 42, 8)
+	_, head, _ := parseIPPacket(pieces[0])
+	_, tail, _ := parseIPPacket(pieces[1])
+	ra.push(head)
+	if ra.totalBytes != reasmPayloadSize {
+		t.Fatalf("tiny head retained scratch but charged %d", ra.totalBytes)
+	}
+	for _, e := range ra.entries {
+		e.created = time.Now().Add(-reasmTimeout)
+	}
+	if _, ok := ra.push(tail); ok || ra.totalBytes != reasmHdrReserve+16 {
+		t.Fatalf("expired head reused or exact buffer mischarged: complete=%v bytes=%d", ok, ra.totalBytes)
+	}
+	if pkt, ok := ra.push(head); !ok || !verifyUDPChecksum(pkt) || !bytes.Equal(pkt.payload[8:], []byte("datagram")) || ra.totalBytes != 0 {
+		t.Fatalf("fresh reassembly failed: complete=%v bytes=%d", ok, ra.totalBytes)
+	}
+	// Fragment IDs with only eight bytes each must not pin 256 full buffers.
+	for id := 0; id < maxReasmEntries; id++ {
+		head.id = uint32(id)
+		ra.push(head)
+	}
+	if n := len(ra.entries); n != maxReasmBytes/reasmPayloadSize || ra.totalBytes != n*reasmPayloadSize {
+		t.Fatalf("unexpected scratch budget: entries=%d bytes=%d", n, ra.totalBytes)
+	}
+	ra.gc(time.Now().Add(reasmTimeout))
+	if len(ra.entries) != 0 || ra.totalBytes != 0 {
+		t.Fatalf("idle sweep left %d entries, %d bytes", len(ra.entries), ra.totalBytes)
+	}
+	// Sparse fragments overflow the inline hole array; cleanup refunds both allocations.
+	for i := 0; i < 20; i++ {
+		head.offset = 8 + 16*i
+		ra.push(head)
+	}
+	if ra.totalBytes <= reasmPayloadSize {
+		t.Fatal("heap-backed hole storage not charged")
+	}
+	ra.gc(time.Now().Add(reasmTimeout))
+	if ra.totalBytes != 0 {
+		t.Fatalf("hole storage charge leaked: %d", ra.totalBytes)
+	}
+}

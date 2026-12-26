@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -293,15 +294,16 @@ type lbPacket struct {
 	ctx context.Context // values only: opening member sessions later
 	src netip.Addr
 
-	mu         sync.Mutex
-	closed     bool
-	subs       map[int]*lbSub
-	route      map[string]int
-	rdl        time.Time
-	readMember string
-	wdl        time.Time
-	opening    *lbOpening // single writer; protected by mu
-	wg         sync.WaitGroup
+	mu          sync.Mutex
+	closed      bool
+	subs        map[int]*lbSub
+	route       map[string]int
+	rdl         time.Time
+	readMember  string
+	writeMember string // only accessed by the single packet writer
+	wdl         time.Time
+	opening     *lbOpening // single writer; protected by mu
+	wg          sync.WaitGroup
 
 	in   chan lbDatagram
 	done chan struct{}
@@ -565,7 +567,9 @@ func (p *lbPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 		}
 	}
 	n, err := s.pc.WriteTo(b, dst)
-	if err != nil {
+	if err == nil {
+		p.writeMember = p.g.cfg.members[s.i]
+	} else {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()
@@ -613,6 +617,25 @@ func (p *lbPacket) ReadFrom(b []byte) (int, outbound.Addr, error) {
 			stop() // deadline changed: re-evaluate
 		}
 	}
+}
+
+// WriteMember reports the successful write's actual member after lazy failover,
+// without reassigning a destination on a second MemberFor call.
+func (p *lbPacket) WriteMember() string { return p.writeMember }
+
+func (p *lbPacket) LocalEndpoints() []string {
+	p.mu.Lock()
+	subs := make([]outbound.PacketConn, 0, len(p.subs))
+	for _, s := range p.subs {
+		subs = append(subs, s.pc)
+	}
+	p.mu.Unlock()
+	var endpoints []string
+	for _, pc := range subs {
+		endpoints = append(endpoints, outbound.LocalEndpoints(pc)...)
+	}
+	slices.Sort(endpoints)
+	return slices.Compact(endpoints)
 }
 
 // ReadMember is the member that supplied the most recent ReadFrom.

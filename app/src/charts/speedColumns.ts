@@ -18,6 +18,18 @@ export function speedColumns(down:number[],up:number[],width:number,left=74,targ
   });
 }
 
+// windowSamples already returns chronological data. Only copy and sort on
+// an inversion; skip invalid timestamps without hiding an out-of-order pair.
+function chronological(samples: readonly TimedSpeedSample[]) {
+  let last = -Infinity;
+  for (const s of samples) {
+    if (!Number.isFinite(s?.at)) continue;
+    if (s.at < last) return samples.filter(x => Number.isFinite(x?.at)).sort((a, b) => a.at - b.at);
+    last = s.at;
+  }
+  return samples;
+}
+
 export function speedColumnsInWindow(
   samples: readonly TimedSpeedSample[],
   windowStart: number,
@@ -44,9 +56,8 @@ export function speedColumnsInWindow(
   const legacyDown = new Float64Array(count), legacyUp = new Float64Array(count);
   const legacyCounts = new Uint32Array(count);
   let previous = windowStart, lastPoint = -Infinity;
-  const sorted = [...(samples ?? [])].filter(Boolean).sort((a, b) => a.at - b.at);
-  for (const s of sorted) {
-    if (!Number.isFinite(s.at) || s.at <= previous || s.at > windowEnd) continue;
+  for (const s of chronological(samples ?? [])) {
+    if (!Number.isFinite(s?.at) || s.at <= previous || s.at > windowEnd) continue;
     if (!Number.isFinite(s.down) || s.down < 0 || !Number.isFinite(s.up) || s.up < 0) continue;
     if (s.from === undefined) {
       if (s.at === lastPoint) continue;
@@ -92,7 +103,13 @@ export function speedColumnsInWindow(
 
 export function columnAt(columns:readonly {x0:number;x1:number}[],x:number):number|null {
   if(!columns.length||!Number.isFinite(x)||x<columns[0].x0||x>columns.at(-1)!.x1)return null;
-  const i=columns.findIndex((c,j)=>x<c.x1||j===columns.length-1);return i<0?null:i;
+  let left = 0, right = columns.length - 1;
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2);
+    if (x < columns[mid].x1) right = mid;
+    else left = mid + 1;
+  }
+  return left;
 }
 export function speedBar(column:{x0:number;x1:number},value:number|null,max:number,half:number,base:number,direction:-1|1,fill=.7) {
   if(value==null||!Number.isFinite(value)||value<=0||!Number.isFinite(max)||max<=0||half<=2)return null;

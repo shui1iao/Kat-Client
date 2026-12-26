@@ -152,7 +152,7 @@ try {
         ['overview-diag-conn', async () => { await p.getByRole('tab', { name: '检测', exact: true }).click(); await p.getByRole('tab', { name: '连通性', exact: true }).click(); }],
         ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP', exact: true }).click()],
         ['connections-active', async () => p.click('[data-page="connections"]')],
-        ['connections-grouped', async () => { await p.click('.pb-square'); await p.getByRole('switch', { name: '按进程分组' }).click(); await p.keyboard.press('Escape'); }],
+        ['connections-grouped', async () => { await p.locator('.pb-tabs').getByRole('switch', { name: '按进程分组' }).click(); }],
         ['connections-closed', async () => p.getByRole('tab', { name: /已关闭/ }).click()],
         ['dns-recent', async () => { await p.click('[data-page="dns"]'); await p.getByRole('tab', { name: '最近解析' }).click(); }],
         ['dns-cache', async () => p.getByRole('tab', { name: '解析缓存' }).click()],
@@ -183,11 +183,13 @@ try {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Window commands and mode choices share 44×28 / 7px hit boxes
+          // 2. Continuous corners have longer run-ins in newer WebViews.
+          const keyRadius = CSS.supports('corner-shape', 'superellipse(1.6)') ? '14px' : '10px';
           for (const b of document.querySelectorAll('.winbtns button, .mode-seg > button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
-            if (Math.round(r.width) !== 44 || Math.round(r.height) !== 28 || rad !== '7px') {
+            const expectedWidth = b.closest('.mode-seg') ? 60 : 44;
+            if (Math.round(r.width) !== expectedWidth || Math.round(r.height) !== 34 || rad !== keyRadius) {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }
           }
@@ -214,7 +216,7 @@ try {
           await Promise.all(document.querySelector('.content').getAnimations({ subtree: true })
             .filter((x) => x.animationName === 'kat-page-in').map((x) => x.finished.catch(() => {})));
           // 4. Panels stay inside the window frame (12px margin) unless their page scrolls
-          for (const c of document.querySelectorAll('.split > .card, .content .table-card')) {
+          for (const c of document.querySelectorAll('.split > .card, .content .table-card, .cfg-editor-card')) {
             const r = c.getBoundingClientRect();
             if (r.bottom > innerHeight - 11 || r.right > innerWidth - 11) out.push(`${tag}: panel ${c.className} ends at ${Math.round(r.right)},${Math.round(r.bottom)}`);
           }
@@ -226,6 +228,23 @@ try {
           return out;
         }, `${vp.name}/${th}/${stepName}`);
         failures.push(...stepIssues);
+        if (stepName === 'connections-grouped') {
+          assert.equal(await p.locator('.proc-group-toggle').getAttribute('aria-checked'), 'true');
+          await p.waitForSelector('.conn-proc-group-grid');
+          // Restore the initial state so the second theme exercises grouping too.
+          await p.locator('.proc-group-toggle').click();
+        }
+        if (stepName === 'config') {
+          const first = p.locator('.cfg-outline button').first();
+          await first.click();
+          await p.waitForSelector('.g-in .hl');
+          assert.equal(await p.locator('.g-in .hl').textContent(), '1');
+          const last = p.locator('.cfg-outline button:not(:disabled)').last();
+          await last.click();
+          assert.equal(await last.getAttribute('aria-selected'), 'true');
+          const scrollTop = await p.locator('.editor textarea').evaluate(el => el.scrollTop);
+          assert.equal(scrollTop % 22, 0);
+        }
         if (stepName === 'rules-resources') {
           // Verify the new read-only viewer at every supported viewport/theme,
           // including search beyond the 500-row DOM cap and null binary arrays.
@@ -384,12 +403,25 @@ try {
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
-      await p.click('.pb-square');
-      await p.getByRole('button', { name: /判定网址/ }).click();
+      await p.getByRole('button', { name: '规则判定', exact: true }).click();
       await p.waitForSelector('.rule-judge-pop');
+      const anchor = await p.locator('.judge-at-button:not(.kat-leaving)').evaluate(async pop => {
+        await Promise.all(pop.getAnimations().map(a => a.finished));
+        const box = pop.getBoundingClientRect(), trigger = document.querySelector('.judge-trigger').getBoundingClientRect();
+        return { gap: box.top - trigger.bottom, dx: box.left - trigger.left, right: innerWidth - box.right };
+      });
+      assert.ok(Math.abs(anchor.gap - 8) < 1 && anchor.right >= 15);
+      assert.ok(Math.abs(anchor.dx) < 1 || (anchor.dx < 0 && anchor.right <= 17));
       const judgeH = await p.evaluate(() => [...document.querySelector('.rule-judge-form').children].map((c) => Math.round(c.getBoundingClientRect().height)));
       if (judgeH.some((h) => h !== 34)) failures.push(`RuleJudge heights=${JSON.stringify(judgeH)}`);
+      const input = p.locator('.rule-judge-form input');
+      await input.fill('openai.com');
+      await input.press('Enter');
+      await p.waitForSelector('.rule-judge-res-grid');
+      await input.fill('example.org');
+      assert.equal(await p.locator('.rule-judge-res-grid').count(), 0);
       await p.keyboard.press('Escape');
+      assert.ok(await p.locator('.judge-trigger').evaluate(b => document.activeElement === b));
       await p.waitForTimeout(50);
 
       await p.click('[data-page="dns"]');
@@ -510,12 +542,21 @@ try {
     // 4a. PolicyReveal collapsed child DOM count === 0
     await vp.goto(`${base}/#policies`, { waitUntil: 'networkidle' });
     await vp.waitForSelector('[data-group]');
+    const card = vp.locator('.pcard[data-group]').first();
+    const head = card.locator('.pc-head');
+    assert.equal(await head.getAttribute('aria-expanded'), 'false');
+    const collapsedChildDom = await vp.locator('.pcard .pc-reveal-inner > *').count();
+    assert.equal(collapsedChildDom, 0);
+    await head.press('Enter');
+    await card.locator('.pc-reveal.open .pc-reveal-inner > *').first().waitFor({ state: 'attached' });
+    await head.press('Enter');
+    await head.press('Enter');
+    await vp.waitForTimeout(380);
+    assert.ok(await card.locator('.pc-reveal.open .pc-reveal-inner > *').count());
+    await head.press('Enter');
+    await vp.waitForFunction(() => document.querySelector('.pcard') && !document.querySelector('.pcard .pc-reveal-inner > *'));
     await vp.click('[data-page="connections"]');
     await vp.waitForSelector('.conn-entry');
-    const collapsedChildDom = await vp.evaluate(() => document.querySelectorAll('.pc-reveal:not(.open) .pc-reveal-inner *').length);
-    if (collapsedChildDom !== 0) {
-      failures.push(`PolicyReveal(open=false) mounted child DOM=${collapsedChildDom}, expected 0`);
-    }
 
     // 4b. exitGhost rapid double-Escape (20ms interval): SelectPopover + Modal both close cleanly
     await vp.click('[data-page="rules"]');

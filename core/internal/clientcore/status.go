@@ -395,7 +395,7 @@ func (h *Host) statusLocked() any {
 			groups = append(groups, gv)
 		}
 	}
-	now := time.Now()
+	now := time.Now().In(trafficZone)
 	view := h.history.snapshot()
 	runtimeDomains := []kernel.DomainTrafficView{}
 	var runtimeDirectUp, runtimeDirectDown uint64

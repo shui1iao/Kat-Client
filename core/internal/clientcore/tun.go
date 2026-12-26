@@ -3,6 +3,7 @@ package clientcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/shui1iao/Kat/internal/elevated"
 	"github.com/shui1iao/Kat/internal/tunplatform"
 	"github.com/shui1iao/Kat/internal/tunstack"
@@ -42,7 +43,7 @@ func (h *Host) makeTUNLocked() error {
 		defer cancel()
 		h.tunSession.ReportTUN(ctx, d)
 	}, Start: func(ctx context.Context, dev tunplatform.Device, fc tunplatform.FlowContext) (tunplatform.DataPlane, error) {
-		return tunstack.StartReady(ctx, tunstack.Config{Device: dev, Ingress: ingress, Admitting: fc.Admitting, Epoch: fc.Epoch})
+		return tunstack.StartManaged(ctx, tunstack.Config{Device: dev, Ingress: ingress, Admitting: fc.Admitting, Epoch: fc.Epoch})
 	}})
 	if e != nil {
 		return e
@@ -73,6 +74,50 @@ func (h *Host) tunFailure(e error) *Error {
 	out.Tun = &d
 	return out
 }
+
+// All outer apply failures come here. A failed reverse update may itself
+// have compensated back to the rejected candidate. Never leave it admitting.
+func (h *Host) rollbackApplyLocked(tx *documentSave, routesChanged, localFailed bool) *Error {
+	var failure *Error
+	if routesChanged {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		err := h.tun.SetExcludeCIDRs(ctx, h.doc.tunExcludeCIDRs)
+		cancel()
+		if err != nil {
+			h.cancelBootstrapLocked()
+			stop, done := context.WithTimeout(context.Background(), 45*time.Second)
+			st, stopErr := h.tun.Disable(stop)
+			done()
+			h.syncTUNEgressLocked()
+			if stopErr != nil || st.Enabled || st.CleanupPending || !st.CleanupComplete {
+				err = tunplatform.ServiceFailure("route_install", "RECOVERY_PENDING", nil, nil, errors.Join(err, stopErr))
+			}
+			failure = fail("rollback_failed", "client.tun_exclude_cidrs", "TUN route rollback failed; check TUN recovery before enabling again")
+			failure.Tun = h.tunFailure(err).Tun
+		}
+	}
+	if localFailed {
+		h.localReady = h.checkLocal()
+	}
+	if tx.rollback() != nil {
+		message := "Runtime retained; file restoration FAILED; retry previous document"
+		if failure != nil {
+			message = "Runtime rollback failed (restart core required); file restoration FAILED; retry previous document"
+		} else if localFailed {
+			message = "Local listener rollback failed (restart core required); file restoration FAILED; retry previous document"
+		}
+		out := fail("rollback_failed", "text", message)
+		if failure != nil {
+			out.Tun = failure.Tun
+		}
+		return out
+	}
+	if localFailed && failure != nil {
+		failure.Message = "TUN and local listener rollback failed; restart core required"
+	}
+	return failure
+}
+
 func (h *Host) tunPrepare(ctx context.Context, params json.RawMessage) (any, *Error) {
 	if e := decodeParams(params, &struct{}{}); e != nil {
 		return nil, e
@@ -84,6 +129,13 @@ func (h *Host) tunPrepare(ctx context.Context, params json.RawMessage) (any, *Er
 	}
 	h.cancelBootstrapLocked()
 	defer h.syncTUNEgressLocked()
+	// A failed reverse update may have left the now-disabled manager's
+	// dormant configuration at B. Only the accepted document can rearm it.
+	if st := h.tun.Status(); !st.Enabled && (st.State == "off" || st.CleanupComplete) {
+		if e := h.tun.SetExcludeCIDRs(ctx, h.doc.tunExcludeCIDRs); e != nil {
+			return nil, h.tunFailure(e)
+		}
+	}
 	p, e := h.tun.Prepare(ctx)
 	return map[string]any{"token": p.Token, "tun": h.tun.Status()}, h.tunFailure(e)
 }

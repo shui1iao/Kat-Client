@@ -48,6 +48,8 @@ pub mod update_check;
 pub mod update_handoff_protocol;
 pub mod update_key;
 pub mod update_manifest;
+#[cfg(any(all(windows, feature = "desktop"), test))]
+mod update_store;
 pub mod user_store;
 pub mod watchdog_control;
 pub mod window_geometry;

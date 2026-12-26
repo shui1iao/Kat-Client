@@ -6,7 +6,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"weak"
 )
 
 func TestParsePreviewTarget(t *testing.T) {
@@ -125,5 +127,54 @@ func TestPreviewTargetProjectionAndOrder(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected DNS error, got nil")
+	}
+}
+
+func TestPreviewKeepsMappedRuleSetAcrossRefresh(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KAT_ROUTE_INDEX_CACHE_DIR", filepath.Join(dir, "cache"))
+	path := filepath.Join(dir, "ranges.txt")
+	if err := os.WriteFile(path, []byte("203.0.113.0/24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Final: "direct", RuleSets: []RuleSetOptions{{Name: "ranges", Format: FormatIPCIDR, Path: path}}, Rules: []Rule{{RuleSet: "ranges", Outbound: "mapped"}}}
+	e, err := NewReadOnlyEngine(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	rs := e.sets[0]
+	if !rs.data.Load().mmapBacked {
+		t.Fatal("fixture did not map the rule set")
+	}
+	old := weak.Make(rs.data.Load())
+	waiting, refreshed := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(refreshed)
+		<-waiting
+		if err := os.WriteFile(path, []byte("10.0.0.0/8\n"), 0600); err != nil {
+			t.Error(err)
+			return
+		}
+		e.mu.Lock()
+		e.loadLocal(rs.src)
+		e.mu.Unlock()
+		runtime.GC()
+	}()
+	res, err := e.PreviewTarget(t.Context(), opts, "check.example", func(context.Context, string) ([]netip.Addr, error) {
+		close(waiting)
+		<-refreshed
+		if old.Value() == nil {
+			t.Error("mmap owner collected during DNS")
+			return nil, errors.New("unsafe to access old mapping")
+		}
+		return []netip.Addr{netip.MustParseAddr("203.0.113.5")}, nil
+	})
+	if err != nil || res.Matched.Policy != "mapped" {
+		t.Fatalf("in-flight preview lost original snapshot: %+v, %v", res, err)
+	}
+	next, err := e.PreviewTarget(t.Context(), opts, "203.0.113.5", nil)
+	if err != nil || next.Matched.Policy != "direct" {
+		t.Fatalf("next preview missed refresh: %+v, %v", next, err)
 	}
 }

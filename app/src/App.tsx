@@ -15,7 +15,7 @@ import { Policies } from './pages/Policies';
 import { Rules } from './pages/Rules';
 import { Config } from './pages/Config';
 import { Nodes } from './pages/Nodes';
-import { Settings, type SettingsSection } from './pages/Others';
+import { Settings, SETTINGS_SECTIONS, type SettingsSection } from './pages/Others';
 import { Connections } from './pages/Connections';
 import { Logs, type LogTab } from './pages/Logs';
 import { Dns, type DnsTab } from './pages/Dns';
@@ -43,7 +43,7 @@ function parseRouteHash(): {
   if (raw === 'kernel') return { page: 'settings', settingsSection: 'kernel' };
   if (raw.startsWith('settings-')) {
     const sec = raw.slice('settings-'.length) as SettingsSection;
-    if (['general', 'network', 'dns', 'kernel', 'updates'].includes(sec)) {
+    if (SETTINGS_SECTIONS.some(({ value }) => value === sec)) {
       return { page: 'settings', settingsSection: sec };
     }
   }
@@ -61,7 +61,7 @@ export default function App() {
   useEffect(installExitGhosts, []);
   useEffect(trackPress, []);
   useEffect(installScrollFade, []);
-  const initial = parseRouteHash();
+  const [initial] = useState(parseRouteHash);
   const [page, setPage] = useState<PageId>(initial.page);
   const [rulesTab, setRulesTab] = useState<'rules' | 'resources'>(initial.rulesTab ?? 'rules');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(initial.settingsSection ?? 'general');
@@ -105,9 +105,6 @@ export default function App() {
   const updates = useSoftwareUpdates(c);
 
   const go = (p: PageId) => {
-    if (p === 'rules' && location.hash === '#resources') {
-      // keep hash if explicitly opened via #resources unless user clicked sidebar
-    }
     if (location.hash !== '#' + p) location.hash = p;
     setPage(p);
   };
@@ -160,7 +157,6 @@ export default function App() {
                   <Dashboard
                     c={c}
                     diagnostics={diagnostics}
-                    origin={orbitOrigin}
                     onConnections={(tab, connId) => {
                       setConnTab(tab);
                       if (connId !== undefined) setSelectedConnId(connId);

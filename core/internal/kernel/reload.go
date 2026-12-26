@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/shui1iao/Kat/internal/route"
@@ -106,12 +107,16 @@ func (s *Server) supersede() {
 	})
 }
 
-func (s *Server) release() {
+func (s *Server) closeGenerationResources() {
 	if s.clientCancel != nil {
 		s.clientCancel()
 	}
 	s.rt.close()
 	s.closeDNS()
+}
+
+func (s *Server) release() {
+	s.closeGenerationResources()
 	s.gensMu.Lock()
 	delete(s.gens, s.id)
 	s.gensMu.Unlock()
@@ -153,13 +158,13 @@ func (e *prepareError) Unwrap() error { return e.err }
 
 // plan holds what prepare created and commit installs (or abort undoes).
 type plan struct {
-	keys        []string
-	newTCP      map[string]net.Listener
-	rebindTCP   map[string]rebindSpec
-	logger      *logger // non-nil: replace the log sink
-	sel         map[string]selRecord
-	selLog      []string
-	state       *statePlan
+	keys      []string
+	newTCP    map[string]net.Listener
+	rebindTCP map[string]rebindSpec
+	logger    *logger // non-nil: replace the log sink
+	sel       map[string]selRecord
+	selLog    []string
+	state     *statePlan
 }
 
 type rebindSpec struct {
@@ -200,11 +205,7 @@ func (k *core) prepareContext(ctx context.Context, c Config, prev *Server) (*Ser
 	p := &plan{newTCP: map[string]net.Listener{}, rebindTCP: map[string]rebindSpec{}}
 	fail := func(stage string, e error) (*Server, *plan, error) {
 		p.abort()
-		if g.clientCancel != nil {
-			g.clientCancel()
-		}
-		g.rt.close()
-		g.closeDNS()
+		g.closeGenerationResources()
 		return nil, nil, &prepareError{stage, e}
 	}
 	if e := ctx.Err(); e != nil {
@@ -377,7 +378,14 @@ func logSinkChanged(a, b *LogOptions) bool {
 
 // commit installs prepared generation g. The caller holds reloadMu.
 func (k *core) commit(g *Server, p *plan) error { return k.commitContext(context.Background(), g, p) }
-func (k *core) commitContext(caller context.Context, g *Server, p *plan) error {
+func (k *core) commitContext(caller context.Context, g *Server, p *plan) (err error) {
+	// Commit consumes the prepared candidate, even if admission is canceled.
+	defer func() {
+		if err != nil {
+			p.abort()
+			g.closeGenerationResources()
+		}
+	}()
 	// Commit admission is the linearization point: state.install is the first
 	// fallible publication (it restores itself on failure). No cancellation
 	// checks after admission: complete the generation and acknowledge success.
@@ -585,6 +593,42 @@ func (s *Server) reloadCandidateContext(ctx context.Context, trigger string, rer
 	defer k.reloadMu.Unlock()
 	return s.reloadCandidateLockedContext(ctx, trigger, reread, candidate, nil)
 }
+
+// ApplySharedDatabaseContext fences a fixed-path replacement against provider
+// rebuilds, which may read that same path while preparing a generation. Once
+// publish starts, finish always runs before releasing reloadMu. Neither callback
+// may re-enter reload or wait for work that requires reloadMu.
+func (s *Server) ApplySharedDatabaseContext(ctx context.Context, kind string, generation uint64, publish func() (Config, error), finish func(bool) error) (err error) {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if s.GenerationID() != generation {
+		return route.ErrResourceRefresh
+	}
+	accepted := false
+	defer func() {
+		if e := finish(accepted); e != nil {
+			err = e
+		}
+	}()
+	c, err := publish()
+	if err != nil {
+		return err
+	}
+	if len(c.raw) == 0 {
+		c.raw, err = json.Marshal(c)
+		if err != nil {
+			return err
+		}
+	}
+	c.resourceChange = &resourceChangeCheck{kind: kind, name: kind, generation: generation}
+	_, err = s.reloadCandidateLockedContext(ctx, "client", false, &c, nil)
+	accepted = err == nil // A late cancellation cannot undo a committed generation.
+	return err
+}
+
 func (s *Server) reloadProvider(ctx context.Context, q *providerCandidate) (ReloadResult, error) {
 	k := s.core
 	k.reloadMu.Lock()
@@ -703,11 +747,6 @@ func (s *Server) reloadCandidateLockedContext(ctx context.Context, trigger strin
 	g, p, e := k.prepareContext(ctx, c, prev)
 	if e == nil {
 		e = k.commitContext(ctx, g, p)
-		if e != nil {
-			p.abort()
-			g.rt.close()
-			g.closeDNS()
-		}
 	}
 	if e != nil {
 		// The discarded generation does not consume a number (reloadMu is

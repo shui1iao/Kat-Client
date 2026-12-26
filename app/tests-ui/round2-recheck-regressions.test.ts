@@ -196,7 +196,8 @@ test('[FE-P1-1 / FE-P1-2 / FE-P2-1 / FE-P3-1] virtual scroll drag keep-alive, of
   const rulesSrc = readFileSync(resolve(import.meta.dirname, '../src/pages/Rules.tsx'), 'utf8');
   assert.equal(rulesSrc.includes('application/x-kat-rule'), true);
   assert.equal(rulesSrc.includes("window.addEventListener('dragend', clear)"), true);
-  assert.equal(rulesSrc.includes('visibleRef.current.some((item) => item.i === targetIdx)'), true);
+  assert.match(rulesSrc, /visibleRef\.current\.findIndex\(item => item\.i === target\)/);
+  assert.match(rulesSrc, /id !== judgeReq\.current \|\| !sc/);
   assert.equal(rulesSrc.includes('!!ruleScrollRef.current?.querySelector(rowSelector)'), false);
 
   const connSrc = readFileSync(resolve(import.meta.dirname, '../src/pages/Connections.tsx'), 'utf8');

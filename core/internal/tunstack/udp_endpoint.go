@@ -98,7 +98,8 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 	// (UDPMTU=1420) via ICMPv4 Fragmentation Needed (when DF=1) or ICMPv6 Packet
 	// Too Big so QUIC/UDP peers converge immediately without blackholing upstream.
 	if pkt.totalLen > UDPMTU && pkt.hdrLen >= 20 {
-		needPTB := (pkt.ver == 6) || (pkt.ver == 4 && pkt.df)
+		// A reassembled IPv6 datagram is not an oversized wire packet.
+		needPTB := (pkt.ver == 6 && !pkt.reassembled) || (pkt.ver == 4 && pkt.df)
 		if needPTB {
 			r.mu.Lock()
 			ok := !r.stopping && !r.paused && r.cfg.Admitting() && r.ctx.Err() == nil

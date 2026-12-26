@@ -45,6 +45,76 @@ mod tests {
 pub fn gui_running() -> Error { Error::new("INSTALL_GUI_RUNNING", "已安装的 Kat 正在运行，请正常退出后运行新版 Kat Setup 安装程序") }
 pub fn rollback_failed() -> Error { Error::new("INSTALL_ROLLBACK_FAILED", "服务变更失败且恢复未完成，已保留回滚副本，请勿继续安装并查看诊断记录") }
 
+// Attempt each independent restore even if an earlier one failed. Keep the first
+// failure for the fixed two-stage report; the caller must retain work on error.
+#[cfg(any(windows, test))]
+pub(crate) fn recover_uninstall(
+    registration: impl FnOnce() -> Result<()>,
+    apps: impl FnOnce() -> Result<()>,
+    binding: impl FnOnce() -> Result<()>,
+    moved: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    restart: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let mut outcome = Ok(());
+    let mut record = |stage: &str, result: Result<()>| {
+        if outcome.is_ok() {
+            outcome = result.map_err(|e| at(stage, e));
+        }
+    };
+    record("recover_registration", registration());
+    record("recover_apps", apps());
+    record("recover_binding", binding());
+    for (src, dst) in moved.into_iter().rev() {
+        record(
+            "recover_files",
+            std::fs::rename(dst, src).map_err(|e| Error::io("INSTALL_REMOVE", &e)),
+        );
+    }
+    record("recover_restart", restart());
+    outcome
+}
+
+#[test]
+fn uninstall_recovery_continues_after_registry_and_file_failures() {
+    use std::{cell::RefCell, fs};
+    let dir = std::env::temp_dir().join(format!("kat-uninstall-test-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let restored = dir.join("app");
+    let blocked = dir.join("missing-parent").join("service");
+    let backup = dir.join("service.bak");
+    fs::write(dir.join("app.bak"), b"app").unwrap();
+    fs::write(&backup, b"service").unwrap();
+    let calls = RefCell::new(Vec::new());
+    let fail = |stage| {
+        calls.borrow_mut().push(stage);
+        Err(Error::new("INSTALL_REGISTRATION", "injected"))
+    };
+    let error = recover_uninstall(
+        || fail("registration"),
+        || fail("apps"),
+        || fail("binding"),
+        vec![(restored.clone(), dir.join("app.bak")), (blocked, backup.clone())],
+        || {
+            assert_eq!(fs::read(&restored).unwrap(), b"app");
+            fail("restart")
+        },
+    ).unwrap_err();
+    assert!(error.message.starts_with("stage=recover_registration;"));
+    assert_eq!(*calls.borrow(), ["registration", "apps", "binding", "restart"]);
+    assert_eq!(fs::read(backup).unwrap(), b"service");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn uninstall_deletes_service_last_and_keeps_failed_rollback_directory() {
+    let code = include_str!("windows/installer.rs").split_once("fn uninstall_application(").unwrap().1;
+    let (_, commit) = code.split_once("super::install_location::write(None)?").unwrap();
+    let (_, rollback) = commit.split_once("DeleteService(service.0)").unwrap();
+    let (_, recovery) = rollback.split_once("recover_uninstall(").unwrap();
+    assert!(recovery.find("return Err(crate::installer_update::rollback_errors").unwrap()
+        < recovery.find("remove_dir_all").unwrap());
+}
+
 // Only frozen stages and allowlisted codes are forwarded; never original messages/paths.
 fn valid_stage(s:&str)->bool{matches!(s,"prepare"|"stop"|"replace"|"configure"|"start"|"operation"|"recovery"|"recover_service_acl"|"recover_stop"|"recover_files"|"recover_binding"|"recover_apps"|"recover_registration"|"recover_remove_service"|"recover_restart"|"uninstall_stop"|"uninstall_binding"|"uninstall_delete"|"uninstall_files"|"uninstall_registration"|"uninstall_apps"|"uninstall_service")}
 pub fn at(stage:&str,error:Error)->Error{let stage=if valid_stage(stage){stage}else{"operation"};let code=crate::safe_log::safe_code(&error.code);let mut out=Error::new(&code,&format!("stage={stage}; code={code}"));out.os_error=error.os_error;out}

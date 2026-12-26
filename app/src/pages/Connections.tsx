@@ -25,7 +25,6 @@ interface ProcessBucket {
   key: string;
   name: string;
   path?: string;
-  sampleHost?: string;
   items: (ConnectionInfo | ClosedConnection)[];
   totalRate: number | null;
   totalBytes: number;
@@ -59,7 +58,8 @@ export function Connections({
   const [readBack, setReadBack] = useState<{ connection_instance: string; ids: number[] } | null>(null);
   const [q, setQ] = useState('');
   const [process, setProcess] = useState('*');
-  const [sortBy, setSortBy] = useState<ConnSort>('rate');
+  const [preferredSort, setSortBy] = useState<ConnSort>('rate');
+  const sortBy = tab === 'closed' && preferredSort === 'rate' ? 'traffic' : preferredSort;
   const [groupByProc, setGroupByProc] = useState(false);
   const [openProcs, setOpenProcs] = useState<Set<string>>(() => new Set());
   const [localSelectedId, setLocalSelectedId] = useState<number | null>(null);
@@ -129,7 +129,11 @@ export function Connections({
     onSelectId?.(next);
   };
 
-  const toggleProcGroup = (key: string) => {
+  const needle = q.trim().toLowerCase();
+  const autoOpen = (bucket: ProcessBucket) => !!needle && bucket.items.length <= 8;
+  const toggleProcGroup = (bucket: ProcessBucket) => {
+    if (autoOpen(bucket)) return;
+    const { key } = bucket;
     setOpenProcs((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -152,8 +156,7 @@ export function Connections({
     }
   }
 
-  const needle = q.trim().toLowerCase();
-  const byProcess = list.filter((x) => process === '*' || (x.process_name || '') === process);
+  const byProcess = process === '*' ? list : list.filter(x => (x.process_name || '') === process);
   const shown = needle
     ? byProcess.filter((x) =>
         [
@@ -171,11 +174,11 @@ export function Connections({
     : byProcess;
 
   const sorted = [...shown].sort((a, b) => {
-    if (sortBy === 'rate' && tab === 'active') {
+    if (sortBy === 'rate') {
       const diff = (rateOf(b.id) ?? -1) - (rateOf(a.id) ?? -1);
       if (diff !== 0) return diff;
     }
-    if (sortBy === 'traffic' || (sortBy === 'rate' && tab === 'closed')) {
+    if (sortBy === 'traffic') {
       const diff = b.up + b.down - (a.up + a.down);
       if (diff !== 0) return diff;
     }
@@ -197,7 +200,6 @@ export function Connections({
           key,
           name: rawName || '未知进程',
           path: x.process_path,
-          sampleHost: x.dest_host || x.host,
           items: [],
           totalRate: null,
           totalBytes: 0,
@@ -206,7 +208,6 @@ export function Connections({
         map.set(key, b);
       }
       if (!b.path && x.process_path) b.path = x.process_path;
-      if (!b.sampleHost && (x.dest_host || x.host)) b.sampleHost = x.dest_host || x.host;
       b.items.push(x);
       const r = tab === 'active' ? rateOf(x.id) : null;
       if (b.items.length === 1) b.totalRate = r;
@@ -217,10 +218,10 @@ export function Connections({
     }
     procBuckets.push(...map.values());
     procBuckets.sort((a, b) => {
-      if (sortBy === 'rate' && tab === 'active' && b.totalRate !== a.totalRate) {
+      if (sortBy === 'rate' && b.totalRate !== a.totalRate) {
         return (b.totalRate ?? -1) - (a.totalRate ?? -1);
       }
-      if ((sortBy === 'traffic' || (sortBy === 'rate' && tab === 'closed')) && b.totalBytes !== a.totalBytes) {
+      if (sortBy === 'traffic' && b.totalBytes !== a.totalBytes) {
         return b.totalBytes - a.totalBytes;
       }
       if (sortBy === 'newest' && b.latestAt !== a.latestAt) {
@@ -249,12 +250,12 @@ export function Connections({
     if (scrolledKeyRef.current === targetKey) return;
     const selector = `[data-conn-id="${CSS.escape(String(selectedId))}"]`;
     if (groupByProc) {
-      const hit = list.find((x) => x.id === selectedId);
-      if (hit) {
-        const key = (hit.process_name || '').trim().toLowerCase() || '__unknown__';
-        setOpenProcs((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
-        scrolledKeyRef.current = targetKey;
+      const bucket = procBuckets.find(b => b.items.some(x => x.id === selectedId));
+      if (!bucket) return;
+      if (!autoOpen(bucket)) {
+        setOpenProcs(prev => prev.has(bucket.key) ? prev : new Set(prev).add(bucket.key));
       }
+      scrolledKeyRef.current = targetKey;
       requestAnimationFrame(() => {
         tableRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'nearest' });
       });
@@ -287,7 +288,7 @@ export function Connections({
         }
       });
     });
-  }, [selectedId, tab, groupByProc, hasLoadedList, sorted, list]);
+  }, [selectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, needle]);
 
   const nodeProtoMap = useNodeProtoMap(c);
 
@@ -343,31 +344,29 @@ export function Connections({
         </div>
 
         <PolicyReveal open={isSel}>
-          <FlowDetail
-            e={tab === 'closed' ? (x as ClosedConnection) : { ...x, end: undefined }}
-            rawChain={rawChain}
-            labelOf={c.label}
-            nodeProtoMap={nodeProtoMap}
-            canCreateRule={c.connected && !c.doc.saving}
-            onCreateRule={() => setRuleFlow(x)}
-            extraActions={
-              tab === 'active'
-                ? (() => {
-                    const captured = captureCloseTargets(closeReply, [x]);
-                    return (
-                      <button
-                        type="button"
-                        className="btn sm danger"
-                        disabled={closing || !captured}
-                        onClick={() => void closeCaptured(captured)}
-                      >
-                        断开连接
-                      </button>
-                    );
-                  })()
-                : undefined
-            }
-          />
+          {() => {
+            const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
+            return (
+              <FlowDetail
+                e={tab === 'closed' ? (x as ClosedConnection) : { ...x, end: undefined }}
+                rawChain={rawChain}
+                labelOf={c.label}
+                nodeProtoMap={nodeProtoMap}
+                canCreateRule={c.connected && !c.doc.saving}
+                onCreateRule={() => setRuleFlow(x)}
+                extraActions={tab === 'active' ? (
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    disabled={closing || !captured}
+                    onClick={() => void closeCaptured(captured)}
+                  >
+                    断开连接
+                  </button>
+                ) : undefined}
+              />
+            );
+          }}
         </PolicyReveal>
       </div>
     );
@@ -393,6 +392,21 @@ export function Connections({
                 },
               ]}
             />
+            <button
+              type="button"
+              className={'btn proc-group-toggle' + (groupByProc ? ' is-on' : '')}
+              role="switch"
+              aria-label="按进程分组"
+              aria-checked={groupByProc}
+              {...tip(groupByProc ? '取消按进程分组' : '按进程分组')}
+              onClick={() => {
+                if (!groupByProc) setProcess('*');
+                setGroupByProc(!groupByProc);
+              }}
+            >
+              <Icon name={groupByProc ? 'check' : 'layers'} size={16} />
+              <span>按进程分组</span>
+            </button>
             {!paused && (
               <span className={'conn-freeze-hint' + (hoverFrozen ? ' is-on' : '')} aria-live="polite">
                 悬停已冻结
@@ -401,7 +415,7 @@ export function Connections({
           </>
         }
         search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />}
-        filtered={process !== '*' || groupByProc || paused}
+        filtered={process !== '*' || paused}
         menu={
           <>
             <MenuField label="进程">
@@ -426,16 +440,6 @@ export function Connections({
                   ...(tab === 'active' ? [{ value: 'rate', label: '按速率' }] : []),
                   { value: 'traffic', label: '按流量' },
                 ]}
-              />
-            </MenuField>
-            <MenuField label="按进程分组">
-              <SettingSwitch
-                ariaLabel="按进程分组"
-                on={groupByProc}
-                onToggle={(next) => {
-                  setGroupByProc(next);
-                  if (next) setProcess('*');
-                }}
               />
             </MenuField>
             <MenuField label="暂停刷新">
@@ -487,7 +491,7 @@ export function Connections({
                 {tab === 'active' && <span />}
               </div>
               {procBuckets.map((b) => {
-                const isOpen = openProcs.has(b.key) || (!!needle && b.items.length <= 8);
+                const isOpen = openProcs.has(b.key) || autoOpen(b);
                 const uniqHosts: string[] = [];
                 for (const it of b.items) {
                   const h = it.dest_host || it.host || it.target;
@@ -503,11 +507,11 @@ export function Connections({
                       role="row"
                       tabIndex={0}
                       aria-expanded={isOpen}
-                      onClick={() => toggleProcGroup(b.key)}
+                      onClick={() => toggleProcGroup(b)}
                       onKeyDown={(e) => {
                         if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
-                          toggleProcGroup(b.key);
+                          toggleProcGroup(b);
                         }
                       }}
                     >
@@ -557,15 +561,17 @@ export function Connections({
                     </div>
 
                     <PolicyReveal open={isOpen}>
-                      <div className="conn-proc-children">
-                        <div className="flow-head is-nested" role="row">
-                          <span />
-                          <span>目标 · 规则</span>
-                          <span>落地节点 · 策略</span>
-                          <span className="r">{tab === 'active' ? '速率 / 总量' : '结束 / 总量'}</span>
+                      {() => (
+                        <div className="conn-proc-children">
+                          <div className="flow-head is-nested" role="row">
+                            <span />
+                            <span>目标 · 规则</span>
+                            <span>落地节点 · 策略</span>
+                            <span className="r">{tab === 'active' ? '速率 / 总量' : '结束 / 总量'}</span>
+                          </div>
+                          {b.items.map((x) => renderConnRow(x, true))}
                         </div>
-                        {b.items.map((x) => renderConnRow(x, true))}
-                      </div>
+                      )}
                     </PolicyReveal>
                   </div>
                 );

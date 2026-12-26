@@ -35,7 +35,7 @@ func decodeRequest(frame []byte) (Request, *Error) {
 	if json.Unmarshal(frame, &fields) != nil || fields == nil {
 		return r, fail("invalid_request", "", "Request object required")
 	}
-	if b, ok := fields["id"]; !ok || json.Unmarshal(b, &r.ID) != nil {
+	if b, ok := fields["id"]; !ok || len(b) == 0 || b[0] != '"' || json.Unmarshal(b, &r.ID) != nil {
 		return r, fail("invalid_request", "id", "String id required")
 	}
 	if b, ok := fields["method"]; !ok || json.Unmarshal(b, &r.Method) != nil || r.Method == "" {
@@ -305,13 +305,10 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-pool }()
+			defer release()
 			rctx, stop := context.WithTimeout(parentCtx, requestBudget(r.Method))
 			defer stop()
 			result, err := h.Request(rctx, r.Method, r.Params)
-			idMu.Lock()
-			delete(ids, r.ID)
-			idMu.Unlock()
 			if err != nil {
 				write(Response{ID: r.ID, Error: err}, nil)
 			} else {

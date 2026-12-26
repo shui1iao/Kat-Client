@@ -15,7 +15,7 @@ import (
 func TestHistoryRollbackAcrossMidnightAndReopen(t *testing.T) {
 	dir := t.TempDir()
 	h := &Host{workspace: dir}
-	d := time.Date(2026, 12, 24, 23, 0, 0, 0, time.Local)
+	d := time.Date(2026, 12, 24, 23, 0, 0, 0, trafficZone)
 	h.history.add(d, 1, 2)
 	h.history.add(d.Add(2*time.Hour), 3, 6)
 	h.history.add(d.Add(30*time.Minute), 4, 8)
@@ -191,5 +191,15 @@ func TestConnectionGroupOrderMembersAndEmptyLists(t *testing.T) {
 	active[1].Chain = []string{"a", "b"}
 	if len(mergeActiveConns(active[:2])) != 2 {
 		t.Fatal("ambiguous chain key")
+	}
+}
+
+func TestTrafficBucketsUseDisplayTimeZone(t *testing.T) {
+	var h history
+	now := time.Date(2026, 12, 31, 15, 59, 0, 0, time.UTC)
+	h.add(now, 1, 3)
+	h.add(now.Add(time.Minute).In(time.FixedZone("west", -8*3600)), 3, 5)
+	if len(h.Daily) != 2 || h.Daily[0].Date != "2026-12-31" || h.Daily[1].Date != "2027-01-01" || h.Daily[1].Down != 2 || h.HourlyDate != h.Daily[1].Date || len(h.Hourly) != 1 || h.Hourly[0].Hour != 0 || h.Hourly[0].Up != 2 {
+		t.Fatalf("expected midnight rollover at UTC+8: %+v / %+v", h.Daily, h.Hourly)
 	}
 }

@@ -223,12 +223,14 @@ func Start(c Config) (*Server, error) {
 		}
 	}
 	s, plan, e := k.prepare(c, nil)
+	if e == nil {
+		e = k.commit(s, plan)
+	}
 	if e != nil {
 		k.reloadMu.Unlock()
 		k.shutdownCore()
 		return nil, startError(e)
 	}
-	k.commit(s, plan)
 	k.installProviders(prov)
 	k.startStats(&c)
 	k.reloadMu.Unlock()

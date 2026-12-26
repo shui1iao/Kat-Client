@@ -1,6 +1,7 @@
 import { normalizeDesktopSettings, normalizeNetworkStatus } from './normalize';
 import {handleTrayAction,selectGroupMember,traySnapshot,type TrayAPI} from './tray';
 import {probeInterruption} from './policyProbe';
+import { PolicyIndex } from './policyIndex';
 import {connectionRates,withConnectionSnapshot} from './presentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
@@ -822,10 +823,17 @@ export function useClient(connectionsVisible = false) {
   };
   // Resolve probe paths only through acknowledged runtime choices. Removing a
   // pending hop blocks that path (including unpins) without locking peer groups.
-  const probeGroups = status?.runtime.state === 'running' && !doc.uncertain && statusSource.current === doc.source
-    ? (status.groups ?? []).filter(g => !Object.hasOwn(selections, g.name)) : [];
+  const statusGroups = status?.groups;
+  const probeReady = status?.runtime.state === 'running' && !doc.uncertain && statusSource.current === doc.source;
+  const probeGroups = useMemo(() => {
+    if (!probeReady || !Array.isArray(statusGroups)) return [];
+    return Object.keys(selections).length ? statusGroups.filter(g => !Object.hasOwn(selections, g.name)) : statusGroups;
+  }, [probeReady, statusGroups, selections]);
   const pendingSelection = (group:string) => Object.hasOwn(selections, group) ? selections[group] : undefined;
-  const labels=useMemo(()=>originalNames(doc.source),[doc.source]),label=(name:string|null|undefined)=>name?labels.get(name)??name:'—';
+  const label = useMemo(() => {
+    const labels = originalNames(doc.source);
+    return (name: string | null | undefined) => name ? labels.get(name) ?? name : '—';
+  }, [doc.source]);
   // Host owns its app-restarting flag. Do not echo our own accepted restart as
   // an external snapshot busy condition into its second pre-cleanup check.
   const trayProjectionBlocked=()=>kernelRestarting||doc.saving||doc.uncertain||doc.installing||jobs.current.has('save')||jobs.current.has('network')||jobs.current.has('core');
@@ -900,8 +908,8 @@ export function useClient(connectionsVisible = false) {
   const trayBlockedNow = trayProjectionBlocked();
   const statusRuntimeState = status?.runtime.state;
   const statusMode = status?.mode;
-  const statusGroups = status?.groups;
   const trayStatusNodes = status?.nodes;
+  const policyIndex = useMemo(() => new PolicyIndex(statusGroups, trayStatusNodes), [statusGroups, trayStatusNodes]);
   const statusLocal = status?.local;
   const { nextTray, trayState } = useMemo(() => {
     const snap = traySnapshot(
@@ -910,9 +918,10 @@ export function useClient(connectionsVisible = false) {
       network,
       trayBlockedNow,
       label,
+      policyIndex,
     );
     return { nextTray: snap, trayState: JSON.stringify(snap) };
-  }, [doc.source, statusRuntimeState, statusMode, statusGroups, trayStatusNodes, statusLocal, network, trayBlockedNow, label]);
+  }, [doc.source, statusRuntimeState, statusMode, statusGroups, trayStatusNodes, statusLocal, network, trayBlockedNow, label, policyIndex]);
   if(lastTray.current?.state!==trayState)lastTray.current={state:trayState,payload:nextTray};
   const trayPayload=lastTray.current.payload;
   const trayStateRef=useRef(trayPayload);trayStateRef.current=trayPayload;
@@ -984,6 +993,6 @@ export function useClient(connectionsVisible = false) {
       window.clearInterval(periodic);
     };
   }, [doc.saved !== null, dbAutoUpdateDays]);
-  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
+  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

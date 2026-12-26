@@ -576,7 +576,7 @@ type udpRoute struct {
 }
 
 // udpRouteFor builds accounting only: no hit/event before successful TUN send.
-func (f *flow) udpRouteFor(rule int, chain []string) *udpRoute {
+func (f *flow) udpRouteFor(rule int, chain []string, domain string) *udpRoute {
 	rc, _ := f.s.ruleCounter(rule)
 	r := &udpRoute{}
 	if rc != nil {
@@ -585,7 +585,7 @@ func (f *flow) udpRouteFor(rule int, chain []string) *udpRoute {
 	}
 	r.meters = append(r.meters, f.s.chainCounters(chain)...)
 	if len(chain) > 0 && chain[len(chain)-1] != "reject" {
-		if dm := f.domainMeter(chain[len(chain)-1] == "direct"); dm != nil {
+		if dm := f.s.domainMeterFor(domain, chain[len(chain)-1] == "direct"); dm != nil {
 			r.meters = append(r.meters, dm)
 		}
 	}
@@ -606,7 +606,12 @@ func (f *flow) udpDecided(target Address, rule int, chain []string) *udpRoute {
 		}
 		f.mu.Unlock()
 	}
-	r := f.udpRouteFor(rule, chain)
+	r := f.udpRouteFor(rule, chain, f.domainKey())
+	f.noteUDPDecision(target, rule, chain)
+	return r
+}
+
+func (f *flow) noteUDPDecision(target Address, rule int, chain []string) {
 	rc, key := f.s.ruleCounter(rule)
 	t := target.String()
 	f.mu.Lock()
@@ -635,7 +640,6 @@ func (f *flow) udpDecided(target Address, rule int, chain []string) *udpRoute {
 		}
 		f.emitConnection(t, key, chain, outcome, code)
 	}
-	return r
 }
 
 // udpDNS identifies the internal DNS gateway without inventing a business

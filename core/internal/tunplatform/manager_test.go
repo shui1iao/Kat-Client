@@ -691,3 +691,64 @@ func TestPrepareWaitingNetworkPreservesIntentThenRecoversOrCancelsAndNeverSwallo
 		t.Fatal("cleanup retry failed", e)
 	}
 }
+
+func TestManagerFatalAndCanceledWithdrawalKeepAdapterForRetry(t *testing.T) {
+	for _, fatal := range []bool{false, true} {
+		m, o, b, sw := cleanupFixture(t)
+		o.log = nil
+		if fatal {
+			m.mu.Lock()
+			p := m.plane.(*fakePlane)
+			b.failWAL = true
+			p.err = errors.New("TUN_TCP_ACCEPT_FAILED")
+			close(p.failed)
+			m.mu.Unlock()
+			until := time.After(time.Second)
+			for !m.Status().CleanupPending {
+				select {
+				case <-m.Events():
+				case <-until:
+					t.Fatal("fatal did not trigger withdrawal")
+				}
+			}
+			b.failWAL = false
+		} else {
+			ctx, cancel := context.WithCancel(context.Background())
+			o.readQuery = func(_ Adapter, c Change) (*Value, error) {
+				if c.Installed.Route != nil && !c.Desired {
+					cancel()
+				}
+				return o.rows[c.ID], nil
+			}
+			_, err := m.Disable(ctx)
+			cancel()
+			o.readQuery = nil
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("withdrawal was not interrupted: %v", err)
+			}
+		}
+		_, _, frozen := sw.PolicySnapshot()
+		if st := m.Status(); st.Enabled || !st.CleanupPending || st.CleanupComplete || !frozen || m.admission.Load() || o.dev.closes != 0 || m.journal == nil {
+			t.Fatalf("lost adapter or fence: %+v %v", st, o.log)
+		}
+		if st, err := m.Disable(context.Background()); err != nil || !st.CleanupComplete || o.dev.closes != 1 || b.j.Phase != "complete" {
+			t.Fatalf("retry failed: %+v %v %v", st, err, o.log)
+		}
+	}
+}
+
+func TestManagerCanceledPrepareWithdrawsBeforeDataClose(t *testing.T) {
+	m, o, b := fixtureManager(t, false)
+	defer m.Close()
+	b.rejectAbsentWAL = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	start := m.config.Start
+	m.config.Start = func(life context.Context, d Device, f FlowContext) (DataPlane, error) {
+		cancel()
+		return start(life, d, f)
+	}
+	if _, err := m.Prepare(ctx); !errors.Is(err, context.Canceled) || !m.Status().CleanupComplete || o.dev.closes != 1 || b.j.Phase != "complete" {
+		t.Fatalf("canceled prepare: %v %+v %v", err, m.Status(), o.log)
+	}
+}

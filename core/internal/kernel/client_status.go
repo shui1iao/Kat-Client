@@ -67,11 +67,14 @@ func (f *flow) domainMeter(isDirect bool) *stats.Counter {
 	if f == nil || f.s == nil || f.s.core == nil {
 		return nil
 	}
-	h := f.domainKey()
+	return f.s.domainMeterFor(f.domainKey(), isDirect)
+}
+
+func (s *Server) domainMeterFor(h string, isDirect bool) *stats.Counter {
 	if h == "" {
 		return nil
 	}
-	k := f.s.core
+	k := s.core
 	v, ok := k.domainStats.Load(h)
 	if !ok {
 		if k.domainCount.Load() >= maxTrackedDomains {

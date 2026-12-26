@@ -13,6 +13,22 @@
   overflow: hidden;
 }
 
+/* Only open a window onto a positively verified native surface. The shell
+   tint combines with the separately premultiplied sky and planet; controls,
+   route strokes and text are not part of the transparent layer. */
+@media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
+  :root[data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
+    background: color-mix(in srgb, var(--canvas) 40%, transparent);
+  }
+  :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
+    background: color-mix(in srgb, var(--canvas) 80%, transparent);
+  }
+  :root[data-native-acrylic="enabled"] .orbit[inert] {
+    background: color-mix(in srgb, var(--canvas) 60%, transparent);
+  }
+  :root[data-native-acrylic="enabled"] .orbit:not([data-baked]) .orbit-static { opacity: 0.62; }
+}
+
 .body {
   --x: 206px;
   position: absolute;
@@ -33,21 +49,28 @@
 }
 
 .orbit {
+  /* A reduced-density WebGL viewport scales inside the window, never the shell. */
+  overflow: clip;
   isolation: isolate;
 }
 
-/* A separate backdrop layer; never filter the text or the controls. */
+/* Away from home every card looks through the same softened planet. Sample
+   the map once, not the moving content behind every group/row. Menus, dialogs
+   and sticky headers still frost the text that actually passes behind them. */
+.orbit-soft ~ .workspace { --blur-card: none; }
+.orbit-soft { pointer-events: none; }
 .orbit-soft::after {
   content: "";
   position: absolute;
   inset: 0;
-  pointer-events: none;
-  backdrop-filter: blur(15px);
-  background: color-mix(in srgb, var(--canvas) 14%, transparent);
+  background: color-mix(in srgb, var(--canvas) 6%, transparent);
 }
+.orbit-soft:not([data-baked]) { filter: blur(18px) saturate(112%); }
+.orbit[data-baked] > canvas:first-child { opacity: 0; }
 
 @media (forced-colors: active), (prefers-reduced-transparency: reduce) {
-  .orbit-soft::after { background: var(--canvas); backdrop-filter: none; }
+  .orbit-soft::after { background: var(--canvas); }
+  .orbit-soft:not([data-baked]) { filter: none; }
 }
 
 .orbit-static { pointer-events: none; }
@@ -69,20 +92,25 @@
   left: 0;
   top: 0;
   z-index: 1;
-  width: 112px;
-  height: 30px;
+  /* Constant layout throughout the reveal. The clip is also the pointer target. */
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 196px;
+  height: 118px;
   overflow: hidden;
-  border-radius: var(--r-pill);
+  clip-path: inset(0 84px 88px 0 round 15px);
+  border-radius: var(--r-pop);
   background: var(--card);
   backdrop-filter: var(--blur-card);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
   color: var(--text);
   font-size: var(--fs-meta);
   white-space: nowrap;
   /* Shown by the planet once it knows where the region is. */
   opacity: 0;
   pointer-events: none;
-  transition: opacity 300ms, width 420ms var(--spring), height 420ms var(--spring), border-radius 300ms, background-color var(--t);
+  transition: opacity 180ms var(--ease), clip-path 320ms var(--ease);
 }
 
 .orbit-pin:hover,
@@ -91,59 +119,69 @@
   background: var(--card);
 }
 
-/* Reserve room for four-digit readings without widening the collision box. */
-.orbit-pin:not(.is-open) .op-head { padding-inline: 9px; gap: 4px; }
-.orbit-pin:not(.is-open) .op-head b { font-size: var(--fs-micro); }
-.orbit-pin .op-head b { font-weight: 500; }
-.orbit-pin .op-head b > span { font-weight: 600; }
-.orbit-pin.is-open .op-line:not(.op-head) { color: var(--text-2); }
-
 .orbit-pin.is-open {
-  width: 196px;
-  height: 118px;
-  border-radius: var(--r-pop);
+  clip-path: inset(0 0 0 0 round var(--r-pop));
 }
 
 .op-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   height: 26px;
   padding: 0 12px;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .op-line > span { flex: none; }
-
 .op-line b {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 400;
   color: var(--text);
 }
-
 .op-line:not(.op-head) {
   opacity: 0;
-  translate: 0 -6px;
-  transition: opacity 160ms, translate 320ms var(--ease);
+  translate: 0 -5px;
+  transition: opacity 110ms, translate 240ms var(--ease);
 }
-
-.is-open .op-line {
+.orbit-pin.is-open .op-line {
   opacity: 1;
   translate: none;
-  transition-delay: 90ms;
+  transition-delay: 60ms;
 }
-
 .op-head {
+  position: relative;
+  width: 196px;
   height: 30px;
+  padding: 0 9px;
   color: var(--text);
+  font-size: var(--fs-micro);
 }
-
-.is-open .op-head {
-  height: 34px;
+.op-head .op-latency {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  overflow: visible;
+  font-weight: 500;
+  transform: translateX(-84px);
+  transition: transform 320ms var(--ease);
 }
+.op-head .op-latency > span { font-weight: 600; }
+.op-latency small {
+  position: absolute;
+  top: 0;
+  right: calc(100% + 5px);
+  font-size: inherit;
+  opacity: 0;
+  transition: opacity 90ms;
+}
+.is-open .op-latency { transform: translateX(-3px); }
+.is-open .op-latency small { opacity: 1; transition-delay: 100ms; }
+.orbit-pin[data-short] .op-latency { font-size: var(--fs-micro); letter-spacing: -0.035em; }
+.orbit[data-still] :is(.op-latency, .op-latency small) { transition: none; }
 
 /* ---------- Sidebar ---------- */
 .sidebar {
@@ -191,7 +229,7 @@
 }
 
 .brand-name {
-  font: 600 var(--fs-page) var(--font-num);
+  font: 600 var(--fs-page) var(--font);
   letter-spacing: -0.02em;
 }
 
@@ -281,8 +319,10 @@
 /* The selection itself is the gliding pane underneath. */
 .navcard.active {
   background: none;
-  color: var(--text);
+  color: var(--selected-label);
+  font-weight: 600;
 }
+.navcard.active :is(.ic, .nav-badge) { color: inherit; }
 
 .navcard .ico {
   display: grid;
@@ -296,7 +336,7 @@
 }
 
 .nav-badge {
-  font: 400 var(--fs-micro) var(--font-num);
+  font: 400 var(--fs-micro) var(--font);
   color: var(--text-3);
 }
 
@@ -379,6 +419,7 @@
 }
 
 .net-switch .sw {
+  --switch-width: 52px;
   order: 2;
 }
 
@@ -460,7 +501,7 @@
   display: flex;
   justify-content: space-between;
   height: 22px;
-  padding: 0 8px 0 11px;
+  padding: 0 4px 0 8px;
   align-items: flex-end;
   font-size: var(--fs-micro);
   color: var(--text-2);
@@ -571,7 +612,7 @@
 }
 
 .seg.mode-seg > button {
-  width: var(--window-key);
+  width: var(--mode-key);
   padding: 0;
 }
 
@@ -621,16 +662,16 @@
 .winbtns {
   display: flex;
   flex: none;
-  padding: 3px;
+  padding: 0;
   height: var(--h-ctl);
   border-radius: var(--r-ctl);
-  background: var(--recess-bg);
+  background: var(--card);
   backdrop-filter: var(--blur-card);
 }
 
 .winbtns button {
   width: var(--window-key);
-  height: calc(var(--h-ctl) - 6px);
+  height: var(--h-ctl);
   border-radius: var(--r-thumb);
   display: grid;
   place-items: center;
@@ -747,8 +788,10 @@
   background: var(--accent);
 }
 
-/* The bar floats on the planet, so its controls are glass themselves. */
-:is(.pb-tabs, .mode-control) > .seg {
+/* Toolbar actions float directly above the planet. Keep the tint of
+   primary/paused states, but give them the same frosted backing. */
+.pb-action > .btn.primary,
+.resume-stream {
   backdrop-filter: var(--blur-card);
 }
 

@@ -525,6 +525,7 @@ var (
 	domainIconMissMu      sync.Mutex
 	domainIconMissCache   sync.Map
 	domainIconMissCount   atomic.Int32
+	htmlHeadEndRe         = regexp.MustCompile(`(?i)</head>`)
 	htmlLinkTagRe         = regexp.MustCompile(`(?is)<link\b[^>]*>`)
 	htmlAttrRe            = regexp.MustCompile(`(?is)\b(rel|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))`)
 )
@@ -806,8 +807,8 @@ func extractHTMLHeadAssets(htmlBytes []byte, base *url.URL) htmlHeadAssets {
 		return res
 	}
 	s := string(htmlBytes)
-	if idx := strings.Index(strings.ToLower(s), "</head>"); idx > 0 {
-		s = s[:idx]
+	if end := htmlHeadEndRe.FindStringIndex(s); end != nil {
+		s = s[:end[0]]
 	}
 	var appleIcons, stdIcons []string
 	seen := map[string]bool{}

@@ -1230,6 +1230,8 @@ fn uninstall_application(
         return Err(e);
     }
     let mut moved = Vec::new();
+    let backup = dir.join(format!("binding-uninstall-{}", std::process::id()));
+    let mut binding_moved = false;
     let mut registration_changed = false;
     let mut apps_changed = false;
     let mut operation_phase = "uninstall_files";
@@ -1245,63 +1247,52 @@ fn uninstall_application(
                 }
             }
         }
-        let backup = dir.join(format!("binding-uninstall-{}", std::process::id()));
-        let mut binding_moved = false;
         if binding_path.exists() {
             operation_phase = "uninstall_binding";
+            if !matches!(std::fs::symlink_metadata(&backup), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+                return Err(Error::new("INSTALL_BINDING", "必须保留上一次卸载恢复备份"));
+            }
             std::fs::rename(&binding_path, &backup).map_err(|e| Error::io("INSTALL_BINDING", &e))?;
             binding_moved = true;
         }
-        let result = (|| {
-            if !service.0.is_null() {
-                operation_phase = "uninstall_delete";
-                if unsafe { DeleteService(service.0) } == 0 {
-                    return Err(Error::new("SCM_DELETE", "无法删除已安装服务"));
-                }
+        operation_phase = "uninstall_apps";
+        apps_changed = true;
+        super::installed_app::unregister()?;
+        operation_phase = "uninstall_registration";
+        registration_changed = true;
+        super::install_location::write(None)?;
+        // Deletion is irreversible. Only best-effort cleanup may follow it.
+        if !service.0.is_null() {
+            operation_phase = "uninstall_delete";
+            if unsafe { DeleteService(service.0) } == 0 {
+                return Err(Error::new("SCM_DELETE", "无法删除已安装服务"));
             }
-            operation_phase = "uninstall_registration";
-            apps_changed = true;
-            super::installed_app::unregister()?;
-            registration_changed = true;
-            super::install_location::write(None)?;
-            Ok::<_, Error>(())
-        })();
-        if let Err(e) = result {
-            if binding_moved {
-                let _ = std::fs::rename(&backup, &binding_path);
-            }
-            return Err(e);
-        }
-        if binding_moved && std::fs::remove_file(backup).is_err() {
-            cleanup_warning();
         }
         Ok(())
     })();
     if let Err(e) = operation {
-        let op = crate::installer_update::at(operation_phase, e.clone());
-        let mut recovery = Ok(());
-        if registration_changed {
-            recovery = recovery.and_then(|_| super::install_location::write(registration.as_ref()));
-        }
-        if apps_changed {
-            recovery = recovery.and_then(|_| super::installed_app::restore(&apps));
-        }
-        for (src, dst) in moved.into_iter().rev() {
-            recovery = recovery.and_then(|_| std::fs::rename(&dst, &src).map_err(|e| Error::io("INSTALL_REMOVE", &e)));
-        }
-        if running {
-            recovery = recovery.and_then(|_| scm::start(&service));
+        let recovery = crate::installer_update::recover_uninstall(
+            || if registration_changed { super::install_location::write(registration.as_ref()) } else { Ok(()) },
+            || if apps_changed { super::installed_app::restore(&apps) } else { Ok(()) },
+            || if binding_moved {
+                std::fs::rename(&backup, &binding_path).map_err(|e| Error::io("INSTALL_BINDING", &e))
+            } else { Ok(()) },
+            moved,
+            || if running { scm::start(&service) } else { Ok(()) },
+        );
+        if let Err(r) = recovery {
+            return Err(crate::installer_update::rollback_errors(
+                &crate::installer_update::at(operation_phase, e),
+                &r,
+            ));
         }
         for w in work {
             let _ = std::fs::remove_dir_all(w);
         }
-        if let Err(r) = recovery {
-            return Err(crate::installer_update::rollback_errors(
-                &op,
-                &crate::installer_update::at("recovery", r),
-            ));
-        }
         return Err(e);
+    }
+    if binding_moved && std::fs::remove_file(backup).is_err() {
+        cleanup_warning();
     }
     if let Err(fw) = super::firewall::remove_core_udp_inbound() {
         record_fw(fw_err, fw);

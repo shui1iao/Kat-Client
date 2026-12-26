@@ -176,6 +176,19 @@ impl LifecycleFlags {
     }
 }
 
+// Stopping the service also fences its elevated child, even after TUN is OFF.
+// A persisted ON can still be waiting for startup elevation or a later retry.
+#[cfg(any(windows, test))]
+pub(crate) fn ensure_service_uninstall_allowed(owned_tun: bool, store: &crate::user_store::Store) -> Result<()> {
+    if owned_tun || crate::preferences::intent(store)?.tun {
+        return Err(Error::new(
+            "SERVICE_TUN_IN_USE",
+            "请先关闭 TUN，再重启内核以切回普通内核，然后重试卸载网络服务。",
+        ));
+    }
+    Ok(())
+}
+
 // Startup owns confirmation before the update commands or timer become reachable.
 // The sole receiver is a transferable reservation, not a lock: dropping the task
 // (including an early startup error) releases it and wakes the first auto-check.
@@ -421,6 +434,30 @@ mod tests {
         },
         time::Duration,
     };
+
+    #[test]
+    fn standalone_service_removal_requires_ordinary_core_and_no_tun_intent() {
+        let dir = std::env::temp_dir().join(format!("kat-uninstall-intent-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let store = crate::user_store::Store::new(dir.clone()).unwrap();
+        for system_proxy in [false, true] {
+            for tun in [false, true] {
+                crate::preferences::set_intent(&store, Some(system_proxy), Some(tun)).unwrap();
+                for owned in [false, true] {
+                    let result = ensure_service_uninstall_allowed(owned, &store);
+                    if owned || tun {
+                        assert_eq!(result.unwrap_err().code, "SERVICE_TUN_IN_USE");
+                    } else {
+                        result.unwrap();
+                    }
+                    assert_eq!(crate::preferences::intent(&store).unwrap(), NetworkIntent { system_proxy, tun });
+                }
+            }
+        }
+        store.write("desktop-network-intent.json", b"{", 1024).unwrap();
+        assert!(ensure_service_uninstall_allowed(false, &store).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn slow_startup_keeps_first_check_waiting_until_confirmation_finishes() {

@@ -371,3 +371,50 @@ func BenchmarkRelayCopyM64K(b *testing.B) {
 		}
 	}
 }
+
+// A raw TCP ReadFrom can forward a byte yet not return until 64 KiB accumulates.
+// Simulate platforms without TCP_INFO using real sockets and an active idle clock.
+func TestTCPActivityWithoutKernelProgress(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	pair := func() (*net.TCPConn, *net.TCPConn) {
+		a, err := net.DialTCP("tcp4", nil, ln.Addr().(*net.TCPAddr))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { a.Close() })
+		b, err := ln.AcceptTCP()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { b.Close() })
+		return a, b
+	}
+	client, a := pair()
+	b, peer := pair()
+	s := &Server{core: &core{}, pool: newBufferPool(64<<10, 1)}
+	var last atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		done <- s.copyM(&activityStream{Conn: b, last: &last}, &activityStream{Conn: a, last: &last}, meter{})
+	}()
+	defer func() { client.Close(); b.Close(); <-done }()
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var data [1]byte
+	for range 3 {
+		prev := last.Load()
+		if _, err := client.Write(data[:]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(peer, data[:]); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+		if last.Load() <= prev {
+			t.Fatal("forwarded bytes did not advance idle clock before chunk completion")
+		}
+	}
+}

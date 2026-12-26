@@ -1,4 +1,5 @@
 import { pinnable, validateGraph } from './operations';
+import { PolicyIndex } from './policyIndex';
 import { scopedMemberProbe } from './policyProbe';
 import type { DocumentSource, CoreStatus, NetworkStatus, Mode } from './types';
 
@@ -33,11 +34,11 @@ export function traySnapshot(
   n: NetworkStatus | null,
   busy: boolean,
   label: (name: string) => string,
+  index = new PolicyIndex(s?.groups, s?.nodes),
 ) {
   const running = s?.runtime.state === 'running';
   const tun = tunControl(n?.tun);
   const docGroups = Array.isArray(d?.kernel.groups) ? d.kernel.groups : [];
-  const statusGroups = Array.isArray(s?.groups) ? s.groups : [];
   const httpPort = validPort(s?.local?.http?.port) ?? validPort(d?.client.http_port);
   const socksPort = validPort(s?.local?.socks?.port) ?? validPort(d?.client.socks_port);
   const mixedPort = validPort(s?.local?.mixed?.port) ?? validPort(d?.client.mixed_port);
@@ -53,21 +54,19 @@ export function traySnapshot(
     ...(socksPort !== undefined ? { socks_port: socksPort } : {}),
     ...(mixedPort !== undefined ? { mixed_port: mixedPort } : {}),
     groups: docGroups.map((g) => {
-      const runtime = statusGroups.find((x) => x.name === g.name);
-      const runtimeMembers = Array.isArray(runtime?.members) ? runtime.members : [];
-      const members = runtime
-        ? runtimeMembers.map((x) => x.name)
-        : Array.isArray(g.members)
-          ? g.members
-          : [];
+      const entry = index.groups.get(g.name);
+      const runtime = entry?.runtime;
+      // Preserve the runtime order and duplicate entries, even though lookup is first-wins.
+      const members = runtime ? runtime.members : g.members;
       return {
         name: g.name,
         label: label(g.name),
         kind: g.type,
         fixed: runtime?.fixed ?? g.fixed ?? null,
-        current: running && runtime?.current && members.includes(runtime.current) ? runtime.current : null,
-        members: members.map((name) => {
-          const probe = scopedMemberProbe(s, g.name, name);
+        current: running && runtime?.current && entry?.members.has(runtime.current) ? runtime.current : null,
+        members: (Array.isArray(members) ? members : []).map((member) => {
+          const name = typeof member === 'string' ? member : member.name;
+          const probe = scopedMemberProbe(index, g.name, name);
           const ms = probe?.probe_ms != null && Number.isFinite(probe.probe_ms) && probe.probe_ms >= 0 ? Math.round(probe.probe_ms) : null;
           return {
             name,

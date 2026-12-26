@@ -421,6 +421,8 @@ func (p *packetConn) Close() error {
 	return nil
 }
 
+func (p *packetConn) LocalEndpoints() []string { return outbound.LocalEndpoints(p.pc) }
+
 func (p *packetConn) SetReadDeadline(t time.Time) error  { return p.pc.SetReadDeadline(t) }
 func (p *packetConn) SetWriteDeadline(t time.Time) error { return p.pc.SetWriteDeadline(t) }
 

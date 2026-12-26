@@ -220,6 +220,27 @@ fn update_dismiss(app: tauri::AppHandle) {
     software_updates::dismiss(&app)
 }
 
+// Called under control. A failed probe leaves copy disabled; neither an old
+// core's reply nor a late native reply may replace a main-window snapshot.
+async fn confirm_hidden_ports(app: &tauri::AppHandle, state: &Host) {
+    if app.get_webview_window("main").is_some() {
+        return;
+    }
+    let Some(core) = &state.core else { return };
+    let Some(identity) = core.transport_identity() else { return };
+    let Ok(status) = core.request("status", Value::Null, Duration::from_secs(5)).await else { return };
+    if app.get_webview_window("main").is_some() {
+        return;
+    }
+    let changed = {
+        let mut tray = state.tray_state.lock().unwrap();
+        core.transport_identity() == Some(identity) && tray.seed_hidden_ports(&status)
+    };
+    if changed {
+        crate::tray_native::refresh_if_visible(app);
+    }
+}
+
 async fn restart_kernel(app: &tauri::AppHandle, state: &Host) -> Result<()> {
     let _reset = state.lifecycle.begin_restart_kernel()?;
     let _ = app.emit("kernel-restarting", true);
@@ -232,7 +253,12 @@ async fn restart_kernel(app: &tauri::AppHandle, state: &Host) -> Result<()> {
             return Err(Error::new("CORE_BUSY", "应用退出或安装正在进行中"));
         }
         let intent = crate::preferences::intent(&state.store)?;
-        crate::lifecycle::restart(state.network.as_ref(), intent).await
+        if state.tray_state.lock().unwrap().invalidate_hidden_ports() {
+            crate::tray_native::refresh_if_visible(app);
+        }
+        crate::lifecycle::restart(state.network.as_ref(), intent).await?;
+        confirm_hidden_ports(app, state).await;
+        Ok(())
     }
     .await;
     state.record(crate::safe_log::HostEvent::Core, &result);
@@ -366,7 +392,7 @@ async fn network_service_uninstall(state: tauri::State<'_, Host>) -> Result<Netw
         return Err(Error::new("INSTALL_BUSY", "服务安装或卸载操作正在进行中"));
     }
     let _guard = FlagReset(&state.lifecycle.installing);
-    let r = state.network.install(true).await;
+    let r = state.network.install(true, &state.store).await;
     state.record(crate::safe_log::HostEvent::Service, &r);
     r
 }
@@ -771,12 +797,14 @@ async fn document_export(
     app: tauri::AppHandle,
     state: tauri::State<'_, Host>,
 ) -> Result<crate::document_files::Saved> {
-    let _guard = state.control.lock().await;
-    let core = state.core.as_ref().ok_or_else(|| state.core_error.clone())?;
-    let reply = core
-        .request("document.get", Value::Null, Duration::from_secs(5))
-        .await?;
-    let saved = crate::document::AcceptedDocument::from_reply(&reply)?;
+    let saved = {
+        let _guard = state.control.lock().await;
+        let core = state.core.as_ref().ok_or_else(|| state.core_error.clone())?;
+        let reply = core
+            .request("document.get", Value::Null, Duration::from_secs(5))
+            .await?;
+        crate::document::AcceptedDocument::from_reply(&reply)?
+    };
     let path = select_file(
         app.clone(),
         crate::windows::dialogs::Kind::ConfigExport(saved.format),
@@ -1465,7 +1493,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
                 (ts.snapshot.http_port, ts.snapshot.socks_port)
             };
             crate::tray_controls::format_proxy_env(shell, http_port, socks_port)
-                .ok_or_else(|| Error::new("INVALID_PARAMS", "不支持的终端类型"))
+                .ok_or_else(|| Error::new("INVALID_PARAMS", "代理端口未确认或不支持的终端类型"))
                 .and_then(|cmd| crate::tray_controls::set_clipboard_text(&cmd))
         }
         Action::Quit => {
@@ -2129,6 +2157,15 @@ pub fn run() {
                     loop {
                         if matches!(*life.borrow(), Life::Exited(_)) {
                             let state = handle.state::<Host>();
+                            // Copy is host-direct even while control is busy. Recheck life
+                            // inside the projection lock so a late exit cannot clear a new seed.
+                            let changed = {
+                                let mut tray = state.tray_state.lock().unwrap();
+                                matches!(*life.borrow(), Life::Exited(_)) && tray.invalidate_hidden_ports()
+                            };
+                            if changed {
+                                crate::tray_native::refresh_if_visible(&handle);
+                            }
                             let _control = state.control.lock().await;
                             if state.lifecycle.allow_crash_recovery()
                                 && matches!(*c.life().borrow(), Life::Exited(_))
@@ -2142,6 +2179,9 @@ pub fn run() {
                                 } else {
                                     n.cleanup().await
                                 };
+                                if recovered.is_ok() {
+                                    confirm_hidden_ports(&handle, &state).await;
+                                }
                                 if let Some(e) = original {
                                     let _ = handle.emit(
                                         "network-recovery-required",
@@ -2249,6 +2289,11 @@ pub fn run() {
                 }
                 let _ = a.emit("network-changed", ());
                 let _ = software_updates::confirm_install(a.clone(), startup_confirmation);
+                // Hidden autostart has no WebView to publish the initial tray snapshot.
+                if result.is_ok() && a.get_webview_window("main").is_none() {
+                    let _control = state.control.lock().await;
+                    confirm_hidden_ports(&a, &state).await;
+                }
             });
             if installed_handoff {
                 refresh_shell_icons();

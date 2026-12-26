@@ -12,7 +12,8 @@
   background: var(--card);
   backdrop-filter: var(--blur-card);
   border-radius: var(--r-card);
-  box-shadow: var(--shadow-card);
+  border: 0;
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -431,18 +432,19 @@ textarea.inp {
   flex: none;
   max-width: 100%;
   height: var(--h-ctl-sm);
-  padding: 3px;
+  padding: 0;
   gap: 0;
   border-radius: var(--r-ctl);
-  background: var(--recess-bg);
+  background: var(--card);
+  backdrop-filter: var(--blur-card);
   box-shadow: var(--recess-shadow);
 }
 
 .seg.seg-sm {
+  --r-thumb: var(--r-inner);
   height: 26px;
-  background: none;
-  box-shadow: none;
-  padding: 0;
+  border-radius: var(--r-inner);
+  background: var(--card-2);
 }
 
 .seg.seg-block {
@@ -450,12 +452,24 @@ textarea.inp {
   width: 100%;
 }
 
-/* The thumb is a clip over a second, recoloured copy of the labels. */
+/* Frost the stationary track once. The moving plate has no blur of its own;
+   the selected text is cropped independently, never stretched with the fill. */
+.seg-fill, .glide-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.seg-fill {
+  border-radius: var(--r-thumb);
+  background: var(--seg-thumb);
+}
+
 .seg > .seg-ink {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: var(--seg-thumb);
   color: var(--seg-on);
   font-size: var(--fs-meta);
   font-weight: 500;
@@ -464,6 +478,7 @@ textarea.inp {
   user-select: none;
 }
 
+.seg-fill[hidden],
 .seg-ink[hidden],
 .glide-thumb[hidden] {
   display: none;
@@ -475,12 +490,6 @@ textarea.inp {
   align-items: center;
   justify-content: center;
   gap: 5px;
-}
-
-/* Inside a panel the same control speaks more quietly. */
-.seg.seg-sm > .seg-ink {
-  background: var(--seg-thumb-soft);
-  color: var(--text);
 }
 
 /* ---------- Motion follows structure ----------
@@ -512,9 +521,7 @@ textarea.inp {
 
 /* ---------- Selection that travels between rows, tiles and navigation items ---------- */
 .glide-thumb {
-  position: absolute;
   z-index: 0;
-  pointer-events: none;
   border-radius: var(--r-row);
   background: var(--accent-soft);
   box-shadow: var(--sel-edge);
@@ -531,7 +538,7 @@ textarea.inp {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: calc(var(--h-ctl-sm) - 6px);
+  height: 100%;
   padding: 0 14px;
   border-radius: var(--r-thumb);
   font-size: var(--fs-meta);
@@ -568,6 +575,10 @@ textarea.inp {
 :root:not([data-input="pointer"]) .seg > button:focus-visible {
   outline-offset: -2px;
 }
+:root:not([data-input="pointer"]) .seg:has(> button.on:focus-visible) .seg-fill {
+  outline: 2px solid var(--on-accent);
+  outline-offset: -4px;
+}
 
 /* ---------- Stable Multi-State Label Stack ---------- */
 .stable-stack {
@@ -593,11 +604,12 @@ textarea.inp {
   overflow: hidden;
 }
 
-/* ---------- Unified Switch (40x24 across sidebar, settings & tray) ---------- */
+/* Only the sidebar network switches use the longer track. */
 .sw {
+  --switch-width: 40px;
   position: relative;
   display: inline-block;
-  width: 40px;
+  width: var(--switch-width);
   height: 24px;
   border-radius: var(--r-pill);
   background: var(--switch-off);
@@ -628,7 +640,7 @@ textarea.inp {
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
-  transform: translate3d(11px, 0, 0);
+  transform: translate3d(calc(var(--switch-width) - 29px), 0, 0);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw:not(.on) {
@@ -644,7 +656,7 @@ textarea.inp {
 }
 
 .sw.on i {
-  transform: translate3d(16px, 0, 0);
+  transform: translate3d(calc(var(--switch-width) - 24px), 0, 0);
 }
 
 .pref-toggle {
@@ -960,7 +972,7 @@ textarea.inp {
 
 .modal :is(.form-set, .editor-field) > .seg:not(.seg-sm) > button {
   flex: 1;
-  height: calc(var(--h-ctl) - 4px);
+  height: 100%;
 }
 
 .modal textarea.inp {
@@ -1147,7 +1159,6 @@ input[type="checkbox"]:disabled {
   padding: 4px 10px;
   border-radius: var(--r-inner);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
-  border-left: 2.5px solid var(--accent-line);
   font-size: var(--fs-meta);
   color: var(--text-2);
 }
@@ -1552,7 +1563,7 @@ input[type="checkbox"]:disabled {
   /* High contrast suppresses gradients and shadows. Keep a system-color cue
      on the current control without replacing its keyboard focus outline. */
   :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn.is-open,
-      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open], .check-chip.on, .vsec.is-active) {
+      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open], .check-chip.on) {
     border: 1px solid Highlight;
   }
   .sw {

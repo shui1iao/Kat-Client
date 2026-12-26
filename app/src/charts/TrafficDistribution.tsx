@@ -22,26 +22,22 @@ export interface DomainRankItem {
   direct: number;
 }
 
-export function TrafficDistribution({ items, running = false }: { items: TrafficSlice[]; running?: boolean }) {
-  const total = items.reduce((s, i) => s + i.value, 0);
+export function TrafficDistribution({ items, total, running = false }: { items: TrafficSlice[]; total: number; running?: boolean }) {
 
   if (!items.length || total <= 0) {
     return <Empty icon="traffic" title="今天还没有策略流量" hint="有流量经过后，这里按用量展示各策略组占比" />;
   }
 
-  const folded: TrafficSlice[] =
-    items.length <= 5
-      ? items
-      : [
-          ...items.slice(0, 4),
-          {
-            label: '其他策略',
-            value: items.slice(4).reduce((s, x) => s + x.value, 0),
-            up: items.slice(4).reduce((s, x) => s + (x.up ?? 0), 0),
-            down: items.slice(4).reduce((s, x) => s + (x.down ?? 0), 0),
-            color: '#8A94A3',
-          },
-        ];
+  let folded = items;
+  if (items.length > 5) {
+    const other = { label: '其他策略', value: 0, up: 0, down: 0, color: '#8A94A3' };
+    for (let i = 4; i < items.length; i++) {
+      other.value += items[i].value;
+      other.up += items[i].up ?? 0;
+      other.down += items[i].down ?? 0;
+    }
+    folded = [...items.slice(0, 4), other];
+  }
 
   const maxVal = Math.max(1, ...folded.map((g) => g.value));
   const percent = (v: number) => trafficPercent(v, total);

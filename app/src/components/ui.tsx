@@ -158,6 +158,30 @@ export function SearchInput({
 
 const boxOf = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
 
+// Size each plate once at rest. Only its transform moves; labels never scale.
+// On a rapid second choice, resume from the visible plate rather than the last target.
+function plateFrame(base: Box, at: Box) {
+  return { transform: `translate3d(${at.x}px,${at.y}px,0) scale(${at.w / base.w},${at.h / base.h})` };
+}
+
+function visiblePlate(el: HTMLElement, base: Box): Box {
+  const transform = getComputedStyle(el).transform;
+  if (!transform || transform === 'none') return base;
+  const m = new DOMMatrixReadOnly(transform);
+  return { x: m.e, y: m.f, w: m.a * base.w, h: m.d * base.h };
+}
+
+function movePlate(el: HTMLElement, from: Box | null, to: Box, calm = false) {
+  el.getAnimations().forEach(a => a.cancel());
+  if (!to.w || !to.h) { el.hidden = true; return; }
+  const frame = (at: Box) => plateFrame(to, at);
+  Object.assign(el.style, { width: `${to.w}px`, height: `${to.h}px`, ...frame(to) });
+  el.hidden = false;
+  if (!from || sameBox(from, to) || reducedMotion()) return;
+  if (calm) el.animate([frame(from), frame(to)], { duration: 140, easing: 'ease-out' });
+  else el.animate(stretch(from, to, frame), el.classList.contains('is-solid') ? { ...STRETCH, duration: 250 } : STRETCH);
+}
+
 /** Selection that glides between items of a positioned container; the selected item carries `data-picked`. */
 export function GlideThumb({ dep, className = '', calm = false }: {
   dep: unknown;
@@ -167,35 +191,36 @@ export function GlideThumb({ dep, className = '', calm = false }: {
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const last = useRef<{ dep: unknown; box: Box } | null>(null);
+  const current = useRef(dep);
+  const measure = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     const thumb = ref.current;
     const host = thumb?.parentElement;
     if (!thumb || !host) return;
-    const css = (b: Box) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
     const place = () => {
       const on = host.querySelector<HTMLElement>('[data-picked]');
-      thumb.hidden = !on;
       if (!on) {
+        thumb.hidden = true;
         last.current = null;
         return;
       }
       const box = boxOf(on);
+      const dep = current.current;
       const old = last.current;
       if (old && old.dep === dep && sameBox(old.box, box)) return;
-      const from = boxOf(thumb);
-      thumb.getAnimations().forEach((a) => a.cancel());
-      Object.assign(thumb.style, css(box));
-      // Only a new choice travels; a resized window just re-places it.
-      if (old && old.dep !== dep && !reducedMotion()) {
-        if (calm) thumb.animate([css(from), css(box)], { duration: 140, easing: 'ease-out' });
-        else thumb.animate(stretch(from, box, css), STRETCH);
-      }
+      const from = old && old.dep !== dep && !thumb.hidden ? visiblePlate(thumb, old.box) : null;
+      movePlate(thumb, from, box, calm);
       last.current = { dep, box };
     };
-    place();
+    measure.current = place;
     const ro = new ResizeObserver(place);
     ro.observe(host);
     return () => ro.disconnect();
+  }, [ref]);
+  // Sorting and filtering can move the selected item without resizing its parent.
+  useLayoutEffect(() => {
+    current.current = dep;
+    measure.current();
   });
   return <span ref={ref} className={'glide-thumb ' + className} aria-hidden="true" hidden />;
 }
@@ -259,27 +284,26 @@ export function Segmented<T extends string>({
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const fill = useRef<HTMLSpanElement>(null);
+  const bounds = useRef({ width: 0, height: 0 });
   const ink = useRef<HTMLSpanElement>(null);
   const placed = useRef<{ value: unknown; box: Box } | null>(null);
   const grab = useRef<{ id: number; x: number; box: Box; at: Box; moved: boolean } | null>(null);
   const [slots, setSlots] = useState<Box[]>([]);
 
   const clip = (b: Box) => {
-    const el = ref.current!;
-    const r = Math.max(0, el.clientWidth - b.x - b.w);
-    const bottom = Math.max(0, el.clientHeight - b.y - b.h);
+    const { width, height } = bounds.current;
+    const r = Math.max(0, width - b.x - b.w);
+    const bottom = Math.max(0, height - b.y - b.h);
     return { clipPath: `inset(${b.y}px ${r}px ${bottom}px ${b.x}px round var(--r-thumb))` };
   };
   const buttons = () => [...ref.current!.querySelectorAll<HTMLElement>(':scope > button')];
-  const shown = (): Box | null => {
-    const m = ink.current && /inset\(([^)]*?) round/.exec(getComputedStyle(ink.current).clipPath);
-    if (!m) return null;
-    const [t, r = t, b = t, l = r] = m[1].split(' ').map(parseFloat);
-    return { x: l, y: t, w: ref.current!.clientWidth - l - r, h: ref.current!.clientHeight - t - b };
-  };
   const settle = (from: Box | null, to: Box) => {
     const el = ink.current!;
     el.getAnimations().forEach((a) => a.cancel());
+    movePlate(fill.current!, from, to);
+    el.hidden = !to.w || !to.h;
+    if (el.hidden) return;
     Object.assign(el.style, clip(to));
     if (from && !sameBox(from, to) && !reducedMotion()) el.animate(stretch(from, to, clip), STRETCH);
   };
@@ -290,16 +314,20 @@ export function Segmented<T extends string>({
     const measure = () => {
       const all = buttons();
       const next = all.map(boxOf);
+      const width = el.clientWidth, height = el.clientHeight;
+      const resized = width !== bounds.current.width || height !== bounds.current.height;
+      bounds.current = { width, height };
       setSlots((old) => (old.length === next.length && old.every((b, i) => sameBox(b, next[i])) ? old : next));
       const on = all.findIndex((b) => b.classList.contains('on'));
-      ink.current!.hidden = on < 0;
       if (on < 0) {
+        ink.current!.hidden = fill.current!.hidden = true;
         placed.current = null;
         return;
       }
       const old = placed.current;
-      if (old && old.value === value && sameBox(old.box, next[on])) return;
-      settle(old && old.value !== value ? shown() : null, next[on]);
+      if (!resized && old && old.value === value && sameBox(old.box, next[on])) return;
+      const from = old && old.value !== value && !fill.current!.hidden ? visiblePlate(fill.current!, old.box) : null;
+      settle(from, next[on]);
       placed.current = { value, box: next[on] };
     };
     measure();
@@ -339,11 +367,14 @@ export function Segmented<T extends string>({
       if (Math.abs(dx) < 4) return;
       g.moved = true;
       ink.current!.getAnimations().forEach((a) => a.cancel());
+      fill.current!.getAnimations().forEach((a) => a.cancel());
     }
     const last = slots.at(-1)!;
     const x = Math.max(slots[0].x, Math.min(last.x + last.w - g.box.w, g.box.x + dx));
     g.at = { ...g.box, x };
-    Object.assign(ink.current!.style, clip(g.at));
+    if (!g.box.w || !g.box.h) return;
+    fill.current!.style.transform = plateFrame(g.box, g.at).transform;
+    ink.current!.style.clipPath = clip(g.at).clipPath;
   };
   const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     const g = grab.current;
@@ -416,6 +447,7 @@ export function Segmented<T extends string>({
           </button>
         );
       })}
+      <span ref={fill} className="seg-fill" aria-hidden="true" hidden />
       <span ref={ink} className="seg-ink" aria-hidden="true" hidden>
         {options.map((o, i) => (
           <span key={o.value} style={slots[i] && { left: slots[i].x, top: slots[i].y, width: slots[i].w, height: slots[i].h }}>

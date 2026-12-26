@@ -50,36 +50,53 @@ export function ToolPopover({
   const closeRef = useRef(close);
   closeRef.current = close;
 
+  const dismiss = () => {
+    closeRef.current();
+    btnRef?.current?.focus({ preventScroll: true });
+  };
   const useCard = !!cardRef && !!btnRef;
   const cardPos = useCardAnchor(open && useCard, btnRef ?? dummyBtnRef, cardRef ?? dummyCardRef, width);
   const [elemPos, setElemPos] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
 
   useLayoutEffect(() => {
-    if (!open || useCard || !anchorEl) {
+    // A standalone toolbar button anchors at its leading edge. Inline DNS
+    // address lists keep the existing offset; card tools keep useCardAnchor.
+    const anchor = anchorEl ?? btnRef?.current;
+    if (!open || useCard || !anchor) {
       setElemPos(null);
       return;
     }
     const update = () => {
-      if (!anchorEl.isConnected) {
+      if (!anchor.isConnected) {
         closeRef.current();
         return;
       }
-      const r = anchorEl.getBoundingClientRect();
+      const r = anchor.getBoundingClientRect();
       const app = getAppRect();
       const bottomLimit = Math.min(app.bottom, window.innerHeight);
       const w = Math.min(width, Math.max(240, app.width - 28));
       const minLeft = app.left + 12;
       const maxLeft = Math.max(minLeft, app.right - w - 16);
-      const left = Math.max(minLeft, Math.min(maxLeft, Math.round(r.left - 120)));
-      const measured = popRef.current?.getBoundingClientRect().height;
+      const left = Math.max(minLeft, Math.min(maxLeft, anchorEl ? Math.round(r.left - 120) : r.left));
+      const measured = anchorEl ? popRef.current?.getBoundingClientRect().height : undefined;
       const actualH = measured && measured > 0 ? Math.round(measured) : estHeight;
       const spaceBelow = bottomLimit - r.bottom - 12;
       const spaceAbove = r.top - app.top - 12;
-      const top =
-        spaceBelow >= actualH || spaceBelow >= spaceAbove
+      const below = spaceBelow >= actualH + (anchorEl ? 0 : 8) || spaceBelow >= spaceAbove;
+      let top: number, maxHeight: number;
+      if (anchorEl) {
+        top = below
           ? Math.round(Math.max(app.top + 12, Math.min(bottomLimit - actualH - 12, r.bottom + 8)))
           : Math.round(Math.max(app.top + 12, r.top - actualH - 8));
-      const maxHeight = Math.max(160, Math.round(bottomLimit - top - 12));
+        maxHeight = Math.max(160, Math.round(bottomLimit - top - 12));
+      } else {
+        maxHeight = Math.max(0, Math.floor((below ? spaceBelow : spaceAbove) - 8));
+        top = below ? r.bottom + 8 : r.top - 8 - Math.min(actualH, maxHeight);
+        if (popRef.current) {
+          const x = Math.max(0, Math.min(w, r.left + r.width / 2 - left));
+          popRef.current.style.transformOrigin = `${x}px ${below ? 'top' : 'bottom'}`;
+        }
+      }
       setElemPos((prev) =>
         prev && prev.top === top && prev.left === left && prev.width === w && prev.maxHeight === maxHeight
           ? prev
@@ -89,15 +106,17 @@ export function ToolPopover({
     update();
     const raf = window.requestAnimationFrame(update);
     window.addEventListener('resize', update);
+    if (!anchorEl) window.addEventListener('kat-sidebar-settled', update);
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', update);
+      if (!anchorEl) window.removeEventListener('kat-sidebar-settled', update);
     };
-  }, [open, useCard, anchorEl, width, estHeight, children]);
+  }, [open, useCard, anchorEl, btnRef, width, estHeight, anchorEl ? children : null]);
 
   useEffect(() => {
     if (!open) return;
-    if (focusRef) requestAnimationFrame(() => focusRef.current?.focus());
+    const frame = focusRef && requestAnimationFrame(() => focusRef.current?.focus({ preventScroll: true }));
 
     const trigger = anchorEl ?? btnRef?.current ?? null;
     const onDown = (e: MouseEvent) => {
@@ -114,7 +133,7 @@ export function ToolPopover({
         !e.isComposing &&
         !document.querySelector('[role="dialog"]:not(.kat-leaving *), [role="alertdialog"]:not(.kat-leaving *), .kat-pop:not(.kat-leaving)')
       ) {
-        closeRef.current();
+        dismiss();
       }
     };
     const onScroll = (e: Event) => {
@@ -128,6 +147,7 @@ export function ToolPopover({
     window.addEventListener('keydown', onKey);
     if (closeOnScroll) document.addEventListener('scroll', onScroll, true);
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       document.removeEventListener('mousedown', onDown, true);
       window.removeEventListener('keydown', onKey);
       if (closeOnScroll) document.removeEventListener('scroll', onScroll, true);
@@ -154,7 +174,7 @@ export function ToolPopover({
           {hint && <span className="rule-judge-hint num">{hint}</span>}
         </div>
         {headExtra}
-        <button type="button" className="ib" aria-label={closeLabel} onClick={close}>
+        <button type="button" className="ib" aria-label={closeLabel} onClick={dismiss}>
           <Icon name="x" size={13} />
         </button>
       </div>

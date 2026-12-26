@@ -57,7 +57,52 @@ type tunNATSession struct {
 	replyPeer   netip.AddrPort
 	unvisited   bool
 	routeMu     sync.Mutex
-	routes      map[netip.AddrPort]*udpRoute
+	routes      map[netip.AddrPort]tunPeerRoute
+}
+
+// Route accounting is independent of the association-level display fields.
+// If multiple domains use the very same peer, replies cannot identify a domain.
+type tunPeerRoute struct {
+	host, member string
+	rt           *udpRoute
+	ambiguous    bool
+}
+
+func (v *tunNATSession) meters(host, member string) *udpRoute {
+	if host == "" && member == "" {
+		return v.defaultRt
+	}
+	chain := v.chain
+	if member != "" {
+		chain = append(append([]string(nil), chain...), member)
+	}
+	return v.f.udpRouteFor(v.key.rule, chain, normalizeDomainKey(host))
+}
+
+// The writer publishes immutable meters before WriteTo, so immediate replies
+// are charged to the peer rather than whichever target was visited last.
+func (v *tunNATSession) rememberPeer(peer netip.AddrPort, host, member string) (*udpRoute, bool) {
+	v.routeMu.Lock()
+	defer v.routeMu.Unlock()
+	if !peer.IsValid() {
+		return v.meters(host, member), v.shared
+	}
+	prev, ok := v.routes[peer]
+	if ok && prev.host == host && prev.member == member {
+		return prev.rt, v.shared
+	}
+	if !ok && len(v.routes) >= 4096 {
+		clear(v.routes)
+	}
+	ambiguous := prev.ambiguous || ok && prev.host != host
+	rt := v.meters(host, member)
+	v.routes[peer] = tunPeerRoute{host: host, member: member, rt: rt, ambiguous: ambiguous}
+	if !v.firstPeer.IsValid() {
+		v.firstPeer = peer
+	} else if peer != v.firstPeer || ambiguous {
+		v.shared = true
+	}
+	return rt, v.shared
 }
 
 func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (result error) {
@@ -78,14 +123,7 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 		}
 		u.closePC()
 		u.pcWG.Wait() // no Add remains possible: the sole sender has returned
-		for {
-			select {
-			case p := <-a.queue:
-				a.queuedBytes.Add(-int64(len(p.payload)))
-			default:
-				return
-			}
-		}
+		a.drainQueue()
 	}()
 	reader := make(chan error, 1)
 	go func() {
@@ -119,7 +157,9 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 				continue
 			}
 			maxActivity(a)
-			a.enqueue(packet{Address{dst.Addr().String(), dst.Port()}, append([]byte(nil), b[:n]...)})
+			payload := acquireUDPPayload(n)
+			copy(payload, b[:n])
+			a.enqueue(packet{Address{dst.Addr().String(), dst.Port()}, payload})
 		}
 	}()
 	a.sendLoop()
@@ -293,47 +333,21 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		return
 	}
 	v.f.tunProcess(ctx, p.target)
-	rt := v.defaultRt
-	if rt == nil {
-		rt = v.f.udpRouteFor(rule, v.chain)
-		v.defaultRt = rt
-	}
 	firstWrite := v.f.up.Load() == 0
-	isShared := false
-	// Install reply accounting BEFORE write: even an immediate peer cannot race it.
+	var peer netip.AddrPort
 	if ip, pe := netip.ParseAddr(dst.Host); pe == nil {
-		peer := netip.AddrPortFrom(ip.Unmap(), dst.Port)
-		v.routeMu.Lock()
-		if v.routes[peer] != rt {
-			if len(v.routes) >= 4096 {
-				clear(v.routes)
-			}
-			v.routes[peer] = rt
-		}
-		if !v.firstPeer.IsValid() {
-			v.firstPeer = peer
-		} else if peer != v.firstPeer {
-			v.shared = true
-		}
-		isShared = v.shared
-		v.routeMu.Unlock()
-	} else {
-		v.routeMu.Lock()
-		isShared = v.shared
-		v.routeMu.Unlock()
+		peer = netip.AddrPortFrom(ip.Unmap(), dst.Port)
 	}
-	effectiveChain := v.chain
+	var member string
 	if pc, ok := v.pc.(interface{ MemberFor(outbound.Addr) string }); ok {
-		if mName := pc.MemberFor(outbound.Addr{Host: dst.Host, Port: dst.Port}); mName != "" {
-			effectiveChain = append(append([]string(nil), v.chain...), mName)
-		}
+		member = pc.MemberFor(outbound.Addr(dst))
 	}
-	v.f.setRemoteDNS(effectiveChain, dst.Host)
+	accountHost := v.f.sniffHost(ctx, p.target)
+	rt, isShared := v.rememberPeer(peer, accountHost, member)
 	if isShared {
 		v.f.clearSharedUDPTarget()
-	} else {
-		v.f.sniffHost(ctx, p.target)
 	}
+	v.f.setRemoteDNS(v.chain, dst.Host)
 	if e = u.bindingCurrent(key); e != nil {
 		v.failure(p.target, "udp_setup_failed", e)
 		v.close()
@@ -350,6 +364,15 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		v.close()
 		return
 	}
+	if pc, ok := v.pc.(interface{ WriteMember() string }); ok {
+		if actual := pc.WriteMember(); actual != "" && actual != member {
+			rt, _ = v.rememberPeer(peer, accountHost, actual)
+			member = actual
+		}
+	}
+	if member != "" {
+		v.f.setRemoteDNS([]string{member}, dst.Host)
+	}
 	v.f.udpUp(rt, n)
 	// ListenPacket can create its physical socket lazily on the first write.
 	// A reconcile during creation may never leave a new socket under an old key.
@@ -362,23 +385,13 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 	}
 	v.touch()
 	maxActivity(a)
-	if v.lastDecided != p.target {
+	newTarget := v.lastDecided != p.target
+	if newTarget {
 		v.lastDecided = p.target
-		if !isShared {
-			v.f.mu.Lock()
-			v.f.details.DestIP = p.target.Host
-			v.f.mu.Unlock()
-		}
-		v.f.udpDecided(p.target, rule, v.chain)
-		if isShared {
-			v.f.clearSharedUDPTarget()
-		}
+		v.f.noteUDPDecision(p.target, rule, v.chain)
 	}
-	if firstWrite {
-		v.metadataForce(true)
-	} else {
-		v.metadata()
-	}
+	// Load balancing can open an additional UDP socket for a new peer.
+	v.metadataForce(firstWrite || newTarget && member != "")
 }
 func (u *tunUDPState) binding(name string) (uint64, string, error) {
 	epoch, binding, err := u.currentBinding(name)
@@ -446,7 +459,8 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 	if f != nil {
 		assocID = fmt.Sprintf("%d:%d", s.started.UnixNano(), f.id)
 	}
-	v := &tunNATSession{u: u, key: key, pc: pc, chain: h.chain(key.name), f: f, assocID: assocID, policyStr: fmt.Sprintf("rule:%d", key.rule), routes: map[netip.AddrPort]*udpRoute{}}
+	chain := h.chain(key.name)
+	v := &tunNATSession{u: u, key: key, pc: pc, chain: chain, f: f, assocID: assocID, policyStr: fmt.Sprintf("rule:%d", key.rule), routes: map[netip.AddrPort]tunPeerRoute{}, defaultRt: f.udpRouteFor(key.rule, chain, "")}
 	v.touch()
 	v.metadataForce(true)
 	u.mu.Lock()
@@ -513,10 +527,7 @@ func (v *tunNATSession) metadataForce(force bool) {
 	if !changed {
 		return
 	}
-	var locals []string
-	if m, ok := v.pc.(interface{ LocalEndpoints() []string }); ok {
-		locals = m.LocalEndpoints()
-	}
+	locals := outbound.LocalEndpoints(v.pc)
 	id := v.assocID
 	if id == "" {
 		id = fmt.Sprintf("%d:%d", v.f.s.started.UnixNano(), v.f.id)
@@ -583,6 +594,16 @@ func (v *tunNATSession) read() string {
 		if v.closed.Load() {
 			return "ok"
 		}
+		// EIF also admits unsolicited replies. Only a peer used by this
+		// mapping may establish a CID, before the client sees the reply.
+		if sn := a.replySniffer; sn != nil && n > 0 && b[0]&0xc0 == 0xc0 {
+			v.routeMu.Lock()
+			_, visited := v.routes[peer]
+			v.routeMu.Unlock()
+			if visited {
+				sn.observeReply(Address{peer.Addr().String(), peer.Port()}, b[:n], idle)
+			}
+		}
 		if e = v.u.output(b[:n], peer); e != nil {
 			if a.ctx.Err() == nil {
 				v.failure(Address{src.Host, src.Port}, "udp_response_failed", e)
@@ -591,24 +612,22 @@ func (v *tunNATSession) read() string {
 			continue
 		}
 		v.routeMu.Lock()
-		rt := v.routes[peer]
-		unvisited := rt == nil
+		record, visited := v.routes[peer]
+		unvisited := !visited
 		if unvisited {
-			// The policy meter belongs to this mapping, but no visited peer owns it.
-			rt = v.f.udpRouteFor(v.key.rule, v.chain)
 			v.shared = true
 		}
 		v.replyPeer, v.unvisited = peer, unvisited
 		v.routeMu.Unlock()
+		rt := record.rt
+		if unvisited || record.ambiguous {
+			// EIF permits unvisited peers, but no visited domain owns those bytes.
+			rt = v.defaultRt
+			record.host, record.member = "", ""
+		}
 		if m, ok := v.pc.(interface{ ReadMember() string }); ok {
-			if actual := m.ReadMember(); actual != "" {
-				r := &udpRoute{}
-				if rt != nil && rt.rule != nil {
-					r.rule = rt.rule
-					r.meters = append(r.meters, rt.rule)
-				}
-				r.meters = append(r.meters, sesMemberCounters(s, v.chain, actual)...)
-				rt = r
+			if actual := m.ReadMember(); actual != "" && actual != record.member {
+				rt = v.meters(record.host, actual)
 			}
 		}
 		v.f.udpDown(rt, n)

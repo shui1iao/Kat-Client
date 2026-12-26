@@ -4,7 +4,7 @@ import { hasHost, host } from '../client/ipc';
 type ActualTheme = 'light' | 'dark';
 type Snapshot = { enabled: boolean; focused: boolean; theme: ActualTheme };
 const root = document.documentElement;
-const contrast = window.matchMedia('(forced-colors: active)');
+const solidOnly = window.matchMedia('(forced-colors: active), (prefers-reduced-transparency: reduce)');
 let desired: ActualTheme | undefined;
 let requested: ActualTheme | undefined;
 let listening: Promise<boolean> | undefined;
@@ -18,7 +18,7 @@ function accept(value: Snapshot) {
   // A successful IPC enqueue is NOT proof of a successful material operation.
   // Only the main-window host's verified state may open this gate.
   if (value?.enabled !== true || typeof value.focused !== 'boolean' ||
-      value.theme !== desired || contrast.matches) { opaque(); return; }
+      value.theme !== desired || solidOnly.matches) { opaque(); return; }
   root.dataset.nativeAcrylic = 'enabled';
   root.dataset.nativeAcrylicFocus = value.focused ? 'focused' : 'inactive';
 }
@@ -42,7 +42,7 @@ export function syncNativeBackdrop(theme: ActualTheme) {
   if (theme !== desired) { desired = theme; opaque(); }
   void pump();
 }
-contrast.addEventListener('change', () => {
+solidOnly.addEventListener('change', () => {
   opaque();
   requested = undefined;
   void pump();
@@ -57,13 +57,13 @@ export async function firstContentCommitted() {
     const theme = desired ?? 'dark';
     let surface: Snapshot | null = null;
     try {
-      if (!contrast.matches && await listening) {
+      if (!solidOnly.matches && await listening) {
         surface = await host<Snapshot | null>('window_action', { action: `first-backdrop-${theme}` });
       }
     } catch { /* A rendered, theme-matched opaque surface is the fallback. */ }
     if (desired && desired !== theme) continue;
     const verified = !!surface && surface.theme === theme && surface.enabled === true &&
-      typeof surface.focused === 'boolean' && !contrast.matches;
+      typeof surface.focused === 'boolean' && !solidOnly.matches;
     if (verified) accept(surface!); else opaque();
     // Flush CSS layout on the committed subtree; no claim that DWM has presented it yet.
     document.getElementById('root')?.getBoundingClientRect();

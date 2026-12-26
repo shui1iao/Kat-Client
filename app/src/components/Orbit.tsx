@@ -9,7 +9,7 @@ import { showRate } from '../client/display';
 import { tip } from './Tooltip';
 
 const TEXTURES: [string, string, string] = ['./orbit/night.jpg', './orbit/water.jpg', './orbit/relief.jpg'];
-// Only a diagram when city information is unavailable; the overview says so.
+// Time-zone fallback when the city is unavailable.
 const HOME = { lat: 31, lon: -new Date().getTimezoneOffset() / 4 };
 
 /** The planet behind every page; 概览 leaves it open, with routes and labels, to be turned by hand. */
@@ -41,6 +41,7 @@ export const Orbit = memo(function Orbit({
     focus: picked,
     left: collapsed ? 64 : 206,
     light: document.documentElement.dataset.theme === 'light',
+    acrylic: document.documentElement.dataset.nativeAcrylic === 'enabled',
     animated,
     home: origin ?? HOME,
     pins,
@@ -57,12 +58,11 @@ export const Orbit = memo(function Orbit({
     globe.current = g;
     const root = document.documentElement;
     const visibility = () => g.setVisible(!document.hidden && root.dataset.katWindowHidden !== 'true');
-    const theme = () => g.set({ ...latest.current, light: root.dataset.theme === 'light' });
-    const observer = new MutationObserver(() => {
-      visibility();
-      theme();
+    const observer = new MutationObserver((changes) => {
+      if (changes.some(change => change.attributeName === 'data-kat-window-hidden')) visibility();
+      g.set({ ...latest.current, light: root.dataset.theme === 'light', acrylic: root.dataset.nativeAcrylic === 'enabled' });
     });
-    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-kat-window-hidden'] });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-kat-window-hidden', 'data-native-acrylic'] });
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
     visibility();
@@ -99,6 +99,7 @@ export const Orbit = memo(function Orbit({
           className={'orbit-pin' + (picked === p.id ? ' is-open' : '')}
           aria-label={`${p.id}，主要节点 ${p.label}，节点延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}，地区速率 ${p.rate == null ? '未知' : showRate(p.rate)}，地区连接 ${p.connections}`}
           {...tip(picked === p.id ? undefined : `主要节点 ${p.label}，延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}`)}
+          data-short={p.probe != null && p.probe >= 1000 ? true : undefined}
           aria-expanded={picked === p.id}
           onClick={() => setShown(picked === p.id ? null : p.id)}
           ref={(el) => {
@@ -108,7 +109,7 @@ export const Orbit = memo(function Orbit({
         >
           <span className="op-line op-head">
             <span>{isoToFlag(p.id)} {p.id}</span>
-            <b className="num">{picked === p.id && '节点延迟 '}<span className={'lat-' + latencyTone(p.probe)}>{p.probe == null ? '—' : `${Math.round(p.probe)} ms`}</span></b>
+            <b className="num op-latency"><small aria-hidden="true">节点延迟</small><span className={'lat-' + latencyTone(p.probe)}>{p.probe == null ? '—' : `${Math.round(p.probe)} ms`}</span></b>
           </span>
           <span className="op-line"><span>主要节点</span><b {...tip(picked === p.id ? p.label : undefined, true)}>{bareName(p.label)}</b></span>
           <span className="op-line"><span>地区速率</span><b className="num">{showRate(p.rate)}</b></span>

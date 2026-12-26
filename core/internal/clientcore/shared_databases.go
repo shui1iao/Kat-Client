@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/shui1iao/Kat/internal/clientegress"
+	"github.com/shui1iao/Kat/internal/kernel"
 	"github.com/shui1iao/Kat/internal/route"
 	"github.com/shui1iao/Kat/internal/userio"
 )
@@ -58,24 +60,38 @@ func (h *Host) saveSharedDB(kind string, content []byte) (string, error) {
 	if err := validateSubscriptionDB(kind, content); err != nil {
 		return "", err
 	}
-	dir := h.sharedDBDir()
-	if _, err := userio.Lstat(dir); os.IsNotExist(err) {
-		if err := userio.Mkdir(dir, 0700); err != nil {
-			return "", err
-		}
-		if err := secureWorkspace(dir); err != nil {
-			return "", err
-		}
-	} else if err != nil {
-		return "", err
-	} else if err := safeCacheDir(dir); err != nil {
+	h.sharedDBMu.Lock()
+	defer h.sharedDBMu.Unlock()
+	if err := h.ensureSharedDBDir(); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, file)
+	path := filepath.Join(h.sharedDBDir(), file)
+	// Preview and migration only seed or repair. A manual refresh may have
+	// committed since the preview first checked the path, even without a
+	// change to the source document. Recheck under the same writer lock.
+	if current, err := readSubscriptionResource(path, 64<<20); err == nil {
+		if validateSubscriptionDB(kind, current) == nil {
+			return path, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	if err := atomicWrite(path, content); err != nil {
 		return "", err
 	}
 	return path, nil
+}
+
+// Caller holds sharedDBMu while initializing the private directory.
+func (h *Host) ensureSharedDBDir() error {
+	dir := h.sharedDBDir()
+	if _, err := userio.Lstat(dir); os.IsNotExist(err) {
+		if err := userio.Mkdir(dir, 0700); err != nil {
+			return err
+		}
+		return secureWorkspace(dir)
+	}
+	return safeCacheDir(dir)
 }
 
 // ensureKernelSharedDBs guarantees that shared GeoIP/ASN databases remain available
@@ -83,7 +99,7 @@ func (h *Host) saveSharedDB(kind string, content []byte) (string, error) {
 // DB files into the workspace-level shared databases/ directory.
 func (h *Host) ensureKernelSharedDBs(kernel map[string]json.RawMessage, subs []fullSubscription) {
 	for _, kind := range []string{"geoip", "asn"} {
-		file, defURL, ok := sharedDBSpec(kind)
+		_, defURL, ok := sharedDBSpec(kind)
 		if !ok {
 			continue
 		}
@@ -141,123 +157,194 @@ func (h *Host) ensureKernelSharedDBs(kernel map[string]json.RawMessage, subs []f
 				}
 			}
 		}
-		_ = file
 	}
 }
 
-func (h *Host) refreshSharedDatabase(ctx context.Context, kind string) (any, *Error) {
-	_, defURL, ok := sharedDBSpec(kind)
-	if !ok {
-		return nil, fail("invalid_params", "params", "Unsupported database kind")
-	}
-	h.mu.Lock()
-	h.syncTUNEgressLocked()
-	base := h.doc
-	s := h.server
-	policy := h.egress
-	var generation uint64
-	if s != nil {
-		generation = s.GenerationID()
-	}
-	if !h.hostEgressReadyLocked() {
-		h.mu.Unlock()
-		return nil, fail("resource_refresh_failed", "params", "Physical egress is unavailable")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
-	stopEpoch := context.AfterFunc(h.manualCtx, cancel)
-	if h.manualCtx.Err() != nil {
-		cancel()
-	}
-	ctx, stopBootstrap := h.bootstrapContextLocked(ctx)
-	ctx = context.WithValue(ctx, resourceKernelKey{}, s != nil)
-	ctx = context.WithValue(ctx, subscriptionHeadersKey{}, &subscriptionHeaders{})
-	h.mu.Unlock()
-	defer func() {
-		stopBootstrap()
-		stopEpoch()
-		cancel()
-	}()
-
-	b, err := h.fetchSubscriptionResource(ctx, defURL, policy, 64<<20)
+// Keep the previous inode until the kernel accepts the new generation. Both
+// publication and restoration use atomic replacement, never an in-place write.
+func installSharedDB(ctx context.Context, staged, path string) (finish func(bool) error, err error) {
+	incoming, err := statSubscriptionResource(staged, 64<<20)
 	if err != nil {
-		return nil, resourceError(ctx, kind, 0, "download", "connect", "unknown", err)
+		return nil, err
 	}
+	backup := staged + ".previous"
+	old, err := userio.Lstat(path)
+	if err == nil {
+		if !old.Mode().IsRegular() || rejectReparse(path) != nil {
+			return nil, errResourceShape
+		}
+		if err := userio.Link(path, backup); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	unchanged := func() bool {
+		st, err := userio.Lstat(path)
+		return old == nil && os.IsNotExist(err) || old != nil && err == nil && os.SameFile(old, st)
+	}
+	if err := replaceAtomicFile(ctx, staged, path, []func() bool{unchanged}); err != nil {
+		if old != nil {
+			_ = userio.Remove(backup)
+		}
+		return nil, err
+	}
+	return func(accepted bool) error {
+		if accepted {
+			if old != nil {
+				_ = userio.Remove(backup)
+			}
+			return nil
+		}
+		ours := func() bool {
+			st, err := userio.Lstat(path)
+			return err == nil && os.SameFile(incoming, st)
+		}
+		if old != nil {
+			return replaceAtomicFile(context.Background(), backup, path, []func() bool{ours})
+		}
+		if !ours() {
+			return errSourceChanged
+		}
+		return userio.Remove(path)
+	}, nil
+}
+
+func (h *Host) refreshSharedDatabase(ctx context.Context, base document, s *kernel.Server, generation uint64, policy *clientegress.Policy, epoch context.Context, target manualResource) (any, *Error) {
+	kind := target.kind
+	ctx = context.WithValue(ctx, resourceKernelKey{}, true)
+	ctx = context.WithValue(ctx, subscriptionHeadersKey{}, &subscriptionHeaders{})
+	b, err := h.fetchSubscriptionResource(ctx, target.url, policy, target.limit)
 	if ctx.Err() != nil {
 		return nil, requestCanceled()
 	}
-	if err := validateSubscriptionDB(kind, b); err != nil {
+	if err != nil {
+		return nil, resourceError(ctx, kind, 0, "download", "connect", "unknown", err)
+	}
+	if err := validateManualResource(base, target, b); err != nil {
 		return nil, resourceError(ctx, kind, 0, "download", "format_check", "db_incompatible", nil)
 	}
-	sharedPath, err := h.saveSharedDB(kind, b)
-	if err != nil {
-		return nil, resourceError(ctx, kind, 0, "cache", "stage_write", "file_io", err)
-	}
-
-	// Ensure kernel[kind] points to the shared database path and reload runtime if running.
-	root, rerr := sourceJSON(base)
-	if rerr != nil {
-		return nil, fail("resource_source_changed", "source", "Cannot read accepted source")
-	}
-	kernelObj := rawObject(root["kernel"])
-	desired := rawJSON(route.GeoIPOptions{Path: sharedPath})
-	sourceChanged := !sameJSON(kernelObj[kind], desired)
-	var nextDoc document
-	if sourceChanged {
-		kernelObj[kind] = desired
-		root["kernel"] = rawJSON(kernelObj)
-		text, err := renderSubscriptionSource(base, root)
+	sharedPath := h.sharedDBPath(kind)
+	text := base.text
+	if target.path != sharedPath {
+		root, err := sourceJSON(base)
+		if err != nil {
+			return nil, fail("resource_source_changed", "source", "Cannot read accepted source")
+		}
+		k := rawObject(root["kernel"])
+		var opt route.GeoIPOptions
+		if len(target.declaration) != 0 && json.Unmarshal(target.declaration, &opt) != nil {
+			return nil, fail("resource_source_changed", "source", "Cannot read database options")
+		}
+		opt.Path = sharedPath
+		k[kind] = rawJSON(opt)
+		root["kernel"] = rawJSON(k)
+		text, err = renderSubscriptionSource(base, root)
 		if err != nil {
 			return nil, fail("resource_source_changed", "source", "Cannot preserve source format")
 		}
-		var de *Error
-		nextDoc, de = parseDocument(text, h.workspace, base.format)
-		if de != nil {
-			return nil, de
-		}
 	}
-
+	h.sharedDBMu.Lock()
+	err = h.ensureSharedDBDir()
+	h.sharedDBMu.Unlock()
+	staged := filepath.Join(h.sharedDBDir(), ".kat-db-"+subscriptionID())
+	if err == nil {
+		err = exclusiveDocumentWriteContext(ctx, staged, b)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, requestCanceled()
+		}
+		return nil, resourceError(ctx, kind, 0, "cache", "stage_write", "file_io", err)
+	}
+	defer userio.Remove(staged)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.sharedDBMu.Lock()
+	defer h.sharedDBMu.Unlock()
 	h.syncTUNEgressLocked()
-	if ctx.Err() != nil || checkHostEgress(ctx) != nil {
+	if h.closing.Load() || h.manualCtx != epoch || epoch.Err() != nil || checkHostEgress(ctx) != nil {
 		return nil, requestCanceled()
 	}
-	if h.doc.text != base.text || h.doc.format != base.format {
+	if h.server != s || h.doc.text != base.text || h.doc.format != base.format || s.GenerationID() != generation {
 		return nil, fail("resource_source_changed", "params", "Configuration changed; resource result discarded")
 	}
-	if sourceChanged {
-		tx, de := h.saveDocumentContextLocked(ctx, nextDoc)
-		if de != nil {
-			return nil, de
+	return h.commitSharedDatabaseLocked(ctx, kind, staged, text, generation)
+}
+
+// parseDocument may validate subscription DBs at their final paths. Keep both
+// the DB and source reversible until the generation and loaded resource pass.
+func (h *Host) commitSharedDatabaseLocked(ctx context.Context, kind, staged, text string, generation uint64) (any, *Error) {
+	if e := h.checkSourceLocked(); e != nil {
+		return nil, e
+	}
+	if err := safeCacheDir(h.sharedDBDir()); err != nil {
+		return nil, resourceError(ctx, kind, 0, "cache", "stage_write", "file_io", err)
+	}
+	next := h.doc
+	sourceChanged := text != next.text
+	var finishDB func(bool) error
+	var tx *documentSave
+	// Lock order: h.mu -> sharedDBMu -> kernel reloadMu. Keep manual
+	// cancellation/drain outside reloadMu, after the kernel transaction.
+	publish := func() (kernel.Config, error) {
+		var err error
+		finishDB, err = installSharedDB(ctx, staged, h.sharedDBPath(kind))
+		if err != nil {
+			if ctx.Err() != nil {
+				return kernel.Config{}, requestCanceled()
+			}
+			return kernel.Config{}, resourceError(ctx, kind, 0, "cache", "stage_write", "file_io", err)
 		}
-		if de = tx.checkPublished(); de != nil {
-			_ = tx.rollback()
-			return nil, de
-		}
-		if h.server != nil {
-			if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(nextDoc.config)); err != nil {
-				_ = tx.rollback()
-				return nil, fail("resource_refresh_failed", "params", "Database reload failed; previous configuration retained")
+		var de *Error
+		if sourceChanged {
+			next, de = parseDocument(text, h.workspace, next.format)
+			if de != nil {
+				return kernel.Config{}, de
 			}
 		}
-		tx.accept()
-		previous := h.doc
-		h.doc = nextDoc
-		h.resetManualLocked()
-		h.collectResourceVersionsLocked(previous, "")
-	} else if h.server != nil && h.server == s && s.GenerationID() == generation {
-		if _, err := s.ApplyResourceConfigContext(ctx, h.runtimeConfig(h.doc.config), kind, kind, generation); err != nil {
-			return nil, fail("resource_refresh_failed", "params", "Database reload failed; previous data retained")
+		tx, de = h.saveDocumentContextLocked(ctx, next)
+		if de != nil {
+			return kernel.Config{}, de
 		}
+		if de = tx.checkPublished(); de != nil {
+			return kernel.Config{}, de
+		}
+		if h.closing.Load() || checkHostEgress(ctx) != nil {
+			return kernel.Config{}, requestCanceled()
+		}
+		return h.runtimeConfig(next.config), nil
+	}
+	finish := func(accepted bool) error {
+		var failure error
+		if !accepted && tx != nil && tx.rollback() != nil {
+			failure = fail("rollback_failed", "source", "Cannot restore database configuration; backup retained")
+		}
+		if finishDB != nil && finishDB(accepted) != nil {
+			failure = fail("rollback_failed", "source", "Cannot restore shared database")
+		}
+		return failure
+	}
+	if err := h.server.ApplySharedDatabaseContext(ctx, kind, generation, publish, finish); err != nil {
+		if de, ok := err.(*Error); ok {
+			return nil, de
+		}
+		if ctx.Err() != nil {
+			return nil, requestCanceled()
+		}
+		return nil, fail("resource_refresh_failed", "params", "Database reload failed; previous data retained")
+	}
+	tx.accept()
+	previous := h.doc
+	h.doc = next
+	h.resetManualLocked()
+	if sourceChanged {
+		h.publishFastSnapshotLocked()
+		h.collectResourceVersionsLocked(previous, "")
 	}
 	_, size, mod, _ := h.statSharedDB(kind)
 	return map[string]any{
-		"kind":           kind,
-		"name":           kind,
-		"state":          "ok",
-		"action":         "downloaded",
-		"size_bytes":     size,
-		"updated_at":     mod.Format(time.RFC3339),
-		"source_changed": sourceChanged,
+		"kind": kind, "name": kind, "state": "ok", "action": "downloaded",
+		"size_bytes": size, "updated_at": mod.Format(time.RFC3339), "source_changed": sourceChanged,
 	}, nil
 }

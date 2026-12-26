@@ -192,6 +192,10 @@ func (m *Manager) reconcileObserved(ctx context.Context, next Physical, readErr 
 			return false
 		}
 		if e := m.install(ctx, rc); e != nil {
+			if errors.Is(e, errJournalUncertain) {
+				m.recoveryPending(e)
+				return false
+			}
 			m.suspend(ctx, e.Error())
 			return false
 		}
@@ -241,6 +245,10 @@ func (m *Manager) suspend(ctx context.Context, code string) {
 			}
 		}
 		if e := m.transact(ctx, all); e != nil {
+			if errors.Is(e, errJournalUncertain) {
+				m.recoveryPending(e)
+				return
+			}
 			routesCleared = false
 			code += "; RECOVERY_PENDING: " + e.Error()
 		}

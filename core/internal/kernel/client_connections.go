@@ -149,51 +149,47 @@ func (f *flow) connectionOutcome(err error, establishedStage ...string) {
 	ci := f.info(time.Now())
 	f.emitConnection(ci.Target, ci.Rule, ci.Chain, outcome, code)
 }
-func (f *flow) sniffHost(ctx context.Context, targets ...Address) {
+
+// Return the packet's accounting host even if the shared mapping can no longer
+// display a single target. Never infer a domain from the association label.
+func (f *flow) sniffHost(ctx context.Context, targets ...Address) string {
 	if f == nil {
-		return
+		return ""
 	}
 	f.mu.Lock()
-	if f.target == "udp-association" {
-		f.host = ""
-		f.details.DestIP = ""
-		f.details.DestHost = ""
-		f.details.Sniffed = false
-		f.mu.Unlock()
-		return
-	}
+	defer f.mu.Unlock()
 	var hostStr string
 	if len(targets) > 0 && targets[0].Host != "" {
 		hostStr = targets[0].Host
 	} else if h, _, err := net.SplitHostPort(f.target); err == nil {
 		hostStr = h
 	}
-	f.host = ""
-	f.details.Sniffed = false
-	if hostStr != "" {
-		if ip, err := netip.ParseAddr(hostStr); err == nil {
+	ip, _ := netip.ParseAddr(hostStr)
+	sn := sniffOf(ctx)
+	var host string
+	sniffed := sn != nil && sn.host != ""
+	if sniffed {
+		host = sn.host
+	} else if (sn == nil || !sn.skipFallback) && f.s != nil && ip.IsValid() && !isLANTargetIP(ip) {
+		host = f.s.lookupDNSHost(ip)
+	}
+	if f.target != "udp-association" {
+		f.host = host
+		f.details.Sniffed = sniffed
+		if ip.IsValid() {
 			f.details.DestIP = ip.Unmap().String()
 			f.details.DestHost = ""
-		} else {
+		} else if hostStr != "" {
 			f.details.DestHost = hostStr
 		}
-	}
-	sn := sniffOf(ctx)
-	if sn != nil && sn.host != "" {
-		f.host = sn.host
-		f.details.Sniffed = true
-		f.details.DestHost = sn.host
-	}
-	if f.host == "" && (sn == nil || !sn.skipFallback) && f.s != nil && hostStr != "" {
-		if ip, ipErr := netip.ParseAddr(hostStr); ipErr == nil && !isLANTargetIP(ip) {
-			if mapped := f.s.lookupDNSHost(ip); mapped != "" {
-				f.host = mapped
-				f.details.DestHost = mapped
-				f.details.Sniffed = false
-			}
+		if host != "" {
+			f.details.DestHost = host
 		}
 	}
-	f.mu.Unlock()
+	if host != "" {
+		return host
+	}
+	return hostStr
 }
 
 func (f *flow) udpFailure(target Address, rule int, chain []string, code string, errs ...error) {

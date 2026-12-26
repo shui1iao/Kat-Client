@@ -139,8 +139,8 @@ pub fn format_proxy_env(
     http_port: Option<u16>,
     socks_port: Option<u16>,
 ) -> Option<String> {
-    let http = http_port.filter(|&p| p > 0).unwrap_or(7890);
-    let socks = socks_port.filter(|&p| p > 0).unwrap_or(7891);
+    let http = http_port.filter(|&p| p > 0)?;
+    let socks = socks_port.filter(|&p| p > 0)?;
     match shell {
         "powershell" => Some(format!(
             "$env:HTTP_PROXY=\"http://127.0.0.1:{http}\"; $env:HTTPS_PROXY=\"http://127.0.0.1:{http}\"; $env:ALL_PROXY=\"socks5://127.0.0.1:{socks}\""
@@ -223,6 +223,23 @@ impl Snapshot {
                     && g.members
                         .iter()
                         .all(|m| m.name.len() <= 1024 && m.label.len() <= 1024)
+            })
+    }
+
+    // A probe-only refresh cannot change any action, label, check or ordering.
+    // Avoid building two complete menu trees just to discard their badges.
+    fn same_menu_inputs(&self, next: &Self) -> bool {
+        self.mode == next.mode
+            && self.system_proxy == next.system_proxy
+            && self.tun == next.tun
+            && self.proxy_ready == next.proxy_ready
+            && self.tun_ready == next.tun_ready
+            && self.groups.len() == next.groups.len()
+            && self.groups.iter().zip(&next.groups).all(|(a, b)| {
+                a.name == b.name && a.label == b.label && a.kind == b.kind
+                    && a.fixed == b.fixed && a.current == b.current
+                    && a.members.len() == b.members.len()
+                    && a.members.iter().zip(&b.members).all(|(x, y)| x.name == y.name && x.label == y.label)
             })
     }
 
@@ -319,7 +336,8 @@ impl Snapshot {
             groups.enabled = false;
         }
 
-        let mut copy_proxy = Node::item("copy-proxy", "复制代理命令", true);
+        let can_copy = self.http_port.unwrap_or(0) != 0 && self.socks_port.unwrap_or(0) != 0;
+        let mut copy_proxy = Node::item("copy-proxy", "复制代理命令", can_copy);
         for (id, title, shell) in [
             ("k3-copy-ps", "PowerShell", "powershell"),
             ("k3-copy-cmd", "CMD", "cmd"),
@@ -329,7 +347,7 @@ impl Snapshot {
                 action: Some(Action::CopyProxyEnv {
                     shell: shell.into(),
                 }),
-                ..Node::item(id, title, true)
+                ..Node::item(id, title, can_copy)
             });
         }
 
@@ -375,18 +393,7 @@ impl Snapshot {
     }
 
     pub fn action(&self, id: &str) -> Option<Action> {
-        fn find(nodes: Vec<Node>, id: &str) -> Option<Action> {
-            for n in nodes {
-                if n.id == id {
-                    return if n.enabled { n.action } else { None };
-                }
-                if let Some(a) = find(n.children, id) {
-                    return Some(a);
-                }
-            }
-            None
-        }
-        find(self.menu(), id)
+        find_enabled_leaf(self.menu(), id)?.action
     }
 }
 
@@ -398,6 +405,7 @@ pub struct MenuState {
     pub theme: &'static str,
     revision: u64,
     pub listener_ready: bool,
+    webview_synced: bool,
     pub pending: Option<String>,
     delivery: u64,
     native_busy: bool,
@@ -411,6 +419,7 @@ impl Default for MenuState {
             theme: "system",
             revision: 1,
             listener_ready: false,
+            webview_synced: false,
             pending: None,
             delivery: 0,
             native_busy: false,
@@ -458,15 +467,51 @@ impl MenuState {
     fn changed(&mut self) {
         self.revision = self.revision.checked_add(1).expect("tray revision exhausted");
     }
-    pub fn sync(&mut self, snapshot: Snapshot) {
-        if self.snapshot == snapshot {
-            return;
+    #[cfg(any(all(windows, feature = "desktop"), test))]
+    pub(crate) fn invalidate_hidden_ports(&mut self) -> bool {
+        if self.webview_synced || (self.snapshot.http_port.is_none() && self.snapshot.socks_port.is_none()) {
+            return false;
         }
+        self.snapshot.http_port = None;
+        self.snapshot.socks_port = None;
+        self.changed();
+        true
+    }
+
+    #[cfg(any(all(windows, feature = "desktop"), test))]
+    pub(crate) fn seed_hidden_ports(&mut self, status: &serde_json::Value) -> bool {
+        if self.listener_ready || self.webview_synced || status["runtime"]["state"] != "running" {
+            return false;
+        }
+        let Some(ports) = crate::apply_policy::runtime_ports_from_status(status) else {
+            return false;
+        };
+        if ports.http == 0 || ports.socks == 0
+            || (self.snapshot.http_port == Some(ports.http) && self.snapshot.socks_port == Some(ports.socks))
+        {
+            return false;
+        }
+        self.snapshot.http_port = Some(ports.http);
+        self.snapshot.socks_port = Some(ports.socks);
+        self.changed();
+        true
+    }
+
+    pub fn sync(&mut self, snapshot: Snapshot) {
+        // Even a default/empty WebView snapshot supersedes an in-flight native status request.
+        self.webview_synced = true;
+        self.update_snapshot(snapshot);
+    }
+
+    fn update_snapshot(&mut self, snapshot: Snapshot) {
         // Only structural/semantic changes (ready, busy, item set, titles, checked/enabled states,
         // actions, or order) bump revision; pure latency detail/tone refreshes update snapshot silently.
         if self.snapshot.ready != snapshot.ready
             || self.snapshot.busy != snapshot.busy
-            || !menu_semantic_eq(&self.snapshot.menu(), &snapshot.menu())
+            || self.snapshot.http_port != snapshot.http_port
+            || self.snapshot.socks_port != snapshot.socks_port
+            || (!self.snapshot.same_menu_inputs(&snapshot)
+                && !menu_semantic_eq(&self.snapshot.menu(), &snapshot.menu()))
         {
             self.changed();
         }
@@ -524,9 +569,7 @@ impl MenuState {
         }
     }
 
-    /// Host-direct clipboard copy selection: validates revision and enabled leaf node,
-    /// works regardless of main-window listener state or busy/pending flags.
-    pub fn select_copy_proxy(&self, revision: &str, id: &str) -> crate::error::Result<Option<String>> {
+    fn selected_leaf(&self, revision: &str, id: &str) -> crate::error::Result<Option<Node>> {
         use crate::error::Error;
         if revision != self.revision.to_string() {
             return Err(Error::new(
@@ -534,7 +577,14 @@ impl MenuState {
                 "托盘状态已更新，请重新打开菜单后选择",
             ));
         }
-        let Some(node) = find_enabled_leaf(self.nodes(), id) else {
+        Ok(find_enabled_leaf(self.nodes(), id))
+    }
+
+    /// Host-direct clipboard copy selection: validates revision and enabled leaf node,
+    /// works regardless of main-window listener state or busy/pending flags.
+    pub fn select_copy_proxy(&self, revision: &str, id: &str) -> crate::error::Result<Option<String>> {
+        use crate::error::Error;
+        let Some(node) = self.selected_leaf(revision, id)? else {
             return Ok(None);
         };
         if let Some(Action::CopyProxyEnv { shell }) = node.action {
@@ -571,24 +621,19 @@ impl MenuState {
         })
     }
 
-    pub fn select(&mut self, revision: &str, id: &str) -> crate::error::Result<Option<Delivery>> {
+    fn selected_action(&self, revision: &str, id: &str) -> crate::error::Result<Option<Action>> {
         use crate::error::Error;
-        if revision != self.revision.to_string() {
-            return Err(Error::new(
-                "TRAY_MENU_STALE",
-                "托盘状态已更新，请重新打开菜单后选择",
-            ));
-        }
-        let node = find_enabled_leaf(self.nodes(), id).ok_or_else(|| {
+        let node = self.selected_leaf(revision, id)?.ok_or_else(|| {
             Error::new("ACTION_DENIED", "该托盘菜单项不存在、已禁用或不是可执行项")
         })?;
         if id == "show" {
             return Ok(None);
         }
-        let action = node
-            .action
-            .ok_or_else(|| Error::new("ACTION_DENIED", "该托盘菜单项不能执行"))?;
-        self.deliver_action(action).map(Some)
+        node.action.map(Some).ok_or_else(|| Error::new("ACTION_DENIED", "该托盘菜单项不能执行"))
+    }
+
+    pub fn select(&mut self, revision: &str, id: &str) -> crate::error::Result<Option<Delivery>> {
+        self.selected_action(revision, id)?.map(|action| self.deliver_action(action)).transpose()
     }
 
     pub fn select_headless(
@@ -600,21 +645,9 @@ impl MenuState {
         if self.headless_busy || self.pending.is_some() {
             return Err(Error::new("CORE_BUSY", "上一项托盘操作尚未完成，请稍后重试"));
         }
-        if revision != self.revision.to_string() {
-            return Err(Error::new(
-                "TRAY_MENU_STALE",
-                "托盘状态已更新，请重新打开菜单后选择",
-            ));
-        }
-        let node = find_enabled_leaf(self.nodes(), id).ok_or_else(|| {
-            Error::new("ACTION_DENIED", "该托盘菜单项不存在、已禁用或不是可执行项")
-        })?;
-        if id == "show" {
+        let Some(action) = self.selected_action(revision, id)? else {
             return Ok(None);
-        }
-        let action = node
-            .action
-            .ok_or_else(|| Error::new("ACTION_DENIED", "该托盘菜单项不能执行"))?;
+        };
         let token = self
             .begin_headless()
             .ok_or_else(|| Error::new("CORE_BUSY", "上一项托盘操作尚未完成，请稍后重试"))?;
@@ -653,7 +686,7 @@ impl MenuState {
             }
             _ => {}
         }
-        self.sync(next);
+        self.update_snapshot(next);
     }
 
     pub fn acknowledge(&mut self, id: &str) -> crate::error::Result<()> {
@@ -679,6 +712,8 @@ mod tests {
             mode: "rule".into(),
             proxy_ready: true,
             tun_ready: true,
+            http_port: Some(7890),
+            socks_port: Some(7891),
             ..Default::default()
         }
     }
@@ -689,6 +724,65 @@ mod tests {
             label: label.into(),
             probe_ms: None,
             probe_error: false,
+        }
+    }
+
+    #[test]
+    fn hidden_copy_requires_both_confirmed_ports_and_rejects_stale_revision() {
+        let mut state = MenuState::default();
+        let cold = state.reply();
+        assert!(state.select_copy_proxy(&cold.revision, "k3-copy-ps").unwrap().is_none());
+        let mut status = serde_json::json!({"runtime":{"state":"running"},"local":{
+            "http":{"host":"0.0.0.0","port":18080,"ready":true},
+            "socks":{"host":"127.0.0.1","port":11080,"ready":false}
+        }});
+        assert!(!state.seed_hidden_ports(&status));
+        status["local"]["socks"]["ready"] = true.into();
+        assert!(state.seed_hidden_ports(&status));
+        let revision = state.reply().revision;
+        let cmd = state.select_copy_proxy(&revision, "k3-copy-ps").unwrap().unwrap();
+        assert!(cmd.contains("127.0.0.1:18080") && cmd.contains("127.0.0.1:11080"));
+        let mut next = state.snapshot.clone();
+        next.http_port = Some(18081);
+        state.sync(next);
+        assert!(!state.seed_hidden_ports(&status));
+        assert!(state.select_copy_proxy(&revision, "k3-copy-ps").is_err());
+    }
+
+    #[test]
+    fn hidden_restart_and_exit_drop_old_ports_until_new_runtime_is_confirmed() {
+        let mut state = MenuState::default();
+        let mut status = serde_json::json!({"runtime":{"state":"running"},"local":{
+            "http":{"host":"127.0.0.1","port":18080,"ready":true},
+            "socks":{"host":"127.0.0.1","port":11080,"ready":true}
+        }});
+        assert!(state.seed_hidden_ports(&status));
+        state.apply_headless_result(&Action::SystemProxy { enabled: true });
+        let old = state.reply().revision;
+        assert!(state.invalidate_hidden_ports());
+        assert!(state.select_copy_proxy(&old, "k3-copy-ps").is_err());
+        let cleared = state.reply().revision;
+        assert!(state.select_copy_proxy(&cleared, "k3-copy-ps").unwrap().is_none());
+        status["runtime"]["state"] = "stopped".into();
+        assert!(!state.seed_hidden_ports(&status));
+        status["runtime"]["state"] = "running".into();
+        status["local"]["http"]["port"] = 18081.into();
+        status["local"]["socks"]["port"] = 11081.into();
+        assert!(state.seed_hidden_ports(&status));
+        state.apply_headless_result(&Action::RestartCore);
+        assert!(state.snapshot.system_proxy);
+        let new = state.reply().revision;
+        let cmd = state.select_copy_proxy(&new, "k3-copy-ps").unwrap().unwrap();
+        assert!(cmd.contains("127.0.0.1:18081") && cmd.contains("127.0.0.1:11081"));
+        assert!(state.invalidate_hidden_ports());
+        assert!(!state.invalidate_hidden_ports());
+        assert!(state.select_copy_proxy(&new, "k3-copy-ps").is_err());
+
+        for snapshot in [fixture(), Snapshot::default()] {
+            state.sync(snapshot.clone());
+            assert!(!state.invalidate_hidden_ports());
+            assert!(!state.seed_hidden_ports(&status));
+            assert_eq!(state.snapshot, snapshot);
         }
     }
 
@@ -856,9 +950,11 @@ mod tests {
         assert!(untested_json.get("detail").is_none());
         assert!(untested_json.get("tone").is_none());
 
-        // format_proxy_env defaults & custom ports.
+        // Never infer default ports from a missing projection.
+        assert!(format_proxy_env("powershell", None, Some(7891)).is_none());
+        assert!(format_proxy_env("cmd", Some(7890), Some(0)).is_none());
         assert_eq!(
-            format_proxy_env("powershell", None, Some(0)).unwrap(),
+            format_proxy_env("powershell", Some(7890), Some(7891)).unwrap(),
             "$env:HTTP_PROXY=\"http://127.0.0.1:7890\"; $env:HTTPS_PROXY=\"http://127.0.0.1:7890\"; $env:ALL_PROXY=\"socks5://127.0.0.1:7891\""
         );
         assert_eq!(

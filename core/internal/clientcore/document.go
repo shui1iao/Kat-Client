@@ -299,16 +299,17 @@ type Client struct {
 	ProbeConcurrency  int                      `json:"probe_concurrency,omitempty"`
 }
 type document struct {
-	advancedDNS     bool
-	tunExcludeCIDRs []netip.Prefix
-	ruleRouting     *kernel.RoutingOptions // accepted rule-mode projection; never the editor draft
-	text          string
-	format        DocumentFormat
-	projection    []byte
-	projectedText string
-	counts        documentCounts
-	client        Client
-	config        kernel.Config
+	subscriptionIntervals map[string]int // accepted IDs and validated update intervals only
+	advancedDNS           bool
+	tunExcludeCIDRs       []netip.Prefix
+	ruleRouting           *kernel.RoutingOptions // accepted rule-mode projection; never the editor draft
+	text                  string
+	format                DocumentFormat
+	projection            []byte
+	projectedText         string
+	counts                documentCounts
+	client                Client
+	config                kernel.Config
 }
 
 func encodedJSONStringLen(s string) int {
@@ -707,9 +708,14 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	if d.Decode(&root) != nil || root.Schema != 1 {
 		return out, fail("invalid_document", "schema_version", "Expected client schema_version 1")
 	}
-	if root.Subscriptions != nil {
-		if _, e := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions}); e != nil {
-			return out, fail("invalid_document", "subscriptions", "Invalid full subscription ownership")
+	owners, ownerErr := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions})
+	if ownerErr != nil {
+		return out, fail("invalid_document", "subscriptions", "Invalid full subscription ownership")
+	}
+	if len(owners) > 0 {
+		out.subscriptionIntervals = make(map[string]int, len(owners))
+		for _, owner := range owners {
+			out.subscriptionIntervals[owner.ID] = owner.Interval
 		}
 	}
 	cb := bytes.TrimSpace(root.Client)
@@ -843,10 +849,7 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 		path, msg := classifyKernelConfigError(e)
 		return out, fail("invalid_kernel", path, msg)
 	}
-	out.counts = documentCounts{Nodes: len(c.Outbounds), Groups: len(c.Groups), Providers: func() int {
-		v, _ := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions})
-		return len(v)
-	}()}
+	out.counts = documentCounts{Nodes: len(c.Outbounds), Groups: len(c.Groups), Providers: len(owners)}
 	if c.Routing != nil {
 		out.counts.Rules = len(c.Routing.Rules)
 	}
@@ -925,7 +928,6 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	c.SetClientUnifiedDelay(cl.UnifiedDelay == nil || *cl.UnifiedDelay)
 	ownedGroups := map[string]bool{}
 	customProbeURLGroups := map[string]string{}
-	owners, _ := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions})
 	for _, s := range owners {
 		if !subActive(s) {
 			continue
@@ -975,10 +977,7 @@ func parseDocument(text, workspace string, formats ...DocumentFormat) (document,
 	}
 	out.config = c
 	if root.Subscriptions != nil {
-		if e := validateSubscriptionResources(c, func() []fullSubscription {
-			v, _ := subscriptionsOf(map[string]json.RawMessage{"subscriptions": root.Subscriptions})
-			return v
-		}()...); e != nil {
+		if e := validateSubscriptionResources(c, owners...); e != nil {
 			return out, e
 		}
 	}

@@ -68,6 +68,10 @@ type history struct {
 
 const maxPersistedDomainsPerDay = 12
 
+// The desktop labels both daily and hourly traffic in UTC+8. Normalize new
+// samples only: persisted date-only buckets cannot be safely reinterpreted.
+var trafficZone = time.FixedZone("UTC+8", 8*60*60)
+
 func (h *history) resetBaseline() {
 	h.lastUp, h.lastDown = 0, 0
 	h.lastDirectUp, h.lastDirectDown = 0, 0
@@ -112,7 +116,8 @@ func (h *history) addDetailed(now time.Time, up, down, directUp, directDown uint
 	h.TotalProxyUp += pdu
 	h.TotalProxyDown += pdd
 
-	date := now.Format("2006-01-02")
+	now = now.In(trafficZone)
+	date := now.Format(time.DateOnly)
 	if du != 0 || dd != 0 {
 		i := sort.Search(len(h.Daily), func(i int) bool { return h.Daily[i].Date >= date })
 		if i == len(h.Daily) || h.Daily[i].Date != date {
@@ -230,26 +235,29 @@ func (h *history) updateDailyDomains(date string, v *daily, domains []kernel.Dom
 }
 
 func rankDomains(v *daily, records map[string]domainRecord) {
-	list := make([]domainRecord, 0, len(records))
+	list := make([]domainRecord, 0, min(len(records), maxPersistedDomainsPerDay))
+	count := 0
 	for _, rec := range records {
-		if rec.Up+rec.Down > 0 {
-			list = append(list, rec)
+		total := rec.Up + rec.Down
+		if total == 0 {
+			continue
 		}
-	}
-	sort.Slice(list, func(i, j int) bool {
-		iSum := list[i].Up + list[i].Down
-		jSum := list[j].Up + list[j].Down
-		if iSum != jSum {
-			return iSum > jSum
+		count++
+		// Bound both the work and retained storage to the persisted prefix.
+		at := sort.Search(len(list), func(i int) bool {
+			other := list[i].Up + list[i].Down
+			return total > other || total == other && rec.Name < list[i].Name
+		})
+		if at == maxPersistedDomainsPerDay {
+			continue
 		}
-		return list[i].Name < list[j].Name
-	})
-	if len(list) > v.DomainCount {
-		v.DomainCount = len(list)
+		if len(list) < maxPersistedDomainsPerDay {
+			list = list[:len(list)+1]
+		}
+		copy(list[at+1:], list[at:])
+		list[at] = rec
 	}
-	if len(list) > maxPersistedDomainsPerDay {
-		list = list[:maxPersistedDomainsPerDay]
-	}
+	v.DomainCount = max(v.DomainCount, count)
 	v.Domains = list
 }
 

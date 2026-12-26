@@ -12,15 +12,16 @@ const STICKY_HEAD_SCROLL =
 
 const FADE_SCROLL =
   STICKY_HEAD_SCROLL +
-  ', .nav-list, .modal > .form, .overview-bento, .pol-stream, .settings-scroll, .dns-addr-pop-list' +
-  ', .dns-pop-records, .cfg-tools' +
+  ', .nav-list, .modal > .form, .overview-bento, .pol-stream, .dns-addr-pop-list' +
+  ', .dns-pop-records' +
   ', .policy-editor-v2 .pe-form-body, .sparkle-notes-box, .pe-candidates, .diag-body';
 
 function updateOne(el: HTMLElement) {
   const sticky = el.matches(STICKY_HEAD_SCROLL);
-  const overflow = el.scrollHeight - el.clientHeight > 2;
-  const hasTop = overflow && el.scrollTop > 2;
-  const hasBottom = overflow && el.scrollTop + el.clientHeight < el.scrollHeight - 2;
+  const extent = el.scrollHeight - el.clientHeight;
+  const offset = el.scrollTop;
+  const hasTop = extent > 2 && offset > 2;
+  const hasBottom = extent > 2 && offset < extent - 2;
 
   const maskMode = !sticky && hasTop && hasBottom
     ? 'both'
@@ -48,7 +49,11 @@ function updateOne(el: HTMLElement) {
 export function installScrollFade(): () => void {
   let raf = 0;
   const observed = new WeakSet<HTMLElement>();
-  const ro = new ResizeObserver(() => scheduleSync());
+  const ro = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      if (target instanceof HTMLElement && target.isConnected && target.matches(FADE_SCROLL)) updateOne(target);
+    }
+  });
 
   const syncAll = () => {
     raf = 0;
@@ -73,6 +78,11 @@ export function installScrollFade(): () => void {
     }
   };
 
+  // Hover colours, shadows and opacity never change the scroll extent.
+  const onTransitionEnd = (e: TransitionEvent) => {
+    if (!/^(opacity|color|background-color|box-shadow|border-\w+-color)$/.test(e.propertyName)) scheduleSync();
+  };
+
   const mo = new MutationObserver((records) => {
     for (const r of records) {
       for (const n of r.addedNodes) if (n.nodeType === 1) { scheduleSync(); return; }
@@ -82,7 +92,7 @@ export function installScrollFade(): () => void {
   mo.observe(document.body, { childList: true, subtree: true });
 
   document.addEventListener('scroll', onScroll, { capture: true, passive: true });
-  document.addEventListener('transitionend', scheduleSync, true);
+  document.addEventListener('transitionend', onTransitionEnd, true);
   window.addEventListener('resize', scheduleSync);
   scheduleSync();
 
@@ -91,7 +101,7 @@ export function installScrollFade(): () => void {
     ro.disconnect();
     mo.disconnect();
     document.removeEventListener('scroll', onScroll, true);
-    document.removeEventListener('transitionend', scheduleSync, true);
+    document.removeEventListener('transitionend', onTransitionEnd, true);
     window.removeEventListener('resize', scheduleSync);
   };
 }

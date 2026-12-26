@@ -15,7 +15,42 @@ static ARCHIVE:OnceLock<Arc<Archive>>=OnceLock::new();
 fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u64::MAX as u128)as u64}
 pub fn enqueue(e:&LogEntry){if let Some(a)=ARCHIVE.get(){let mut e=e.clone();e.group=None;if !crate::safe_log::valid_persistent(&e){a.dropped.fetch_add(1,Ordering::Relaxed);return;}if e.tun.is_none()&&e.event!="network.cleanup_failed"&&!e.meta.as_ref().is_some_and(|m|matches!(m.phase,crate::log_context::Phase::Restore)&&matches!(m.outcome,crate::log_context::Outcome::Failure)){let m=e.meta.as_ref().unwrap();let key=format!("{:?}:{}:{}:{:?}:{}:{}:{:?}:{:?}:{:?}:{:?}:{:?}",m.component,m.instance,format!("{}:{}",e.event,m.operation),e.code,m.generation,m.revision,m.phase,e.reason,e.rule,e.cause,e.runtime.as_ref().map(|r|(&r.stage,&r.category,&r.protocol,&r.direction,&r.action,&r.trigger,r.elevation.as_ref().and_then(|e|e.service.as_ref().map(|s|&s.last).or(e.gui.as_ref())).map(|o|(&o.stage,&o.outcome,&o.code)))));let key=if let Some(detail)=&e.detail{format!("{key}:{detail:?}:{:?}",e.win32)}else{key};let mut gate=a.gate.lock().unwrap();if !gate.contains_key(&key)&&gate.len()>=64{if let Some(k)=gate.keys().next().cloned(){gate.remove(&k);}}let bucket=gate.entry(key).or_insert((std::time::Instant::now()-Duration::from_secs(11),0));if bucket.0.elapsed()<Duration::from_secs(10){bucket.1+=1;a.suppressed.fetch_add(1,Ordering::Relaxed);return;}if let Some(m)=e.meta.as_mut(){m.suppressed=m.suppressed.saturating_add(bucket.1);}*bucket=(std::time::Instant::now(),0);}
  if a.tx.try_send(Command::Entry(e)).is_err(){a.dropped.fetch_add(1,Ordering::Relaxed);}}}
-pub fn snapshot()->Snapshot{if let Some(a)=ARCHIVE.get(){let cache=a.cache.lock().unwrap();Snapshot{entries:cache.0.clone(),loading:cache.1,dropped:a.dropped.load(Ordering::Relaxed),suppressed:a.suppressed.load(Ordering::Relaxed),omitted:a.omitted.load(Ordering::Relaxed),write_failures:a.failed.load(Ordering::Relaxed),retention_days:a.days.load(Ordering::Relaxed)}}else{Snapshot{entries:vec![],loading:false,dropped:0,suppressed:0,omitted:0,write_failures:1,retention_days:7}}}
+pub(crate) fn retention_days() -> u32 {
+    ARCHIVE.get().map_or(7, |a| a.days.load(Ordering::Acquire))
+}
+
+pub(crate) fn contains_tun(instance: u64, seq: u64) -> bool {
+    ARCHIVE.get().is_some_and(|a| {
+        a.cache.lock().unwrap().0.iter().any(|entry| {
+            entry.tun.as_ref().is_some_and(|t| t.source_instance == instance && t.source_seq == seq)
+        })
+    })
+}
+
+pub fn snapshot() -> Snapshot {
+    snapshot_tail(usize::MAX)
+}
+
+pub(crate) fn snapshot_tail(limit: usize) -> Snapshot {
+    if let Some(a) = ARCHIVE.get() {
+        let cache = a.cache.lock().unwrap();
+        let skip = cache.0.len().saturating_sub(limit);
+        Snapshot {
+            entries: cache.0[skip..].to_vec(),
+            loading: cache.1,
+            dropped: a.dropped.load(Ordering::Relaxed),
+            suppressed: a.suppressed.load(Ordering::Relaxed),
+            omitted: a.omitted.load(Ordering::Relaxed) + skip as u64,
+            write_failures: a.failed.load(Ordering::Relaxed),
+            retention_days: a.days.load(Ordering::Acquire),
+        }
+    } else {
+        Snapshot {
+            entries: vec![], loading: false, dropped: 0, suppressed: 0,
+            omitted: 0, write_failures: 1, retention_days: 7,
+        }
+    }
+}
 pub fn retention(days:u32)->Result<()>{if ![1,7,30].contains(&days){return Err(Error::new("SETTINGS_INVALID","Expected 1, 7 or 30 log retention days"));}crate::crash_private::retention(days);if let Some(a)=ARCHIVE.get(){a.days.store(days,Ordering::Release);a.tx.try_send(Command::Trim).map_err(|_|Error::new("LOG_QUEUE_FULL","Diagnostic trim is pending"))?;}Ok(())}
 pub fn flush(){if let Some(a)=ARCHIVE.get(){let(tx,rx)=mpsc::channel();if a.tx.try_send(Command::Flush(tx)).is_ok(){let _=rx.recv_timeout(Duration::from_millis(750));}}}
 #[cfg(windows)]pub fn init_user(store:&crate::user_store::Store,days:u32){crate::crash_private::init(store,days);let path=store.path().join("diagnostic-safe");init(path,false,days);}
@@ -29,7 +64,7 @@ pub fn flush(){if let Some(a)=ARCHIVE.get(){let(tx,rx)=mpsc::channel();if a.tx.t
    while pending.len()<128{match rx.try_recv(){Ok(Command::Entry(e))=>pending.push(e),Ok(Command::Trim)=>trim=true,Ok(Command::Flush(tx))=>{flush=Some(tx);break},Err(_)=>break}}
    let days=worker.days.load(Ordering::Acquire);if days!=observed_days{trim=true;observed_days=days;}
    if pending.is_empty()&&!trim&&last.elapsed()<Duration::from_secs(60)&&flush.is_none(){continue;}
-   let attempted=pending.len();let mut processed=0usize;let result=(||{let _guard=io.guard()?;if trim||last.elapsed()>=Duration::from_secs(60){io.trim(worker.days.load(Ordering::Acquire),&worker)?;if !io.protected{crate::crash_private::retention(worker.days.load(Ordering::Acquire));}trim=false;last=std::time::Instant::now();}
+   let attempted=pending.len();let mut processed=0usize;let result=(||{let _guard=io.guard()?;io.scan()?;if trim||last.elapsed()>=Duration::from_secs(60){io.trim(worker.days.load(Ordering::Acquire),&worker)?;if !io.protected{crate::crash_private::retention(worker.days.load(Ordering::Acquire));}trim=false;last=std::time::Instant::now();}
     for e in pending.drain(..){let t=now();if t<1577836800000{worker.dropped.fetch_add(1,Ordering::Relaxed);processed+=1;continue;}let line=serde_json::to_vec(&Stored{schema:1,unix_ms:t,entry:e}).map_err(|_|Error::new("LOG_WRITE_FAILED","Diagnostic encoding failed"))?;if line.len()+1>LINE{worker.dropped.fetch_add(1,Ordering::Relaxed);processed+=1;continue;}io.append(&line)?;processed+=1;}
     let entries=io.read(&worker)?;*worker.cache.lock().unwrap()=(entries,false);Ok::<(),Error>(())})();if result.is_err(){worker.failed.fetch_add(1,Ordering::Relaxed);worker.dropped.fetch_add(attempted.saturating_sub(processed)as u64,Ordering::Relaxed);pending.clear();worker.cache.lock().unwrap().1=false;}if let Some(tx)=flush{let _=tx.send(());}
   }
@@ -39,16 +74,75 @@ pub fn flush(){if let Some(a)=ARCHIVE.get(){let(tx,rx)=mpsc::channel();if a.tx.t
  fn guard(&self)->Result<Option<crate::user_store::Guard>>{if self.protected{crate::windows::security::verify_protected(&self.path)?;Ok(None)}else{let store=crate::user_store::Store::new(self.path.clone())?;Ok(Some(store.guard()?))}}
  fn name(&self,i:usize)->PathBuf{self.path.join(format!("events-{i:03}.jsonl"))}
  fn open(&self,i:usize,write:bool)->Result<File>{use std::os::windows::{fs::OpenOptionsExt,io::AsRawHandle};let mut o=OpenOptions::new();o.read(true).custom_flags(0x00200000).share_mode(if write{0}else{1});if write{o.write(true).create(true);}let f=o.open(self.name(i)).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;let m=f.metadata().map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;use std::os::windows::fs::MetadataExt;let mut info=windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION::default();if !m.is_file()||m.file_attributes()&0x400!=0||unsafe{windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle(f.as_raw_handle(),&mut info)}==0||info.nNumberOfLinks!=1{return Err(Error::new("FILE_LINK","Unsafe diagnostic file"));}if m.len()>SEGMENT as u64{return Err(Error::new("FILE_LIMIT","Diagnostic segment exceeds budget"));}Ok(f)}
- fn scan(&self)->Result<()>{let mut total=0u64;for e in std::fs::read_dir(&self.path).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?{let e=e.map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;let m=std::fs::symlink_metadata(e.path()).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;total=total.saturating_add(m.len());let n=e.file_name();let n=n.to_string_lossy();if !(0..self.slots).any(|i|n==format!("events-{i:03}.jsonl")){return Err(Error::new("LOG_DIRECTORY_CONFLICT","Unexpected diagnostic directory content retained"));}}if total>(self.slots as u64+1)*SEGMENT as u64{return Err(Error::new("FILE_LIMIT","Diagnostic partition capacity exceeded"));}Ok(())}
+ fn scan(&self)->Result<()>{let mut total=0u64;for e in std::fs::read_dir(&self.path).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?{let e=e.map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;let m=std::fs::symlink_metadata(e.path()).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;total=total.saturating_add(m.len());let n=e.file_name();let n=n.to_string_lossy();if !segment_name(&n,self.slots){return Err(Error::new("LOG_DIRECTORY_CONFLICT","Unexpected diagnostic directory content retained"));}}if total>(self.slots as u64+1)*SEGMENT as u64{return Err(Error::new("FILE_LIMIT","Diagnostic partition capacity exceeded"));}Ok(())}
  fn load(&self,i:usize)->Result<Vec<u8>>{if !self.name(i).exists(){return Ok(vec![]);}let mut f=self.open(i,false)?;let mut b=Vec::new();f.read_to_end(&mut b).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;Ok(b)}
  fn decode(&self,b:&[u8],a:&Archive)->Vec<Stored>{let mut out=Vec::new();for line in b.split(|c|*c==b'\n'){if line.is_empty(){continue;}let v=if line.len()<=LINE{serde_json::from_slice::<Stored>(line).ok()}else{None};if let Some(v)=v.filter(|v|v.schema==1&&crate::safe_log::valid_persistent(&v.entry)){out.push(v);}else{a.dropped.fetch_add(1,Ordering::Relaxed);}}out}
  fn trim_legacy(&self,days:u32)->Result<()>{if !self.protected{return Ok(());}let parent=self.path.parent().ok_or_else(||Error::new("LOG_DIRECTORY_CONFLICT","Missing protected parent"))?;trim_legacy_in_parent(parent,days)}
- fn trim(&mut self,days:u32,a:&Archive)->Result<()>{self.scan()?;self.trim_legacy(days)?;let t=now();if t<1577836800000{return Err(Error::new("LOG_CLOCK_INVALID","Diagnostic clock unavailable"));}let earliest=t.saturating_sub(days as u64*86400000);let mut newest=0;
+ fn trim(&mut self,days:u32,a:&Archive)->Result<()>{self.trim_legacy(days)?;let t=now();if t<1577836800000{return Err(Error::new("LOG_CLOCK_INVALID","Diagnostic clock unavailable"));}let earliest=t.saturating_sub(days as u64*86400000);let mut newest=0;
   for i in 0..self.slots{let b=self.load(i)?;if b.is_empty(){continue;}let values=self.decode(&b,a);let mut kept=Vec::new();for v in values{if v.unix_ms>=earliest&&v.unix_ms<=t.saturating_add(3600000){if v.unix_ms>=newest{newest=v.unix_ms;self.current=i;}let line=serde_json::to_vec(&v).map_err(|_|Error::new("LOG_WRITE_FAILED","Diagnostic encoding failed"))?;if kept.len()+line.len()+1<=SEGMENT{kept.extend(line);kept.push(b'\n');}}}if kept!=b{let mut f=self.open(i,true)?;f.set_len(0).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;f.write_all(&kept).and_then(|_|f.sync_data()).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;}}
   Ok(())}
- fn append(&mut self,line:&[u8])->Result<()>{use std::io::{Seek,SeekFrom};self.scan()?;let existing=self.load(self.current)?;let rotate=existing.len()+line.len()+1>SEGMENT||!existing.is_empty()&&!existing.ends_with(b"\n");if rotate{self.current=(self.current+1)%self.slots;}
-  let mut f=self.open(self.current,true)?;if rotate{f.set_len(0).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;}f.seek(SeekFrom::End(0)).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))?;f.write_all(line).and_then(|_|f.write_all(b"\n")).and_then(|_|f.sync_data()).map_err(|e|Error::io("LOG_WRITE_FAILED",&e))}
- fn read(&self,a:&Archive)->Result<Vec<LogEntry>>{let mut v=Vec::new();for i in 0..self.slots{for s in self.decode(&self.load(i)?,a){v.push(s);}}a.omitted.store(v.len().saturating_sub(512)as u64,Ordering::Relaxed);v.sort_by_key(|v|(v.unix_ms,v.entry.meta.as_ref().map(|m|m.instance).unwrap_or(0),v.entry.seq));Ok(v.into_iter().rev().take(512).map(|v|v.entry).collect::<Vec<_>>().into_iter().rev().collect())}
+    fn append(&mut self, line: &[u8]) -> Result<()> {
+        let mut f = self.open(self.current, true)?;
+        if !can_append(&mut f, line.len()).map_err(|e| Error::io("LOG_WRITE_FAILED", &e))? {
+            self.current = (self.current + 1) % self.slots;
+            f = self.open(self.current, true)?;
+            f.set_len(0).map_err(|e| Error::io("LOG_WRITE_FAILED", &e))?;
+        }
+        f.write_all(line)
+            .and_then(|_| f.write_all(b"\n"))
+            .and_then(|_| f.sync_data())
+            .map_err(|e| Error::io("LOG_WRITE_FAILED", &e))
+    }
+
+    fn read(&self, a: &Archive) -> Result<Vec<LogEntry>> {
+        let mut entries = Vec::new();
+        for i in 0..self.slots {
+            entries.extend(self.decode(&self.load(i)?, a));
+        }
+        let skip = entries.len().saturating_sub(512);
+        a.omitted.store(skip as u64, Ordering::Relaxed);
+        entries.sort_by_key(|v| (v.unix_ms, v.entry.meta.as_ref().map_or(0, |m| m.instance), v.entry.seq));
+        Ok(entries.into_iter().skip(skip).map(|v| v.entry).collect())
+    }
+}
+
+fn segment_name(name: &str, slots: usize) -> bool {
+    name.strip_prefix("events-")
+        .and_then(|v| v.strip_suffix(".jsonl"))
+        .is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<usize>().is_ok_and(|i| i < slots))
+}
+
+// Inspect only the last byte, on the same exclusive checked handle used
+// to append. On success the cursor is at EOF, including for an empty file.
+fn can_append(f: &mut (impl Read + std::io::Seek), bytes: usize) -> std::io::Result<bool> {
+    use std::io::SeekFrom;
+    let len = f.seek(SeekFrom::End(0))?;
+    if len + bytes as u64 + 1 > SEGMENT as u64 {
+        return Ok(false);
+    }
+    if len == 0 {
+        return Ok(true);
+    }
+    f.seek(SeekFrom::End(-1))?;
+    let mut last = [0];
+    f.read_exact(&mut last)?;
+    Ok(last[0] == b'\n')
+}
+
+#[test]
+fn archive_segment_bounds_and_incomplete_line_rotation() {
+    use std::io::Cursor;
+    assert!(segment_name("events-094.jsonl", 95));
+    for name in ["events-095.jsonl", "events-1.jsonl", "events-+01.jsonl", "events-001.jsonl.bak"] {
+        assert!(!segment_name(name, 95));
+    }
+    assert!(can_append(&mut Cursor::new(Vec::new()), LINE - 1).unwrap());
+    assert!(!can_append(&mut Cursor::new(b"partial"), 2).unwrap());
+    let mut f = Cursor::new(vec![b'\n'; SEGMENT - 3]);
+    assert!(!can_append(&mut f, 3).unwrap());
+    assert!(can_append(&mut f, 2).unwrap());
+    f.write_all(b"ok\n").unwrap();
+    assert_eq!(f.into_inner().len(), SEGMENT);
 }
 
 fn is_service_orphan_temp(name: &str) -> bool {

@@ -977,12 +977,6 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		prevFinal = "direct"
 	}
 	sub.Snapshot.Final = f.Final
-	sub.Counts = &subscriptionReadCounts{
-		Outbounds: len(sub.Snapshot.Outbounds),
-		Groups:    len(sub.Snapshot.Groups),
-		Rules:     len(sub.Snapshot.Rules),
-		RuleSets:  len(sub.Snapshot.RuleSets),
-	}
 	if dir != "" {
 		snapBytes, _ := json.Marshal(sub.Snapshot)
 		snapSum := sha256.Sum256(snapBytes)
@@ -1084,15 +1078,14 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	preview.ID = id
 	preview.Text = text
 	preview.Format = base.format
-	preview.Items = subscriptionItems(f)
-	preview.Counts = map[string]int{"nodes": len(f.Outbounds), "groups": len(f.Groups), "rules": len(f.Rules), "rule_sets": len(f.RuleSets), "match": 0}
-	if f.Final != "" {
-		preview.Counts["match"] = 1
-	}
-	preview.Changes = append(preview.Changes, fmt.Sprintf("规则插入位置 %d；其它 %d 条规则保持原顺序", insert+1, len(rules)-len(f.Rules)))
 	final := "保留原终局"
-	if f.Final != "" {
-		final = prevFinal + " → " + f.Final
+	if subActive(sub) {
+		preview.Changes = append(preview.Changes, fmt.Sprintf("规则插入位置 %d；其它 %d 条规则保持原顺序", insert+1, len(rules)-len(effective.Rules)))
+		if f.Final != "" {
+			final = prevFinal + " → " + f.Final
+		}
+	} else {
+		preview.Changes = append(preview.Changes, fmt.Sprintf("非活动订阅；当前 %d 条规则保持原顺序", len(rules)))
 	}
 	preview.Changes = append(preview.Changes, "MATCH："+final, "本机端口、当前模式（"+base.client.Mode+"）、DNS/监听/TUN设置及其它手动内容保持不变")
 	if len(f.Ignored) > 0 {
@@ -1206,12 +1199,9 @@ func (h *Host) expireFullPendingLocked(p *subscriptionPending) {
 
 func (h *Host) pruneStaleCandidatesLocked(keepDir string) {
 	now := time.Now()
-	sharedDirs := map[string]bool{}
+	stale := map[string]bool{}
 	for id, p := range h.fullCandidates {
 		if p.Base == h.doc.text && p.Format == h.doc.format && now.Sub(p.Created) <= 30*time.Minute {
-			if p.Dir != "" {
-				sharedDirs[p.Dir] = true
-			}
 			continue
 		}
 		h.expireFullPendingLocked(p)
@@ -1219,28 +1209,33 @@ func (h *Host) pruneStaleCandidatesLocked(keepDir string) {
 		if h.fullPending == p {
 			h.fullPending = nil
 		}
-		if p.Dir == "" || p.Dir == keepDir || sharedDirs[p.Dir] || h.resourceUsing[p.Dir] > 0 {
+		if p.Dir != "" && p.Dir != keepDir && h.resourceUsing[p.Dir] == 0 {
+			stale[p.Dir] = true
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	for _, p := range h.fullCandidates {
+		delete(stale, p.Dir)
+	}
+	// A legal edit can retain a preview's paths without matching its exact
+	// text. The acceptance marker is written later, so consult the source now.
+	refs, err := h.resourceRefs(h.doc.text, h.doc.format)
+	if err != nil {
+		h.cacheFailure()
+		return
+	}
+	for dir := range stale {
+		name := h.resourceDir(dir)
+		if name == "" || refs[name] || filepath.Join(h.workspace, name) != filepath.Clean(dir) {
 			continue
 		}
-		stilReferenced := false
-		for _, other := range h.fullCandidates {
-			if other.Dir == p.Dir {
-				stilReferenced = true
-				break
-			}
-		}
-		if stilReferenced {
-			continue
-		}
-		name := h.resourceDir(p.Dir)
-		if name == "" || filepath.Join(h.workspace, name) != filepath.Clean(p.Dir) {
-			continue
-		}
-		if safeCacheDir(p.Dir) != nil {
+		if safeCacheDir(dir) != nil {
 			h.cacheFailure()
 			continue
 		}
-		if _, err := userio.Lstat(filepath.Join(p.Dir, acceptedResourceMarker)); !os.IsNotExist(err) {
+		if _, err := userio.Lstat(filepath.Join(dir, acceptedResourceMarker)); !os.IsNotExist(err) {
 			if err != nil {
 				h.cacheFailure()
 			}
@@ -1295,16 +1290,10 @@ func subscriptionReason(code string, d *ResourceDetail) string {
 		}
 	}
 	switch code {
-	case "subscription_conflict":
-		return "ownership_conflict"
-	case "subscription_stale", "candidate_expired":
-		return "candidate_expired"
 	case "subscription_format_unsupported", "subscription_native_config":
 		return "format_unsupported"
 	case "subscription_fetch_failed":
 		return "network_connect"
-	case "apply_failed", "rollback_failed":
-		return "apply_failed"
 	case "invalid_document":
 		return "invalid_document"
 	case "invalid_kernel":
@@ -1318,43 +1307,30 @@ func subscriptionReason(code string, d *ResourceDetail) string {
 }
 func (h *Host) subscriptionStatusesLocked() map[string]subscriptionStatus {
 	statuses := map[string]subscriptionStatus{}
-	b, e := userio.ReadFile(filepath.Join(h.workspace, "subscription-attempts.json"))
-	if e != nil || len(b) > 65536 {
+	if len(h.doc.subscriptionIntervals) == 0 {
 		return statuses
 	}
+	b, err := readSubscriptionResource(filepath.Join(h.workspace, "subscription-attempts.json"), 65536)
+	if err != nil || !json.Valid(b) {
+		return statuses
+	}
+	var saved map[string]subscriptionStatus
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
-	if d.Decode(&statuses) != nil || len(statuses) > 16 {
-		return map[string]subscriptionStatus{}
+	if d.Decode(&saved) != nil {
+		return statuses
 	}
-	for id, s := range statuses {
-		if len(id) != 32 || s.Finished < 0 || s.NextDue < 0 || s.Reason != "" && !subscriptionReasons[s.Reason] {
-			return map[string]subscriptionStatus{}
-		}
-		if _, e := hex.DecodeString(id); e != nil {
-			return map[string]subscriptionStatus{}
+	// subscriptionsOf validates IDs and limits this set to 16. Old versions
+	// could persist more than 16 historical IDs; recover current records only.
+	for id := range h.doc.subscriptionIntervals {
+		if s, ok := saved[id]; ok && s.Finished >= 0 && s.NextDue >= 0 && (s.Reason == "" || subscriptionReasons[s.Reason]) {
+			statuses[id] = s
 		}
 	}
 	return statuses
 }
 func (h *Host) recordSubscriptionStatusLocked(id string, failure *Error) {
-	if len(id) != 32 {
-		return
-	}
-	root, e := sourceJSON(h.doc)
-	if e != nil {
-		return
-	}
-	subs, e := subscriptionsOf(root)
-	if e != nil {
-		return
-	}
-	interval := 0
-	for _, s := range subs {
-		if s.ID == id {
-			interval = s.Interval
-		}
-	}
+	interval := h.doc.subscriptionIntervals[id]
 	if interval == 0 {
 		return
 	}
@@ -1623,12 +1599,10 @@ func (h *Host) readSubscription(raw json.RawMessage) (any, *Error) {
 		Active:  subActive(*target),
 		HasURL:  target.URL != "",
 		Updated: target.Updated,
-		Counts: subscriptionReadCounts{
-			Outbounds: len(target.Snapshot.Outbounds),
-			Groups:    len(target.Snapshot.Groups),
-			Rules:     len(target.Snapshot.Rules),
-			RuleSets:  len(target.Snapshot.RuleSets),
-		},
+		Counts:  snapshotCounts(target.Snapshot),
+	}
+	if !reply.Active && snapshotIsEmpty(target.Snapshot) && target.Counts != nil {
+		reply.Counts = *target.Counts
 	}
 	if sf := target.SourceFile; sf != nil && sf.Path != "" {
 		if h.resourceDir(sf.Path) != "" && safeCacheDir(filepath.Dir(sf.Path)) == nil {
@@ -1752,12 +1726,8 @@ func dehydrateInactiveSubscriptions(subs []fullSubscription) {
 	for i := range subs {
 		s := &subs[i]
 		if !snapshotIsEmpty(s.Snapshot) {
-			s.Counts = &subscriptionReadCounts{
-				Outbounds: len(s.Snapshot.Outbounds),
-				Groups:    len(s.Snapshot.Groups),
-				Rules:     len(s.Snapshot.Rules),
-				RuleSets:  len(s.Snapshot.RuleSets),
-			}
+			counts := snapshotCounts(s.Snapshot)
+			s.Counts = &counts
 		}
 		if !subActive(*s) && s.SnapshotFile != nil && s.SnapshotFile.Path != "" {
 			s.Snapshot = newFullSnapshot()

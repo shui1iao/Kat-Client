@@ -213,6 +213,8 @@ type obsPacket struct {
 	stop    func() bool
 }
 
+func (p *obsPacket) LocalEndpoints() []string { return outbound.LocalEndpoints(p.PacketConn) }
+
 func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 	n, err := p.PacketConn.WriteTo(b, dst)
 	if err != nil && !isDeadline(err) {

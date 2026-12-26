@@ -2,6 +2,7 @@ package tunplatform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -313,15 +314,16 @@ func TestExcludeCIDRsRejectReservedKatRangesAndEmptyRouteSet(t *testing.T) {
 
 type strictWALBroker struct {
 	*fakeBroker
-	maxChangesSeen int
+	failWriteSeq uint64
 }
 
 func (b *strictWALBroker) WriteAhead(ctx context.Context, s uint64, a Adapter, c []Change) (JournalState, error) {
-	if len(c) > 200 {
-		return JournalState{}, fmt.Errorf("JOURNAL_LIMIT")
+	if b.failWriteSeq != 0 && s == b.failWriteSeq {
+		b.failWriteSeq = 0
+		return JournalState{}, errors.New("JOURNAL_WRITE")
 	}
-	if len(c) > b.maxChangesSeen {
-		b.maxChangesSeen = len(c)
+	if len(c) > 200 || countRouteChanges(c) > MaxWintunRoutes {
+		return JournalState{}, fmt.Errorf("JOURNAL_LIMIT")
 	}
 	// Crash-safety invariant: no non-route or non-settled route may ever be dropped
 	// or rewritten from the previous durable journal.
@@ -347,7 +349,14 @@ func (b *strictWALBroker) WriteAhead(ctx context.Context, s uint64, a Adapter, c
 			return JournalState{}, fmt.Errorf("JOURNAL_REWRITE: %s", old.ID)
 		}
 	}
-	return b.fakeBroker.WriteAhead(ctx, s, a, c)
+	state, err := b.fakeBroker.WriteAhead(ctx, s, a, c)
+	if err == nil {
+		// Like the service, a WAL write resets even previously applied rows.
+		for i := range b.j.Changes {
+			b.j.Changes[i].State = "pending"
+		}
+	}
+	return state, err
 }
 
 func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
@@ -391,7 +400,7 @@ func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
 		t.Fatalf("Commit failed: %v", err)
 	}
 
-	// 6 consecutive fine-grained exclude updates. Without pruning settled restored
+	// Consecutive fine-grained exclude updates. Without pruning settled restored
 	// routes, cumulative distinct routes would quickly exceed MaxWintunRoutes (192).
 	batches := [][]netip.Prefix{
 		{netip.MustParsePrefix("10.1.2.3/32"), netip.MustParsePrefix("172.16.4.5/32")},
@@ -438,6 +447,39 @@ func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
 		}
 	}
 
+	osRoutes := func() map[string]RouteValue {
+		out := map[string]RouteValue{}
+		for id, row := range osb.rows {
+			if row != nil && row.Route != nil {
+				out[id] = *row.Route
+			}
+		}
+		return out
+	}
+	before := osRoutes()
+	if len(before) != 118 {
+		t.Fatalf("unexpected route baseline: %d", len(before))
+	}
+	assertRestored := func() {
+		t.Helper()
+		if got := osRoutes(); !reflect.DeepEqual(got, before) {
+			t.Fatalf("hot update changed OS routes after failure: got %d want %d", len(got), len(before))
+		}
+		wal := map[string]RouteValue{}
+		for _, c := range fb.j.Changes {
+			if c.Installed.Route == nil || isSettledRestoredRoute(c) {
+				continue
+			}
+			if !c.Desired || c.State != "applied" {
+				t.Fatalf("unsettled WAL row after compensation: %s", c.ID)
+			}
+			wal[c.ID] = *c.Installed.Route
+		}
+		if !reflect.DeepEqual(wal, before) || !reflect.DeepEqual(m.config.ExcludeCIDRs, batches[6]) || !m.Status().Enabled || !m.admission.Load() {
+			t.Fatalf("old configuration not restored: WAL rows=%d status=%+v", len(wal), m.Status())
+		}
+	}
+
 	// Simulate a mid-transaction OS apply failure during a hot update:
 	// Every route currently installed in the OS MUST still be present in WAL.
 	failExcl := []netip.Prefix{netip.MustParsePrefix("99.9.9.9/32")}
@@ -450,6 +492,62 @@ func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
 		t.Fatal("expected SetExcludeCIDRs to fail on injected OS apply error")
 	}
 	osb.fail = ""
+
+	assertRestored()
+
+	// Cancel after a removal was applied (the fake OS ignores ctx itself).
+	interrupted, cancel := context.WithCancel(ctx)
+	defer cancel()
+	osb.readQuery = func(_ Adapter, c Change) (*Value, error) {
+		if c.Installed.Route != nil && !c.Desired && osb.rows[c.ID] == nil {
+			cancel()
+		}
+		return osb.rows[c.ID], nil
+	}
+	err = m.SetExcludeCIDRs(interrupted, failExcl)
+	osb.readQuery = nil
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected interrupted transaction, got %v", err)
+	}
+	assertRestored()
+
+	// Fail the second WAL, then fail OS installation after the second WAL
+	// pruned the first phase's restorations. Reverse transition also needs two phases.
+	broker.failWriteSeq = fb.j.Seq + 2
+	if err := m.SetExcludeCIDRs(ctx, batches[5]); err == nil || broker.failWriteSeq != 0 {
+		t.Fatalf("second WAL failure not exercised: %v", err)
+	}
+	assertRestored()
+	disjoint, err := routeChangesFor(batches[5])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range disjoint {
+		if _, ok := before[c.ID]; !ok {
+			osb.fail = c.ID
+			break
+		}
+	}
+	seq := fb.j.Seq
+	if err := m.SetExcludeCIDRs(ctx, batches[5]); err == nil || fb.j.Seq < seq+7 {
+		t.Fatalf("expected second phase failure and two-phase rollback: %v seq delta=%d", err, fb.j.Seq-seq)
+	}
+	osb.fail = ""
+	assertRestored()
+
+	// If the compensating WAL itself fails, the original WAL still protects
+	// all partial changes, and no healthy state may be published before Disable.
+	broker.failWriteSeq = fb.j.Seq + 1
+	osb.fail = failRoutes[0].ID
+	err = m.SetExcludeCIDRs(ctx, failExcl)
+	osb.fail = ""
+	status := m.Status()
+	if err == nil || err.Error() != "RECOVERY_PENDING" || status.State != "error" || status.Enabled || status.CleanupComplete || status.NetworkClear || !status.CleanupPending || status.Failure == nil || m.admission.Load() || m.committed {
+		t.Fatalf("rollback failure not fenced: %+v err=%v", status, err)
+	}
+	if err := m.SetExcludeCIDRs(ctx, nil); err == nil || !reflect.DeepEqual(m.config.ExcludeCIDRs, batches[6]) {
+		t.Fatal("recovery pending accepted another update")
+	}
 
 	walByID := map[string]bool{}
 	for _, c := range fb.j.Changes {

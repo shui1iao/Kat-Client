@@ -72,8 +72,10 @@ impl NetworkController {
   self.tun_engaged.store(false,Ordering::SeqCst);Ok(())
  }
  pub(super) async fn tun_disable_unlocked(&self)->Result<()>{self.tun_recover_owned_unlocked().await}
- pub async fn install(&self,uninstall:bool)->Result<NetworkStatus>{
+ pub async fn install(&self,uninstall:bool,store:&crate::user_store::Store)->Result<NetworkStatus>{
   let _lock=self.operation.lock().await;
+  // Host control + operation serialize this check with both explicit and monitor changes.
+  if uninstall{crate::lifecycle::ensure_service_uninstall_allowed(self.has_owned_tun_session(),store)?;}
   self.ensure_core_mutation_settled().await?;
   if !uninstall{let exe=std::env::current_exe().map_err(|e|Error::io("HOST_PATH",&e))?;if security::same_path(exe.parent().unwrap_or(std::path::Path::new("")),&identity::install_root()?){return Err(crate::installer_update::gui_running());}}
   proxy_restore_and_tun(self).await?;
@@ -82,7 +84,7 @@ impl NetworkController {
  
  pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static){
   let mut retained=(0u32,0u32);loop{tokio::time::sleep(Duration::from_secs(1)).await;
-   let days=crate::safe_archive::snapshot().retention_days;
+   let days=crate::safe_archive::retention_days();
    if let Ok((_,true,pid))=scm::query(){if retained!=(pid,days){if self.tun_service(ServiceRequest::LogRetention{days}).await.is_ok(){retained=(pid,days);}}}
    if let Some(e)=self.monitor_once().await{feedback(e);}}
  }

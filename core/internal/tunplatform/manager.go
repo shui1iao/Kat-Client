@@ -158,7 +158,7 @@ func stringsIsIPv6(s string) bool {
 	return false
 }
 func (m *Manager) accept(s JournalState) error {
-	if s.Journal == nil || s.Schema != JournalSchema || s.Engine != Engine || s.Epoch != m.config.Launch.Epoch || s.Journal.Launch.Epoch != m.config.Launch.Epoch {
+	if !validState(s, m.config.Launch) {
 		return errors.New("JOURNAL_IDENTITY")
 	}
 	copy := *s.Journal
@@ -166,6 +166,29 @@ func (m *Manager) accept(s JournalState) error {
 	m.journal = &copy
 	return nil
 }
+
+// Resolve transport uncertainty before constructing a replacement from the
+// snapshot. In-process brokers without an uncertain transport need no read.
+func (m *Manager) syncPending(ctx context.Context) error {
+	b, ok := m.config.Broker.(interface {
+		recoverPending(context.Context) (JournalState, error)
+	})
+	if !ok {
+		return nil
+	}
+	s, err := b.recoverPending(ctx)
+	if err != nil || s.Journal == nil {
+		return err
+	}
+	if err := m.accept(s); err != nil {
+		return err
+	}
+	if s.CleanupComplete { // receipt for an already successful Finish
+		m.journal = nil
+	}
+	return nil
+}
+
 func (m *Manager) Prepare(ctx context.Context) (prepared Prepared, err error) {
 	if e := m.awaitPending(ctx); e != nil {
 		return prepared, e
@@ -189,6 +212,10 @@ func (m *Manager) Prepare(ctx context.Context) (prepared Prepared, err error) {
 			defer cancel()
 			waiting := d.Code == "WAITING_NETWORK"
 			ce := m.disableLocked(cleanup, waiting)
+			if ce != nil && m.state.Code == "RECOVERY_PENDING" {
+				err = ce
+				return
+			}
 			if waiting && ce == nil && m.state.CleanupComplete && !m.state.CleanupPending {
 				m.state.Intent = true
 				m.state.State = "waiting_network"
@@ -271,11 +298,16 @@ func (m *Manager) Prepare(ctx context.Context) (prepared Prepared, err error) {
 
 	planeCtx, planeCancel := context.WithCancel(m.life)
 	m.planeCancel = planeCancel
-	stop := context.AfterFunc(ctx, planeCancel)
+	// Prepare cancellation must withdraw the settings before DATA closes.
+	if e = ctx.Err(); e != nil {
+		return prepared, e
+	}
 	m.transferred = true // from this call onward DATA owns final Close, even on error
 	stage = "data_start"
 	m.plane, e = m.config.Start(planeCtx, m.dev, m.flowContext())
-	stop()
+	if e == nil {
+		e = ctx.Err()
+	}
 	if e != nil {
 		return prepared, e
 	}
@@ -329,7 +361,9 @@ func (m *Manager) watchFatal(p DataPlane) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
-		m.disableLocked(ctx, true)
+		if err := m.disableLocked(ctx, true); err != nil {
+			return // retain the withdrawal failure and its retry fence
+		}
 		m.state.State = "error"
 		m.state.Code = cause.Error()
 		m.publish()
@@ -386,6 +420,9 @@ func (m *Manager) Commit(ctx context.Context, token uint64) (Status, error) {
 		defer cancel()
 		waiting := d.Code == "WAITING_NETWORK"
 		ce := m.disableLocked(cleanup, waiting)
+		if ce != nil && m.state.Code == "RECOVERY_PENDING" {
+			return m.state, ce
+		}
 		if waiting && ce == nil && m.state.CleanupComplete && !m.state.CleanupPending {
 			m.state.Intent = true
 			m.state.State = "waiting_network"
@@ -452,56 +489,106 @@ func countRouteChanges(changes []Change) int {
 	return n
 }
 
-// SetExcludeCIDRs updates the Wintun route exclude list. When TUN is active,
-// it reconciles the Wintun split routes through the WAL journal atomically.
+// SetExcludeCIDRs publishes the new configuration only after the route commit.
 func (m *Manager) SetExcludeCIDRs(ctx context.Context, excludes []netip.Prefix) error {
-	nextRoutes, err := routeChangesFor(excludes)
+	next, err := routeChangesFor(excludes)
 	if err != nil {
 		return At("route_exclude", "TUN_CONFIG", err)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	copied := append([]netip.Prefix(nil), excludes...)
-	if !m.committed || !m.state.Enabled || m.journal == nil || m.closed {
-		m.config.ExcludeCIDRs = copied
-		return nil
+	if err := ctx.Err(); err != nil {
+		return At("route_install", "", err)
 	}
-	wanted := make(map[string]Change, len(nextRoutes))
-	for _, c := range nextRoutes {
-		wanted[c.ID] = c
+	if m.state.State == "error" && (m.journal != nil || m.state.CleanupPending) {
+		return At("route_install", "RECOVERY_PENDING", errors.New("RECOVERY_PENDING"))
 	}
-	// Prune previously confirmed-removed (restored, !desired) historical route
-	// entries so repeated hot updates never accumulate unbounded WAL entries.
-	// Every route still installed or not yet confirmed restored stays in WAL
-	// until OS removal is verified and committed.
+	if m.committed && m.state.Enabled && m.journal != nil && !m.closed {
+		// accept replaces (never mutates) this snapshot, including when phase
+		// two prunes the withdrawn rows. Never rewind the broker sequence.
+		previous := m.journal
+		err = m.replaceRoutes(ctx, next, false)
+		if err == nil {
+			err = At("route_install", "", ctx.Err())
+		}
+		if err != nil {
+			return m.rollbackRoutes(previous, err)
+		}
+	}
+	m.config.ExcludeCIDRs = append([]netip.Prefix(nil), excludes...)
+	return nil
+}
+
+func (m *Manager) rollbackRoutes(previous *Journal, cause error) error {
+	recovery, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	if err := m.syncPending(recovery); err != nil {
+		return m.recoveryPending(errors.Join(cause, err))
+	}
+	if m.journal == previous { // confirmed no accepted WAL, no OS writes
+		return cause
+	}
+	var old []Change
+	for _, c := range previous.Changes {
+		if c.Installed.Route != nil && c.Desired {
+			old = append(old, c)
+		}
+	}
+	if err := m.replaceRoutes(recovery, old, true); err != nil {
+		return m.recoveryPending(errors.Join(cause, err))
+	}
+	return cause
+}
+
+func (m *Manager) recoveryPending(cause error) error {
+	// Keep the latest WAL and physical fence for Disable. A watch
+	// notification must not silently resume an incomplete route set.
+	m.committed = false
+	m.admission.Store(false)
+	if m.egress != nil {
+		m.egress.FreezeNew()
+	}
+	if m.plane != nil {
+		m.plane.Quiesce()
+	}
+	failure := ServiceFailure("route_install", "RECOVERY_PENDING", nil, nil, cause)
+	d := Describe("route_install", failure)
+	m.state.Enabled, m.state.Intent = false, false
+	m.state.CleanupPending, m.state.CleanupComplete, m.state.NetworkClear = true, false, false
+	m.state.State, m.state.Code, m.state.Failure = "error", d.Code, &d
+	m.publish()
+	return failure
+}
+
+// Use the same bounded WAL transition in both directions. Only rows whose
+// absence was committed may be omitted, even during compensation.
+func (m *Manager) replaceRoutes(ctx context.Context, next []Change, restoring bool) error {
+	wanted := make(map[string]bool, len(next))
+	for _, c := range next {
+		wanted[c.ID] = true
+	}
 	base := make([]Change, 0, len(m.journal.Changes))
-	present := make(map[string]int, len(m.journal.Changes))
 	changed := false
 	for _, c := range m.journal.Changes {
 		if isSettledRestoredRoute(c) {
 			continue
 		}
 		if c.Installed.Route != nil {
-			if _, keep := wanted[c.ID]; keep {
-				if !c.Desired {
-					c.Desired = true
-					changed = true
-				} else if c.State != "applied" {
-					changed = true
-				}
-			} else {
-				if c.Desired || c.State != "restored" {
-					c.Desired = false
-					changed = true
-				}
+			keep := wanted[c.ID]
+			if !keep || !c.Desired || c.State != "applied" {
+				changed = true
 			}
+			c.Desired = keep
+			delete(wanted, c.ID)
 		}
-		present[c.ID] = len(base)
 		base = append(base, c)
 	}
-	toAdd := make([]Change, 0, len(nextRoutes))
-	for _, c := range nextRoutes {
-		if _, ok := present[c.ID]; ok {
+	if !changed && len(wanted) == 0 {
+		return nil
+	}
+	toAdd := make([]Change, 0, len(wanted))
+	for _, c := range next {
+		if !wanted[c.ID] {
 			continue
 		}
 		before, e := m.os.Read(ctx, m.journal.Adapter, c)
@@ -511,46 +598,26 @@ func (m *Manager) SetExcludeCIDRs(ctx context.Context, excludes []netip.Prefix) 
 		if before != nil {
 			return At("os_read", "OS_RESOURCE_FOREIGN", errors.New("OS_RESOURCE_FOREIGN"))
 		}
-		c.Before = nil
+		c.State = "pending"
 		toAdd = append(toAdd, c)
-		changed = true
 	}
-	if !changed {
-		m.config.ExcludeCIDRs = copied
-		return nil
-	}
-	if countRouteChanges(base)+len(toAdd) <= MaxWintunRoutes {
-		all := append(base, toAdd...)
-		if e := m.transact(ctx, all); e != nil {
-			return e
+	if n := countRouteChanges(base); n > MaxWintunRoutes || len(next) > MaxWintunRoutes {
+		return At("route_install", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
+	} else if n+len(toAdd) > MaxWintunRoutes {
+		if err := m.transactRows(ctx, base, restoring); err != nil {
+			return err
 		}
-		m.config.ExcludeCIDRs = copied
-		return nil
-	}
-	// When active+new routes exceed MaxWintunRoutes, withdraw obsolete routes
-	// first (committing them as restored) before pruning and installing new ones.
-	if countRouteChanges(base) > MaxWintunRoutes {
-		return At("route_exclude", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
-	}
-	if e := m.transact(ctx, base); e != nil {
-		return e
-	}
-	phase2 := make([]Change, 0, len(m.journal.Changes)+len(toAdd))
-	for _, c := range m.journal.Changes {
-		if isSettledRestoredRoute(c) {
-			continue
+		base = base[:0]
+		for _, c := range m.journal.Changes {
+			if !isSettledRestoredRoute(c) {
+				base = append(base, c)
+			}
 		}
-		phase2 = append(phase2, c)
+		if countRouteChanges(base)+len(toAdd) > MaxWintunRoutes {
+			return At("route_install", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
+		}
 	}
-	phase2 = append(phase2, toAdd...)
-	if countRouteChanges(phase2) > MaxWintunRoutes {
-		return At("route_exclude", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
-	}
-	if e := m.transact(ctx, phase2); e != nil {
-		return e
-	}
-	m.config.ExcludeCIDRs = copied
-	return nil
+	return m.transactRows(ctx, append(base, toAdd...), restoring)
 }
 
 func routeChanges() []Change {
@@ -602,9 +669,15 @@ func (m *Manager) install(ctx context.Context, additional []Change) (err error) 
 	}
 	return m.transact(ctx, all)
 }
-func (m *Manager) transact(ctx context.Context, desired []Change) (err error) {
+func (m *Manager) transact(ctx context.Context, desired []Change) error {
+	return m.transactRows(ctx, desired, false)
+}
+func (m *Manager) transactRows(ctx context.Context, desired []Change, restoring bool) (err error) {
 	stage := "wal_write"
 	defer func() { err = At(stage, "", err) }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s, e := m.config.Broker.WriteAhead(ctx, m.journal.Seq, m.journal.Adapter, desired)
 	if e != nil {
 		return e
@@ -630,6 +703,9 @@ func (m *Manager) transact(ctx context.Context, desired []Change) (err error) {
 	}
 	for _, c := range order {
 		stage = "os_read"
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		gone, e := m.os.Gone(ctx, m.journal.Adapter)
 		if e != nil {
 			if first == nil {
@@ -640,6 +716,25 @@ func (m *Manager) transact(ctx context.Context, desired []Change) (err error) {
 		if !c.Desired && gone && c.Installed.Route == nil {
 			observed = append(observed, Observation{ID: c.ID, OwnerAbsent: true})
 			continue
+		}
+		if restoring {
+			// An interrupted write may never have changed this row. Prove
+			// that by readback rather than requiring a redundant OS write.
+			target := c.Before
+			if c.Desired {
+				target = &c.Installed
+			}
+			v, err := m.os.Read(ctx, m.journal.Adapter, c)
+			if err != nil {
+				if first == nil {
+					first = At(stage, "", err)
+				}
+				continue
+			}
+			if reflect.DeepEqual(v, target) {
+				observed = append(observed, Observation{ID: c.ID, Current: v})
+				continue
+			}
 		}
 		stage = "os_apply"
 		if e = m.os.Apply(ctx, m.journal.Adapter, c); e != nil {
@@ -662,6 +757,9 @@ func (m *Manager) transact(ctx context.Context, desired []Change) (err error) {
 		return first
 	}
 	stage = "journal_commit"
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s, e = m.config.Broker.Commit(ctx, m.journal.Seq, observed)
 	if e != nil {
 		return e
@@ -689,6 +787,9 @@ func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error 
 	if m.plane != nil {
 		m.plane.Quiesce()
 	}
+	if err := m.syncPending(ctx); err != nil {
+		return m.recoveryPending(err)
+	}
 	var first error
 	if m.journal != nil && len(m.journal.Changes) > 0 {
 		// A previous OFF may have committed every restoration before the
@@ -709,11 +810,21 @@ func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error 
 			first = m.transact(ctx, desired)
 		}
 	}
+	// Rust binds the live adapter on every WAL, including retries. A failed
+	// or canceled withdrawal cannot surrender the sole Wintun handle.
+	if first != nil {
+		if errors.Is(first, errJournalUncertain) {
+			return m.recoveryPending(first)
+		}
+		d := Describe("active_failure", first)
+		m.state.CleanupPending, m.state.CleanupComplete = true, false
+		m.state.State, m.state.Code, m.state.Failure = "error", d.Code, &d
+		m.publish()
+		return first
+	}
 	if m.plane != nil {
 		if e := m.plane.Close(ctx); e != nil {
-			if first == nil {
-				first = e
-			}
+			first = e
 		} else {
 			m.plane = nil
 		}
@@ -749,6 +860,9 @@ func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error 
 		if first == nil {
 			finishAttempted = true
 			first = m.finishOwnedLocked(ctx)
+			if errors.Is(first, errJournalUncertain) {
+				return m.recoveryPending(first)
+			}
 		}
 	}
 	if errors.Is(first, errNativePending) {

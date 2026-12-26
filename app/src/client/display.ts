@@ -39,11 +39,11 @@ export function trafficSlices(groups: CoreStatus['traffic']['groups']) {
 
 const TZ = 'Asia/Shanghai';
 const countFmt = new Intl.NumberFormat('en-US');
-const clockFmt = new Intl.DateTimeFormat('sv-SE', { hour12: false, timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const hmFmt = new Intl.DateTimeFormat('sv-SE', { hour12: false, timeZone: TZ, hour: '2-digit', minute: '2-digit' });
+const clockFmt = new Intl.DateTimeFormat('sv-SE', { hourCycle: 'h23', timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const hmFmt = new Intl.DateTimeFormat('sv-SE', { hourCycle: 'h23', timeZone: TZ, hour: '2-digit', minute: '2-digit' });
 const dateFmt = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
 const fullDtFmt = new Intl.DateTimeFormat('sv-SE', {
-  hour12: false,
+  hourCycle: 'h23',
   timeZone: TZ,
   year: 'numeric',
   month: '2-digit',
@@ -98,6 +98,12 @@ export const fullDateTimeStr = (v: string | number | Date | null | undefined) =>
   const d = toValidDate(v);
   return d ? fullDtFmt.format(d) : '—';
 };
+
+/** Read the day and hour from a single UTC+8 instant, including at midnight. */
+export function trafficClock(nowMs: number) {
+  const stamp = fullDateTimeStr(nowMs);
+  return { date: stamp.slice(0, 10), hour: Number(stamp.slice(11, 13)) };
+}
 
 /** MM-DD HH:mm in UTC+8 */
 export const shortDateTimeStr = (v: string | number | Date | null | undefined) => {

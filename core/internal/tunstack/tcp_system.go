@@ -2,6 +2,7 @@ package tunstack
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -139,13 +140,13 @@ func (s *tcpSystemStack) start() {
 	s.r.wg.Add(1)
 	go func() {
 		defer s.r.wg.Done()
-		s.acceptLoop(s.ln4, false)
+		s.acceptLoop(s.ln4.AcceptTCP, false)
 	}()
 	if s.ln6 != nil {
 		s.r.wg.Add(1)
 		go func() {
 			defer s.r.wg.Done()
-			s.acceptLoop(s.ln6, true)
+			s.acceptLoop(s.ln6.AcceptTCP, true)
 		}()
 	}
 	s.r.wg.Add(1)
@@ -175,7 +176,9 @@ func (s *tcpSystemStack) gcLoop() {
 		case <-s.r.ctx.Done():
 			return
 		case <-ticker.C:
-			s.gcNow(time.Now().UnixNano())
+			now := time.Now()
+			s.gcNow(now.UnixNano())
+			s.r.reasm.gc(now)
 		}
 	}
 }
@@ -341,15 +344,15 @@ func (s *tcpSystemStack) handleTCPInPlace(pkt ipPacket) (rewritten bool, rst []b
 		return false, nil
 	}
 	entry := s.byTuple[tuple]
-	if entry != nil && entry.closedAtNano.Load() == 0 {
-		// Retransmitted SYN for an active/pending tuple: reuse existing mapping.
+	if entry != nil && entry.closedAtNano.Load() == 0 && (entry.epoch == epoch || entry.accepted.Load()) {
+		// Preserve active sessions, but never reuse an old pending handshake.
 		peerIP, natPort, tunIP := entry.peerIP, entry.natPort, entry.tunIP
 		s.mu.Unlock()
 		rewriteIPTCPInPlace(pkt, peerIP, natPort, tunIP, listenPort)
 		return true, nil
 	}
 	if entry != nil {
-		// Replace closed/TIME_WAIT mapping cleanly on fresh SYN.
+		// Replace closed/TIME_WAIT or stale pending mapping on fresh SYN.
 		if v6 {
 			if s.byPort6[entry.natPort] == entry {
 				s.byPort6[entry.natPort] = nil
@@ -440,12 +443,28 @@ func rewriteIPTCPInPlace(pkt ipPacket, newSrcIP netip.Addr, newSrcPort uint16, n
 	binary.BigEndian.PutUint16(tcpHdr[16:18], csumAddDelta(tcpCsum, oldTCPSum, newTCPSum))
 }
 
-func (s *tcpSystemStack) acceptLoop(ln *net.TCPListener, v6 bool) {
+func (s *tcpSystemStack) acceptLoop(accept func() (*net.TCPConn, error), v6 bool) {
+	var delay time.Duration
 	for {
-		conn, err := ln.AcceptTCP()
+		conn, err := accept()
 		if err != nil {
-			return
+			if s.r.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			var ne net.Error
+			if !errors.As(err, &ne) || !(ne.Timeout() || ne.Temporary()) {
+				s.r.fatal("TUN_TCP_ACCEPT_FAILED", err)
+				return
+			}
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			select {
+			case <-s.r.ctx.Done():
+				return
+			case <-time.After(delay):
+				continue
+			}
 		}
+		delay = 0
 		remoteAP := conn.RemoteAddr().(*net.TCPAddr).AddrPort()
 		localAP := conn.LocalAddr().(*net.TCPAddr).AddrPort()
 		remoteIP := remoteAP.Addr().Unmap()
@@ -459,10 +478,11 @@ func (s *tcpSystemStack) acceptLoop(ln *net.TCPListener, v6 bool) {
 		} else {
 			entry = s.byPort4[natPort]
 		}
+		// Claim while the port still maps to this tuple (GC and replacement
+		// take the write lock). Admission checks the SYN epoch below.
+		claimed := entry != nil && entry.peerIP == remoteIP && entry.tunIP == localIP && entry.accepted.CompareAndSwap(false, true)
 		s.mu.RUnlock()
-
-		// Strict validation: reject any non-NAT connection (including external probes).
-		if entry == nil || entry.peerIP != remoteIP || entry.tunIP != localIP || !entry.accepted.CompareAndSwap(false, true) {
+		if !claimed {
 			_ = conn.Close()
 			continue
 		}
@@ -481,6 +501,7 @@ func (s *tcpSystemStack) acceptLoop(ln *net.TCPListener, v6 bool) {
 			Source:      entry.origSrc,
 			Destination: entry.origDst,
 			Protocol:    TCP,
+			Epoch:       entry.epoch,
 		}
 		if !s.r.enter(conn, &f) {
 			entry.closedAtNano.Store(time.Now().UnixNano())

@@ -5,6 +5,7 @@ package tunstack
 
 import (
 	"encoding/binary"
+	"math/bits"
 	"net/netip"
 	"sync"
 	"time"
@@ -28,17 +29,18 @@ const (
 
 // ipPacket is a zero-allocation view over a raw L3 IPv4 or IPv6 packet.
 type ipPacket struct {
-	ver      uint8
-	proto    uint8
-	ttl      uint8
-	tos      uint8
-	df       bool
-	hdrLen   int
-	totalLen int
-	src      netip.Addr
-	dst      netip.Addr
-	raw      []byte // full IP packet [:totalLen]
-	payload  []byte // transport header + payload
+	ver         uint8
+	proto       uint8
+	ttl         uint8
+	tos         uint8
+	df          bool
+	reassembled bool
+	hdrLen      int
+	totalLen    int
+	src         netip.Addr
+	dst         netip.Addr
+	raw         []byte // full IP packet [:totalLen]
+	payload     []byte // transport header + payload
 }
 
 // ipFragMeta describes an IPv4 or IPv6 fragment awaiting reassembly.
@@ -351,43 +353,38 @@ type reasmHole struct {
 	end   int
 }
 
-const reasmHdrReserve = 60
+const (
+	reasmHdrReserve  = 60
+	reasmPayloadSize = 65535
+)
 
 var reasmScratchPool = sync.Pool{
 	New: func() any {
-		b := make([]byte, 65535)
+		b := make([]byte, reasmPayloadSize)
 		return &b
 	},
 }
 
 type reasmEntry struct {
 	created     time.Time
-	v6          bool
-	proto       uint8
 	ttl         uint8
 	tos         uint8
 	df          bool
-	src         netip.Addr
-	dst         netip.Addr
 	firstHdrBuf [reasmHdrReserve]byte
 	firstHdrLen int
-	buf         []byte // either exact owned [reasmHdrReserve+finalLen] or pooled [65535]
-	exactOwned  bool
+	buf         []byte // exact [reasmHdrReserve+finalLen] if tail first; otherwise pooled scratch
 	pooledBuf   *[]byte
-	gotLast     bool
 	finalLen    int
 	holeBacking [16]reasmHole
 	holes       []reasmHole
-	storedLen   int
 }
 
-func (e *reasmEntry) releaseScratch() {
-	if e.pooledBuf != nil {
-		*e.pooledBuf = (*e.pooledBuf)[:65535]
-		reasmScratchPool.Put(e.pooledBuf)
-		e.pooledBuf = nil
-		e.buf = nil
+// Count heap-backed hole storage beyond the fixed per-entry array as well.
+func (e *reasmEntry) holeBytes() int {
+	if cap(e.holes) <= len(e.holeBacking) {
+		return 0
 	}
+	return cap(e.holes) * (2 * bits.UintSize / 8)
 }
 
 type ipReassembler struct {
@@ -400,101 +397,87 @@ func newIPReassembler() *ipReassembler {
 	return &ipReassembler{entries: make(map[reasmKey]*reasmEntry)}
 }
 
+func (ra *ipReassembler) removeLocked(k reasmKey, e *reasmEntry) {
+	ra.totalBytes -= cap(e.buf) + e.holeBytes()
+	delete(ra.entries, k)
+	if e.pooledBuf != nil {
+		reasmScratchPool.Put(e.pooledBuf)
+	}
+}
+
+func (ra *ipReassembler) gc(now time.Time) {
+	ra.mu.Lock()
+	defer ra.mu.Unlock()
+	ra.gcLocked(now)
+}
+
 func (ra *ipReassembler) gcLocked(now time.Time) {
 	for k, e := range ra.entries {
-		if now.Sub(e.created) > reasmTimeout {
-			ra.totalBytes -= e.storedLen
-			e.releaseScratch()
-			delete(ra.entries, k)
+		if now.Sub(e.created) >= reasmTimeout {
+			ra.removeLocked(k, e)
 		}
 	}
 }
 
 func (ra *ipReassembler) push(f *ipFragMeta) (ipPacket, bool) {
-	if f == nil || len(f.payload) == 0 {
+	if f == nil || len(f.payload) == 0 || f.offset < 0 || f.offset > reasmPayloadSize-len(f.payload) || (f.more && len(f.payload)%8 != 0) {
 		return ipPacket{}, false
 	}
 	end := f.offset + len(f.payload)
-	if f.offset < 0 || end > 65535 || (f.more && len(f.payload)%8 != 0) {
-		return ipPacket{}, false
-	}
-
 	ra.mu.Lock()
 	defer ra.mu.Unlock()
 	now := time.Now()
-	if len(ra.entries) >= maxReasmEntries || ra.totalBytes+len(f.payload) > maxReasmBytes {
-		ra.gcLocked(now)
-	}
-
 	key := reasmKey{src: f.src, dst: f.dst, id: f.id, proto: f.proto, v6: f.v6}
 	e := ra.entries[key]
+	// An ID can be reused before the next sweep, even at low occupancy.
+	if e != nil && now.Sub(e.created) >= reasmTimeout {
+		ra.removeLocked(key, e)
+		e = nil
+	}
 	if e == nil {
-		if len(ra.entries) >= maxReasmEntries || ra.totalBytes+end > maxReasmBytes {
-			return ipPacket{}, false
+		// A tiny leading fragment retains the entire pooled allocation.
+		size := reasmPayloadSize
+		if !f.more {
+			size = reasmHdrReserve + end
 		}
-		e = &reasmEntry{
-			created: now,
-			v6:      f.v6,
-			proto:   f.proto,
-			ttl:     f.ttl,
-			tos:     f.tos,
-			df:      f.df,
-			src:     f.src,
-			dst:     f.dst,
+		if len(ra.entries) >= maxReasmEntries || ra.totalBytes+size > maxReasmBytes {
+			ra.gcLocked(now)
+			if len(ra.entries) >= maxReasmEntries || ra.totalBytes+size > maxReasmBytes {
+				return ipPacket{}, false
+			}
 		}
-		e.holeBacking[0] = reasmHole{start: 0, end: 65535}
+		e = &reasmEntry{created: now}
+		e.holeBacking[0] = reasmHole{end: reasmPayloadSize}
 		e.holes = e.holeBacking[:1]
 		if !f.more {
-			// Tail fragment arrived first: exact total payload size is known upfront!
-			// Allocate a single contiguous buffer with 60B L3 header reserve so zero
-			// re-copy is needed upon completion.
-			e.buf = make([]byte, reasmHdrReserve+end)
-			e.exactOwned = true
+			// Known final size: reserve space for a zero-copy header prepend.
+			e.buf = make([]byte, size)
 		} else {
-			bp := reasmScratchPool.Get().(*[]byte)
-			e.pooledBuf = bp
-			e.buf = *bp
+			e.pooledBuf = reasmScratchPool.Get().(*[]byte)
+			e.buf = *e.pooledBuf
 		}
+		ra.totalBytes += cap(e.buf)
 		ra.entries[key] = e
 	}
-
 	if f.offset == 0 && e.firstHdrLen == 0 {
-		if len(f.hdr) > reasmHdrReserve {
-			ra.totalBytes -= e.storedLen
-			e.releaseScratch()
-			delete(ra.entries, key)
+		if len(f.hdr) < 20 || len(f.hdr) > reasmHdrReserve || f.v6 && len(f.hdr) != 40 {
+			ra.removeLocked(key, e)
 			return ipPacket{}, false
 		}
 		e.firstHdrLen = copy(e.firstHdrBuf[:], f.hdr)
-		e.ttl = f.ttl
-		e.tos = f.tos
-		e.df = f.df
+		e.ttl, e.tos, e.df = f.ttl, f.tos, f.df
 	}
-	if end > e.storedLen {
-		growth := end - e.storedLen
-		if ra.totalBytes+growth > maxReasmBytes || (e.exactOwned && reasmHdrReserve+end > len(e.buf)) {
-			ra.totalBytes -= e.storedLen
-			e.releaseScratch()
-			delete(ra.entries, key)
-			return ipPacket{}, false
-		}
-		e.storedLen = end
-		ra.totalBytes += growth
+	if e.finalLen != 0 && (end > e.finalLen || !f.more && end != e.finalLen) {
+		ra.removeLocked(key, e)
+		return ipPacket{}, false
 	}
-	if e.exactOwned {
+	if e.pooledBuf == nil {
 		copy(e.buf[reasmHdrReserve+f.offset:reasmHdrReserve+end], f.payload)
 	} else {
 		copy(e.buf[f.offset:end], f.payload)
 	}
 
 	if !f.more {
-		if e.gotLast && e.finalLen != end {
-			ra.totalBytes -= e.storedLen
-			e.releaseScratch()
-			delete(ra.entries, key)
-			return ipPacket{}, false
-		}
-		e.gotLast = true
 		e.finalLen = end
 		// Trim trailing hole to finalLen in place.
 		w := 0
@@ -531,38 +514,39 @@ func (ra *ipReassembler) push(f *ipFragMeta) (ipPacket, bool) {
 			nextHoles = append(nextHoles, reasmHole{start: end, end: h.end})
 		}
 	}
+	oldBytes := e.holeBytes()
 	if len(nextHoles) <= len(e.holeBacking) {
 		n := copy(e.holeBacking[:], nextHoles)
 		e.holes = e.holeBacking[:n]
 	} else {
 		e.holes = nextHoles
 	}
-
-	if !e.gotLast || len(e.holes) != 0 || e.firstHdrLen == 0 {
+	ra.totalBytes += e.holeBytes() - oldBytes
+	if ra.totalBytes > maxReasmBytes {
+		ra.removeLocked(key, e)
+		return ipPacket{}, false
+	}
+	if e.finalLen == 0 || len(e.holes) != 0 || e.firstHdrLen == 0 {
 		return ipPacket{}, false
 	}
 
-	// Complete! Remove entry and assemble contiguous logical IP packet.
-	ra.totalBytes -= e.storedLen
-	delete(ra.entries, key)
-
+	defer ra.removeLocked(key, e)
 	hdrLen := e.firstHdrLen
-	if !e.v6 {
-		if hdrLen+e.finalLen > 65535 {
-			e.releaseScratch()
-			return ipPacket{}, false
-		}
-		var full []byte
-		if e.exactOwned {
-			start := reasmHdrReserve - hdrLen
-			full = e.buf[start : reasmHdrReserve+e.finalLen]
-			copy(full[:hdrLen], e.firstHdrBuf[:hdrLen])
-		} else {
-			full = make([]byte, hdrLen+e.finalLen)
-			copy(full[:hdrLen], e.firstHdrBuf[:hdrLen])
-			copy(full[hdrLen:], e.buf[:e.finalLen])
-			e.releaseScratch()
-		}
+	if !f.v6 && hdrLen+e.finalLen > 65535 {
+		return ipPacket{}, false
+	}
+	var full []byte
+	if e.pooledBuf == nil {
+		full = e.buf[reasmHdrReserve-hdrLen : reasmHdrReserve+e.finalLen]
+	} else {
+		full = make([]byte, hdrLen+e.finalLen)
+		copy(full[hdrLen:], e.buf[:e.finalLen])
+	}
+	copy(full[:hdrLen], e.firstHdrBuf[:hdrLen])
+	if f.v6 {
+		binary.BigEndian.PutUint16(full[4:6], uint16(e.finalLen))
+		full[6] = f.proto
+	} else {
 		binary.BigEndian.PutUint16(full[2:4], uint16(len(full)))
 		flags := uint16(0)
 		if e.df {
@@ -571,48 +555,10 @@ func (ra *ipReassembler) push(f *ipFragMeta) (ipPacket, bool) {
 		binary.BigEndian.PutUint16(full[6:8], flags)
 		binary.BigEndian.PutUint16(full[10:12], 0)
 		binary.BigEndian.PutUint16(full[10:12], folded(sum16(full[:hdrLen])))
-		return ipPacket{
-			ver:      4,
-			proto:    e.proto,
-			ttl:      e.ttl,
-			tos:      e.tos,
-			df:       e.df,
-			hdrLen:   hdrLen,
-			totalLen: len(full),
-			src:      e.src,
-			dst:      e.dst,
-			raw:      full,
-			payload:  full[hdrLen:],
-		}, true
 	}
-
-	if e.finalLen > 65535 {
-		e.releaseScratch()
-		return ipPacket{}, false
-	}
-	var full []byte
-	if e.exactOwned {
-		start := reasmHdrReserve - 40
-		full = e.buf[start : reasmHdrReserve+e.finalLen]
-		copy(full[:40], e.firstHdrBuf[:40])
-	} else {
-		full = make([]byte, 40+e.finalLen)
-		copy(full[:40], e.firstHdrBuf[:40])
-		copy(full[40:], e.buf[:e.finalLen])
-		e.releaseScratch()
-	}
-	binary.BigEndian.PutUint16(full[4:6], uint16(e.finalLen))
-	full[6] = e.proto
 	return ipPacket{
-		ver:      6,
-		proto:    e.proto,
-		ttl:      e.ttl,
-		tos:      e.tos,
-		hdrLen:   40,
-		totalLen: len(full),
-		src:      e.src,
-		dst:      e.dst,
-		raw:      full,
-		payload:  full[40:],
+		ver: full[0] >> 4, proto: f.proto, ttl: e.ttl, tos: e.tos, df: e.df,
+		reassembled: true, hdrLen: hdrLen, totalLen: len(full),
+		src: f.src, dst: f.dst, raw: full, payload: full[hdrLen:],
 	}, true
 }

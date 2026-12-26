@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -188,11 +189,8 @@ type targetCond struct {
 }
 
 type targetSetData struct {
-	dom     domainSet
-	ip      ipSet
-	ipNR    ipSet
-	geo     []string
-	geoNR   []string
+	// The original set, not the replaceable ruleSet, owns the mmap cleanup.
+	owner   *setData
 	extra   []*targetCond
 	hasCond bool
 }
@@ -251,11 +249,7 @@ func projectTargetSetData(d *setData) *targetSetData {
 	}
 	hasCond := !d.dom.empty() || !d.ip.empty() || !d.ipNR.empty() || len(d.geo) > 0 || len(d.geoNR) > 0 || len(extra) > 0
 	return &targetSetData{
-		dom:     d.dom,
-		ip:      d.ip,
-		ipNR:    d.ipNR,
-		geo:     d.geo,
-		geoNR:   d.geoNR,
+		owner:   d,
 		extra:   extra,
 		hasCond: hasCond,
 	}
@@ -467,7 +461,7 @@ func (e *Engine) evalSetPreDNS(d *targetSetData, host string, noResolve bool) (i
 	if d == nil || !d.hasCond {
 		return triFalse, nil
 	}
-	if d.dom.match(host) {
+	if d.owner.dom.match(host) {
 		return triTrue, nil
 	}
 	var firstErr error
@@ -491,10 +485,10 @@ func (e *Engine) evalSetPreDNS(d *targetSetData, host string, noResolve bool) (i
 		return 0, firstErr
 	}
 	if !noResolve {
-		if !d.ip.empty() {
+		if !d.owner.ip.empty() {
 			unknown = true
 		}
-		for _, code := range d.geo {
+		for _, code := range d.owner.geo {
 			if code != geoPrivate && !e.hasLoadedGeoIP() {
 				return 0, resourceUnavailableErr("geoip", code)
 			}
@@ -601,14 +595,14 @@ func (e *Engine) evalSetWithIP(d *targetSetData, host string, x *ipInfo) (bool, 
 	if d == nil || !d.hasCond {
 		return false, nil
 	}
-	if d.dom.match(host) {
+	if d.owner.dom.match(host) {
 		return true, nil
 	}
 	if x != nil {
-		if d.ip.contains(x.ip) || d.ipNR.contains(x.ip) {
+		if d.owner.ip.contains(x.ip) || d.owner.ipNR.contains(x.ip) {
 			return true, nil
 		}
-		for _, code := range d.geo {
+		for _, code := range d.owner.geo {
 			if code != geoPrivate && !e.hasLoadedGeoIP() {
 				return false, resourceUnavailableErr("geoip", code)
 			}
@@ -616,7 +610,7 @@ func (e *Engine) evalSetWithIP(d *targetSetData, host string, x *ipInfo) (bool, 
 				return true, nil
 			}
 		}
-		for _, code := range d.geoNR {
+		for _, code := range d.owner.geoNR {
 			if code != geoPrivate && !e.hasLoadedGeoIP() {
 				return false, resourceUnavailableErr("geoip", code)
 			}
@@ -817,6 +811,9 @@ func (e *Engine) PreviewTarget(ctx context.Context, opts Options, rawTarget stri
 		}
 	}
 	projected := make([]*targetCond, len(opts.Rules))
+	// A refresh during DNS may drop the last engine reference. Pin all projected
+	// owners through the last matcher read, including nested inline sets.
+	defer runtime.KeepAlive(projected)
 	for i := range opts.Rules {
 		rawCond := compileRule(&opts.Rules[i], byName)
 		projected[i] = projectTargetCond(rawCond)

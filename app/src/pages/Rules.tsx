@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
@@ -92,6 +92,7 @@ export function Rules({
   const [localView, setLocalView] = useState<'rules' | 'resources'>('rules');
   const activeView = view ?? localView;
   const switchView = (next: 'rules' | 'resources') => {
+    if (next !== 'rules') closeJudge();
     setLocalView(next);
     onView?.(next);
   };
@@ -115,7 +116,6 @@ export function Rules({
   const judgeReq = useRef(0);
   const judgeInputRef = useRef<HTMLInputElement>(null);
   const judgeBtnRef = useRef<HTMLButtonElement>(null);
-  const rulesCardRef = useRef<HTMLElement>(null);
   const ruleScrollRef = useRef<HTMLDivElement>(null);
 
 
@@ -128,9 +128,21 @@ export function Rules({
   const resGen = useRef(0);
   const resLocked = useRef(false);
 
-  useEffect(() => () => {
+  const resetJudge = () => {
     judgeReq.current++;
-  }, []);
+    setJudgeBusy(false);
+    setJudgeResult(null);
+    setJudgeError('');
+  };
+  const closeJudge = () => {
+    resetJudge();
+    setJudgeOpen(false);
+  };
+  useLayoutEffect(() => {
+    if (activeView !== 'rules') closeJudge();
+    else resetJudge();
+    return () => { judgeReq.current++; };
+  }, [activeView, c.source]);
 
   useEffect(() => {
     if (dragging === null) return;
@@ -244,52 +256,26 @@ export function Rules({
           ? `[data-rule="${res.matched.index - 1}"]`
           : '';
     if (!selector) return;
-    if (res.matched.source === 'final') {
-      requestAnimationFrame(() => {
-        const sc = ruleScrollRef.current;
-        if (!sc) return;
-        sc.scrollTop = sc.scrollHeight;
-        requestAnimationFrame(() => {
-          sc.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'center' });
-        });
-      });
-      return;
-    }
-    const targetIdx = res.matched.index! - 1;
-    const inVisible = visibleRef.current.some((item) => item.i === targetIdx);
-    const rowIdx = inVisible
-      ? visibleRef.current.findIndex((item) => item.i === targetIdx)
-      : indexedRulesRef.current.findIndex((item) => item.i === targetIdx);
-    if (!inVisible) {
+    const id = judgeReq.current;
+    const final = res.matched.source === 'final';
+    const target = (res.matched.index ?? 0) - 1;
+    let row = final ? -1 : visibleRef.current.findIndex(item => item.i === target);
+    if (!final && row < 0) {
+      row = indexedRulesRef.current.findIndex(item => item.i === target);
+      if (row < 0) return;
       setQ('');
       setFt('全部');
     }
-    const preScroll = () => {
+    // Virtual rows may need a scroll and another frame before the hit exists.
+    const reveal = (attempt: number) => {
       const sc = ruleScrollRef.current;
-      if (!sc || rowIdx < 0) return;
-      if (!sc.querySelector(selector)) {
-        sc.scrollTop = Math.max(0, rowIdx * 52 - Math.max(0, (sc.clientHeight - 52) / 2));
-      }
+      if (id !== judgeReq.current || !sc) return;
+      const hit = sc.querySelector<HTMLElement>(selector);
+      if (hit) { hit.scrollIntoView({ block: 'center' }); return; }
+      if (!attempt) sc.scrollTop = final ? sc.scrollHeight : Math.max(0, row * 52 - (sc.clientHeight - 52) / 2);
+      if (attempt < 2) requestAnimationFrame(() => reveal(attempt + 1));
     };
-    if (inVisible) preScroll();
-    requestAnimationFrame(() => {
-      preScroll();
-      const hitNow = ruleScrollRef.current?.querySelector<HTMLElement>(selector);
-      if (hitNow) {
-        hitNow.scrollIntoView({ block: 'center' });
-        return;
-      }
-      requestAnimationFrame(() => {
-        const hitNext = ruleScrollRef.current?.querySelector<HTMLElement>(selector);
-        if (hitNext) {
-          hitNext.scrollIntoView({ block: 'center' });
-        } else {
-          requestAnimationFrame(() => {
-            ruleScrollRef.current?.querySelector<HTMLElement>(selector)?.scrollIntoView({ block: 'center' });
-          });
-        }
-      });
-    });
+    requestAnimationFrame(() => reveal(0));
   };
 
   const runPreview = async () => {
@@ -371,16 +357,33 @@ export function Rules({
     <div className="rules-page">
       <PageBar
         tabs={
-          <Segmented
-            value={activeView}
-            onChange={switchView}
-            options={[
-              { value: 'rules', label: `规则 ${rules.length + 1}` },
-              { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
-            ]}
-          />
+          <>
+            <Segmented
+              value={activeView}
+              onChange={switchView}
+              options={[
+                { value: 'rules', label: `规则 ${rules.length + 1}` },
+                { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
+              ]}
+            />
+            {activeView === 'rules' && (
+              <button
+                ref={judgeBtnRef}
+                type="button"
+                className={'btn judge-trigger' + (judgeOpen ? ' is-on' : '')}
+                aria-label="规则判定"
+                aria-expanded={judgeOpen}
+                disabled={!c.connected}
+                onClick={() => judgeOpen ? closeJudge() : setJudgeOpen(true)}
+                {...tip('判定网址走哪条规则')}
+              >
+                <Icon name="target" size={16} />
+                <span>规则判定</span>
+              </button>
+            )}
+          </>
         }
-        search={activeView === 'rules' ? <SearchInput value={q} onChange={setQ} ariaLabel="搜索规则" /> : undefined}
+        search={activeView === 'rules' ? <SearchInput value={q} onChange={value => { if (judgeOpen) closeJudge(); setQ(value); }} ariaLabel="搜索规则" /> : undefined}
         filtered={activeView === 'rules' && ft !== '全部'}
         menu={
           activeView === 'rules' ? (
@@ -389,14 +392,10 @@ export function Rules({
                 <Select
                   ariaLabel="规则类型筛选"
                   value={ft}
-                  onChange={(v) => setFt(v)}
+                  onChange={v => { if (judgeOpen) closeJudge(); setFt(v); }}
                   options={[{ value: '全部', label: '全部类型' }, ...types.map((t) => ({ value: t, label: t }))]}
                 />
               </MenuField>
-              <button type="button" className="btn" disabled={!c.connected} onClick={() => setJudgeOpen(true)}>
-                <Icon name="target" size={16} />
-                判定网址走哪条规则
-              </button>
               {overlayOwner && (
                 <button type="button" className="btn" onClick={() => setShowOverlay(true)}>
                   <Icon name="edit" size={16} />
@@ -431,7 +430,7 @@ export function Rules({
           )
         }
       />
-      <section ref={rulesCardRef} className="card table-card rules-card">
+      <section className="card table-card rules-card">
         <Swap id={activeView} order={activeView === 'rules' ? 0 : 1}>
 
         {activeView === 'rules' ? (
@@ -669,13 +668,14 @@ export function Rules({
       <ToolPopover
         open={activeView === 'rules' && judgeOpen}
         btnRef={judgeBtnRef}
-        cardRef={rulesCardRef}
+        estHeight={204}
+        className="judge-at-button"
         focusRef={judgeInputRef}
         icon="target"
         title="规则判定"
         hint="域名 · IP · 网址"
         closeLabel="关闭规则判定"
-        close={() => setJudgeOpen(false)}
+        close={closeJudge}
       >
 
                 <form
@@ -696,10 +696,7 @@ export function Rules({
                     disabled={judgeBusy || !c.connected}
                     onChange={(e) => {
                       setJudgeTarget(e.target.value);
-                      if (!e.target.value.trim()) {
-                        setJudgeResult(null);
-                        setJudgeError('');
-                      }
+                      resetJudge();
                     }}
                   />
                   <button

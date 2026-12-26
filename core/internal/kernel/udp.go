@@ -20,24 +20,19 @@ const maxDatagram = 65507
 const udpPayloadPoolCap = 2048
 
 var udpPayloadPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, udpPayloadPoolCap)
-		return &b
-	},
+	New: func() any { return new([udpPayloadPoolCap]byte) },
 }
 
 func acquireUDPPayload(n int) []byte {
 	if n <= udpPayloadPoolCap {
-		bp := udpPayloadPool.Get().(*[]byte)
-		return (*bp)[:n]
+		return udpPayloadPool.Get().(*[udpPayloadPoolCap]byte)[:n]
 	}
 	return make([]byte, n)
 }
 
 func releaseUDPPayload(b []byte) {
 	if cap(b) == udpPayloadPoolCap {
-		s := b[:udpPayloadPoolCap]
-		udpPayloadPool.Put(&s)
+		udpPayloadPool.Put((*[udpPayloadPoolCap]byte)(b[:udpPayloadPoolCap]))
 	}
 }
 
@@ -79,24 +74,27 @@ type udpAssociation struct {
 	// resolved address is reported from the client's original target.
 	reverse map[netip.AddrPort]Address
 	// Hot-path buffers & caches (outBuf/lastNativeWDeadline under outputMu; rc* owned by sendLoop).
+	replySniffer        *udpSniffer // published under outputMu before the first send
 	outBuf              []byte
-	lastNativeWDeadline int64
+	lastNativeWDeadline time.Time
 	rcTarget            Address
 	rcProxy             string
 	rcDst               Address
 	rcRule              int
 	rcRoute             *udpRoute
-	rcValid             atomic.Bool
-	rcSnap              atomic.Pointer[udpFastRoute]
-	hasSniffer          atomic.Bool
+	rcValid             bool
+	rcSniff             *sniffResult // immutable result owned by one QUIC connection; nil for plain UDP
 }
 
-type udpFastRoute struct {
-	target Address
-	proxy  string
-	dst    Address
-	rule   int
-	rt     *udpRoute
+// Only the socket's serialized writer calls this. Never reuse a deadline past
+// half the timeout, and give subsecond writes the entire configured budget.
+func refreshUDPWriteDeadline(w interface{ SetWriteDeadline(time.Time) error }, last *time.Time, now time.Time, timeout time.Duration) {
+	if timeout > time.Second && now.Sub(*last) < min(timeout/2, time.Second) {
+		return
+	}
+	if w.SetWriteDeadline(now.Add(timeout)) == nil {
+		*last = now
+	}
 }
 
 func (s *Server) resolve(ctx context.Context, a Address) (netip.AddrPort, error) {
@@ -242,14 +240,19 @@ func (s *Server) serveUDP(c net.Conn, r request) (retErr error) {
 	}
 	cancel()
 	a.wg.Wait()
-	// Release all queued payloads; they are private bounded allocations, not shared pool references.
+	a.drainQueue()
+	return e
+}
+
+// The receiver and sender have both exited.
+func (a *udpAssociation) drainQueue() {
 	for {
 		select {
 		case p := <-a.queue:
 			a.queuedBytes.Add(-int64(len(p.payload)))
 			releaseUDPPayload(p.payload)
 		default:
-			return e
+			return
 		}
 	}
 }
@@ -385,35 +388,6 @@ func (a *udpAssociation) nativeLoop() error {
 		if e != nil {
 			return e
 		}
-		if snap := a.rcSnap.Load(); snap != nil && !a.hasSniffer.Load() && len(a.queue) == 0 && cachedClient.Port() != 0 {
-			var fastPays [udpmmsg.BatchSize][]byte
-			fastN := 0
-			allFast := true
-			for i := 0; i < cnt; i++ {
-				src := rb.Addrs[i]
-				if !src.IsValid() {
-					continue
-				}
-				pkt := rb.Bufs[i][:rb.Lens[i]]
-				if src != cachedClient || len(pkt) < 4 || pkt[0] != 0 || pkt[1] != 0 || pkt[2] != 0 {
-					allFast = false
-					break
-				}
-				target, consumed, pe := parseAddressBytes(pkt[3:], &cacheIP4, &cacheStr, &cacheInit)
-				payOff := 3 + consumed
-				if pe != nil || len(pkt)-payOff > maxDatagram || target != snap.target {
-					allFast = false
-					break
-				}
-				fastPays[fastN] = pkt[payOff:]
-				fastN++
-			}
-			if allFast && fastN > 0 {
-				a.receivedDatagram.Store(true)
-				a.sendProxyFastBatch(snap.proxy, snap.dst, fastPays[:fastN], snap.target, snap.rule, snap.rt)
-				continue
-			}
-		}
 		for i := 0; i < cnt; i++ {
 			if rb.Addrs[i].IsValid() {
 				handleDatagram(rb.Bufs[i][:rb.Lens[i]], rb.Addrs[i])
@@ -427,7 +401,10 @@ func (a *udpAssociation) sendLoop() {
 	defer a.closeProxies()
 	sn := a.newUDPSniffer()
 	if sn != nil {
-		a.hasSniffer.Store(true)
+		a.outputMu.Lock()
+		a.replySniffer = sn
+		a.outputMu.Unlock()
+		defer sn.close()
 	}
 	var batch [udpmmsg.BatchSize]packet
 	var payBatch [udpmmsg.BatchSize][]byte
@@ -460,7 +437,7 @@ func (a *udpAssociation) sendLoop() {
 				batch[0] = packet{}
 				continue
 			}
-			if n > 1 && a.rcValid.Load() {
+			if n > 1 && a.rcValid {
 				allSame := true
 				for i := 0; i < n; i++ {
 					if batch[i].target != a.rcTarget {
@@ -480,12 +457,17 @@ func (a *udpAssociation) sendLoop() {
 				}
 			}
 			for i := 0; i < n; i++ {
-				a.send(a.ctx, batch[i], idle)
-				releaseUDPPayload(batch[i].payload)
+				a.sendOwned(a.ctx, batch[i], idle)
 				batch[i] = packet{}
 			}
 		}
 	}
+}
+
+// sendOwned consumes one queued payload, including those held for sniffing.
+func (a *udpAssociation) sendOwned(ctx context.Context, p packet, idle time.Duration) {
+	a.send(ctx, p, idle)
+	releaseUDPPayload(p.payload)
 }
 
 // send routes and forwards one datagram (ctx may carry a sniff result).
@@ -494,7 +476,7 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 		a.tunSend(ctx, p, idle)
 		return
 	}
-	if a.rcValid.Load() && p.target == a.rcTarget && sniffOf(ctx).target(p.target) == p.target {
+	if a.rcValid && p.target == a.rcTarget && sniffOf(ctx) == a.rcSniff {
 		a.sendProxyFast(a.rcProxy, a.rcDst, p.payload, p.target, a.rcRule, a.rcRoute)
 		return
 	}
@@ -543,7 +525,8 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 			a.rcDst = dst
 			a.rcRule = rule
 			a.rcRoute = rt
-			a.rcValid.Store(true)
+			a.rcSniff = sniffOf(ctx)
+			a.rcValid = true
 		}
 		return
 	}
@@ -739,11 +722,8 @@ func (a *udpAssociation) output(client netip.AddrPort, source Address, payload [
 			a.server.failure(failUDPInvalid, "udp", -1)
 			return nil
 		}
-		now := time.Now()
-		if nowNano := now.UnixNano(); nowNano-a.lastNativeWDeadline >= int64(time.Second) {
-			a.native.SetWriteDeadline(now.Add(a.server.cfg.Limits.DialTimeout.value()))
-			a.lastNativeWDeadline = nowNano
-		}
+		a.replySniffer.observeReply(source, payload, idle)
+		refreshUDPWriteDeadline(a.native, &a.lastNativeWDeadline, time.Now(), a.server.cfg.Limits.DialTimeout.value())
 		_, e = a.native.WriteToUDPAddrPort(out, client)
 	}
 	return e
@@ -821,6 +801,7 @@ func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, p
 			a.server.failure(failUDPInvalid, "udp", -1)
 			continue
 		}
+		a.replySniffer.observeReply(sources[i], payloads[i], idle)
 		pkts[n] = frame
 		addrs[n] = client
 		n++
@@ -829,12 +810,7 @@ func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, p
 	if n == 0 {
 		return nil
 	}
-	now := time.Now()
-	nowNano := now.UnixNano()
-	if nowNano-a.lastNativeWDeadline >= int64(time.Second) {
-		a.native.SetWriteDeadline(now.Add(a.server.cfg.Limits.DialTimeout.value()))
-		a.lastNativeWDeadline = nowNano
-	}
+	refreshUDPWriteDeadline(a.native, &a.lastNativeWDeadline, time.Now(), a.server.cfg.Limits.DialTimeout.value())
 	_, e := udpmmsg.WriteBatch(a.native, a.rawNative, a.v6Native, &sb, pkts[:n], addrs[:n])
 	return e
 }

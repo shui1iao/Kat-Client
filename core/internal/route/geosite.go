@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -246,7 +247,9 @@ func (e *Engine) siteMatch(key, host string) bool {
 	if db == nil {
 		return false
 	}
-	return db.matcher(key).dom.match(host)
+	matched := db.matcher(key).dom.match(host)
+	runtime.KeepAlive(db)
+	return matched
 }
 
 // geositeRefs lists the geosite keys used by the configured rules.
@@ -343,7 +346,9 @@ func (a *asnDB) lookup(ip netip.Addr) uint32 {
 	if a == nil {
 		return 0
 	}
-	return a.table.lookup(ip)
+	asn := a.table.lookup(ip)
+	runtime.KeepAlive(a)
+	return asn
 }
 
 // LookupASN returns the Autonomous System Number for ip if the ASN database is loaded.

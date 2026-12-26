@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shui1iao/Kat/internal/procattr"
 )
 
 const mixedPeekTimeout = 5 * time.Second
@@ -197,10 +199,13 @@ func (m *mixedBridge) forwardSOCKS(client net.Conn, first []byte) {
 	if err != nil {
 		return
 	}
-	defer up.Close()
 	if tc, ok := up.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
+	// The SOCKS inbound sees our loopback hop. Bind its exact live socket
+	// to the accepted client before sending the first byte, as for HTTP.
+	up = procattr.RegisterMixedSOCKS(up, client)
+	defer up.Close()
 	stop := context.AfterFunc(m.ctx, func() {
 		_ = client.Close()
 		_ = up.Close()

@@ -118,31 +118,29 @@ func (s *Server) copyM(dst, src net.Conn, m meter) error {
 // ReadFrom/splice and WriterTo (including WriteBuffers) unwrapped.
 func (s *Server) copyStream(dst, src net.Conn, m meter) (string, error) {
 	if !s.cfg.Limits.DisableFastPath {
-		rawDst, dstAct := unwrapActivity(dst)
-		rawSrc, srcAct := unwrapActivity(src)
-		if d, ok := rawDst.(*net.TCPConn); ok {
-			if r, ok := rawSrc.(*net.TCPConn); ok {
-				act := dstAct
-				if act == nil {
-					act = srcAct
+		d, dstAct := spliceTCP(dst)
+		r, srcAct := spliceTCP(src)
+		if d != nil && r != nil {
+			act := dstAct
+			if act == nil {
+				act = srcAct
+			}
+			if m.f == nil && act == nil {
+				_, e := d.ReadFrom(r)
+				return "", e
+			}
+			for {
+				// LimitedReader over a TCPConn preserves Linux kernel splice(2)
+				// while advancing flow statistics and idle activity timestamps.
+				n, e := d.ReadFrom(&io.LimitedReader{R: r, N: spliceChunk})
+				if n > 0 {
+					m.add(int(n))
+					if act != nil {
+						act.Store(time.Now().UnixNano())
+					}
 				}
-				if m.f == nil && act == nil {
-					_, e := d.ReadFrom(r)
+				if e != nil || n < spliceChunk {
 					return "", e
-				}
-				for {
-					// LimitedReader over a TCPConn preserves Linux kernel splice(2)
-					// while advancing flow statistics and idle activity timestamps.
-					n, e := d.ReadFrom(&io.LimitedReader{R: r, N: spliceChunk})
-					if n > 0 {
-						m.add(int(n))
-						if act != nil {
-							act.Store(time.Now().UnixNano())
-						}
-					}
-					if e != nil || n < spliceChunk {
-						return "", e
-					}
 				}
 			}
 		}
@@ -191,16 +189,24 @@ func closeWrite(c net.Conn) error {
 	return nil
 }
 
-func unwrapActivity(c net.Conn) (net.Conn, *atomic.Int64) {
+// LimitedReader only reports progress on chunk completion. Without an independent
+// kernel activity signal keep the wrappers on each Read/Write, even on raw TCP.
+func spliceTCP(c net.Conn) (*net.TCPConn, *atomic.Int64) {
+	var last *atomic.Int64
 	if a, ok := c.(*activityStream); ok {
-		return a.Conn, a.last
+		if !a.kernelProgress {
+			return nil, nil
+		}
+		c, last = a.Conn, a.last
 	}
-	return c, nil
+	tcp, _ := c.(*net.TCPConn)
+	return tcp, last
 }
 
 type activityStream struct {
 	net.Conn
-	last *atomic.Int64
+	last           *atomic.Int64
+	kernelProgress bool
 }
 
 func (c *activityStream) Read(p []byte) (int, error) {
@@ -253,9 +259,9 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		exited := make(chan struct{})
 		defer func() { close(stop); <-exited }()
 		originalA, originalB := a, b
+		prevProgress, hasProgress := tcpPairProgress(originalA, originalB)
 		go func() {
 			defer close(exited)
-			prevProgress, hasProgress := tcpPairProgress(originalA, originalB)
 			timer := time.NewTimer(idle)
 			defer timer.Stop()
 			for {
@@ -281,8 +287,8 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 				}
 			}
 		}()
-		a = &activityStream{a, &last}
-		b = &activityStream{b, &last}
+		a = &activityStream{a, &last, hasProgress}
+		b = &activityStream{b, &last, hasProgress}
 	}
 
 	done := make(chan streamResult, 2)
@@ -305,7 +311,10 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 			r.readDrainExpired = !time.Now().Before(drain.deadline)
 		}
 		if e != nil && s.cfg.clientLog != nil && direction == "download" && op == "read" {
-			raw, _ := unwrapActivity(src)
+			raw := src
+			if a, ok := src.(*activityStream); ok {
+				raw = a.Conn
+			}
 			if evidence, ok := raw.(interface{ SSReadIssue(error) (string, string) }); ok {
 				r.ssIssue, r.ssOrigin = evidence.SSReadIssue(e)
 			}

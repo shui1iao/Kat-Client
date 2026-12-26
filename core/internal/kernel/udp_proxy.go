@@ -23,7 +23,7 @@ type proxySession struct {
 	name          string
 	pc            outbound.PacketConn
 	last          atomic.Int64 // unix nanos of the last datagram sent or received
-	lastWDeadline atomic.Int64 // unix nanos of the last SetWriteDeadline
+	lastWDeadline time.Time    // sendLoop owns all writes
 	chain         []string     // outbound chain chosen at creation (name, group members)
 	members       sync.Map     // member name -> most recent route for that member
 	route         atomic.Pointer[udpRoute]
@@ -39,8 +39,7 @@ func (a *udpAssociation) sendProxyFast(name string, dst Address, payload []byte,
 	s := a.server
 	ses := a.proxySessionFor(name)
 	if ses == nil {
-		a.rcValid.Store(false)
-		a.rcSnap.Store(nil)
+		a.rcValid = false
 		if a.flow != nil {
 			a.flow.udpFailure(target, rule, []string{name}, "udp_setup_failed")
 		}
@@ -49,13 +48,9 @@ func (a *udpAssociation) sendProxyFast(name string, dst Address, payload []byte,
 	now := time.Now()
 	nowNano := now.UnixNano()
 	ses.last.Store(nowNano)
-	if nowNano-ses.lastWDeadline.Load() >= int64(time.Second) {
-		ses.pc.SetWriteDeadline(now.Add(s.cfg.Limits.DialTimeout.value()))
-		ses.lastWDeadline.Store(nowNano)
-	}
+	refreshUDPWriteDeadline(ses.pc, &ses.lastWDeadline, now, s.cfg.Limits.DialTimeout.value())
 	if _, e := ses.pc.WriteTo(payload, outbound.Addr{Host: dst.Host, Port: dst.Port}); e != nil {
-		a.rcValid.Store(false)
-		a.rcSnap.Store(nil)
+		a.rcValid = false
 		a.flow.udpFailure(target, rule, ses.chain, dialResult(e), e)
 		s.counters.Dropped.Add(1)
 		switch {
@@ -78,8 +73,7 @@ func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [
 	s := a.server
 	ses := a.proxySessionFor(name)
 	if ses == nil {
-		a.rcValid.Store(false)
-		a.rcSnap.Store(nil)
+		a.rcValid = false
 		if a.flow != nil {
 			a.flow.udpFailure(target, rule, []string{name}, "udp_setup_failed")
 		}
@@ -95,10 +89,7 @@ func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [
 	now := time.Now()
 	nowNano := now.UnixNano()
 	ses.last.Store(nowNano)
-	if nowNano-ses.lastWDeadline.Load() >= int64(time.Second) {
-		ses.pc.SetWriteDeadline(now.Add(s.cfg.Limits.DialTimeout.value()))
-		ses.lastWDeadline.Store(nowNano)
-	}
+	refreshUDPWriteDeadline(ses.pc, &ses.lastWDeadline, now, s.cfg.Limits.DialTimeout.value())
 	sent, e := bw.WriteBatch(payloads, outbound.Addr{Host: dst.Host, Port: dst.Port})
 	for i := 0; i < sent; i++ {
 		a.flow.udpUp(rt, len(payloads[i]))
@@ -107,8 +98,7 @@ func (a *udpAssociation) sendProxyFastBatch(name string, dst Address, payloads [
 		a.activity.Store(nowNano)
 	}
 	if e != nil {
-		a.rcValid.Store(false)
-		a.rcSnap.Store(nil)
+		a.rcValid = false
 		a.flow.udpFailure(target, rule, ses.chain, dialResult(e), e)
 		s.counters.Dropped.Add(int64(len(payloads) - sent))
 		switch {
@@ -172,10 +162,7 @@ func (a *udpAssociation) sendProxy(name string, dst Address, payload []byte, tar
 	now := time.Now()
 	nowNano := now.UnixNano()
 	ses.last.Store(nowNano)
-	if nowNano-ses.lastWDeadline.Load() >= int64(time.Second) {
-		ses.pc.SetWriteDeadline(now.Add(s.cfg.Limits.DialTimeout.value()))
-		ses.lastWDeadline.Store(nowNano)
-	}
+	refreshUDPWriteDeadline(ses.pc, &ses.lastWDeadline, now, s.cfg.Limits.DialTimeout.value())
 	if _, e := ses.pc.WriteTo(payload, outbound.Addr{Host: dst.Host, Port: dst.Port}); e != nil {
 		a.flow.udpFailure(target, rule, chain, dialResult(e), e)
 		s.counters.Dropped.Add(1)

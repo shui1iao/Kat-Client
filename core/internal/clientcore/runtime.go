@@ -69,6 +69,7 @@ type Host struct {
 	fullCandidates           map[string]*subscriptionPending
 	expiredFullTexts         map[[32]byte]bool
 	resourceUsing            map[string]int
+	sharedDBMu               sync.Mutex // Serialize migration writes with refresh commit/rollback; acquire after mu.
 	fullFetch                func(context.Context, string, *clientegress.Policy, int64) ([]byte, error)
 	logs                     logRing
 	trend                    memoryTrend // protected by mu
@@ -109,6 +110,7 @@ type Host struct {
 	localReady               bool
 	updatePrepared           bool // Final Close must recheck the accepted source after a strict prepare.
 	starting                 atomic.Bool
+	closing                  atomic.Bool
 	fastSnap                 atomic.Pointer[fastHostSnapshot]
 }
 
@@ -570,13 +572,18 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	tunExcludeUpdated := false
 	if h.tun != nil && !prefixesEqual(h.doc.tunExcludeCIDRs, d.tunExcludeCIDRs) {
 		if err := h.tun.SetExcludeCIDRs(ctx, d.tunExcludeCIDRs); err != nil {
-			if tx.rollback() != nil {
-				return nil, fail("rollback_failed", "text", "TUN routes failed to update; file restoration FAILED; retry previous document")
-			}
-			if ctx.Err() != nil {
+			h.syncTUNEgressLocked()
+			fileErr := tx.rollback()
+			if fileErr == nil && ctx.Err() != nil && tunplatform.Describe("route_install", err).Code != "RECOVERY_PENDING" && !h.tun.Status().CleanupPending {
 				return nil, requestCanceled()
 			}
-			return nil, h.tunFailure(err)
+			failure := h.tunFailure(err)
+			if fileErr != nil {
+				out := fail("rollback_failed", "text", "TUN routes failed to update; file restoration FAILED; retry previous document")
+				out.Tun = failure.Tun
+				return nil, out
+			}
+			return nil, failure
 		}
 		tunExcludeUpdated = true
 	}
@@ -585,15 +592,8 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		// commit. After that call succeeds, finish acceptance even if the
 		// caller cancels: never report cancellation for a committed change.
 		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d.config)); err != nil {
-			tunRollbackErr := error(nil)
-			if tunExcludeUpdated && h.tun != nil {
-				tunRollbackErr = h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs)
-			}
-			if re := tx.rollback(); re != nil {
-				return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
-			}
-			if tunRollbackErr != nil {
-				return nil, fail("rollback_failed", "client.tun_exclude_cidrs", "Kernel apply failed and TUN route rollback failed; restart core required")
+			if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, false); failure != nil {
+				return nil, failure
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, requestCanceled()
@@ -622,19 +622,8 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
 					rollbackFailed = true
 				}
-				if tunExcludeUpdated && h.tun != nil {
-					if rerr := h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs); rerr != nil {
-						rollbackFailed = true
-					}
-				}
-				if rollbackFailed {
-					h.localReady = h.checkLocal()
-				}
-				if tx.rollback() != nil {
-					if rollbackFailed {
-						return nil, fail("rollback_failed", "text", "Local listener rollback failed (restart core required); file restoration FAILED; retry previous document")
-					}
-					return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
+				if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, rollbackFailed); failure != nil {
+					return nil, failure
 				}
 				if rollbackFailed {
 					return nil, fail("rollback_failed", "client.http_port", "HTTP port unavailable; local listener rollback failed, restart core required")
@@ -690,19 +679,8 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 				if _, rerr := h.server.ApplyConfig(h.runtimeConfig(h.doc.config)); rerr != nil {
 					rollbackFailed = true
 				}
-				if tunExcludeUpdated && h.tun != nil {
-					if rerr := h.tun.SetExcludeCIDRs(context.Background(), h.doc.tunExcludeCIDRs); rerr != nil {
-						rollbackFailed = true
-					}
-				}
-				if rollbackFailed {
-					h.localReady = h.checkLocal()
-				}
-				if tx.rollback() != nil {
-					if rollbackFailed {
-						return nil, fail("rollback_failed", "text", "Local listener rollback failed (restart core required); file restoration FAILED; retry previous document")
-					}
-					return nil, fail("rollback_failed", "text", "Runtime retained; file restoration FAILED; retry previous document")
+				if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, rollbackFailed); failure != nil {
+					return nil, failure
 				}
 				if rollbackFailed {
 					return nil, fail("rollback_failed", "client.mixed_port", "Mixed port unavailable; local listener rollback failed, restart core required")
@@ -946,6 +924,7 @@ func (h *Host) Reload() (any, *Error) {
 	return h.statusLocked(), nil
 }
 func (h *Host) Close() error {
+	h.closing.Store(true)
 	h.ipMu.Lock()
 	if h.ipCancel != nil {
 		h.ipCancel()

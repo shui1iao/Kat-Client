@@ -97,13 +97,13 @@ export function Config({ c }: { c: Client }) {
   const v = parsed.doc;
   const mihomoDoc = v ?? c.source;
   const mihomoText = useMemo(() => {
-    if (!mihomoDoc) return '';
+    if (viewMode !== 'mihomo' || !mihomoDoc) return '';
     try {
       return toMihomoYAML(mihomoDoc);
     } catch {
       return ''; // An incomplete nested rule must not unmount the JSON editor.
     }
-  }, [mihomoDoc]);
+  }, [mihomoDoc, viewMode]);
 
   const activeText = viewMode === 'mihomo' ? mihomoText : coreDraft;
   const activeFormat: DocumentFormat = viewMode === 'mihomo' ? 'yaml' : 'json';
@@ -116,19 +116,22 @@ export function Config({ c }: { c: Client }) {
 
   const editorRef = useRef<CodeWorkbenchHandle>(null);
   const [hl, setHl] = useState<number | null>(null);
-  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [activeKey, setActiveKey] = useState<string | null>('client');
   const [dnsChoice, setDNSChoice] = useState<'' | 'system' | 'custom'>('');
   const [dnsServers, setDNSServers] = useState('');
   const [dnsError, setDNSError] = useState('');
 
   const resetFeedback = () => {
     setHl(null);
+    setActiveKey(null);
     setSaveError('');
     setDNSError('');
     setDNSChoice('');
     setDNSServers('');
   };
   const onEditCore = (next: string) => {
+    setActiveKey(null);
+    setHl(null);
     c.doc.setCoreDraft(next === baseCoreJSON ? null : next);
     setSaveError('');
     setDNSError('');
@@ -201,16 +204,14 @@ export function Config({ c }: { c: Client }) {
     }
   };
 
-  const locate = (path: readonly string[]) => {
-    if (!path.length) {
-      editorRef.current?.scrollToLine(0, viewMode === 'json');
-      setHl(0);
-      return;
-    }
-    const offset = locatePath(activeText, activeFormat, path);
-    const idx = offset < 0 ? -1 : activeText.slice(0, offset).split('\n').length - 1;
-    if (idx < 0) return;
-    editorRef.current?.scrollToLine(idx, viewMode === 'json');
+  const locate = (key: string) => {
+    const section = sections.find(s => s.key === key);
+    if (!section) return;
+    const offset = section.path.length ? locatePath(activeText, activeFormat, section.path) : 0;
+    if (offset < 0) return;
+    const idx = activeText.slice(0, offset).split('\n').length - 1;
+    editorRef.current?.scrollToLine(idx, viewMode === 'json', 'section');
+    setActiveKey(key);
     setHl(idx);
   };
 
@@ -229,6 +230,20 @@ export function Config({ c }: { c: Client }) {
         { key: 'dns', path: isMihomo ? ['dns'] : ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'route' },
       ]
     : [];
+
+  // Keep empty arrays locatable. A missing key is different from an empty value.
+  // Use the parsed JSON or the emitted YAML keys, not one full parse per shortcut.
+  const yamlKeys = useMemo(() => new Set(Array.from(mihomoText.matchAll(/^([\w-]+):/gm), m => m[1])), [mihomoText]);
+  const hasSection = (path: readonly string[]) => {
+    if (isMihomo) return !!mihomoText && (!path.length || yamlKeys.has(path[0]));
+    if (!current || !parsed.ok) return true; // locatePath supports incomplete drafts.
+    let node: unknown = parsed.doc;
+    for (const key of path) {
+      if (!node || typeof node !== 'object' || !Object.hasOwn(node, key)) return false;
+      node = (node as Record<string, unknown>)[key];
+    }
+    return true;
+  };
 
   const fileLabel = c.doc.draftFilename
     ? filenameOnly(c.doc.draftFilename)
@@ -251,6 +266,7 @@ export function Config({ c }: { c: Client }) {
             ]}
             onChange={(m) => {
               setViewMode(m);
+              setActiveKey(null);
               setHl(null);
             }}
           />
@@ -344,61 +360,31 @@ export function Config({ c }: { c: Client }) {
           </button>
         }
       />
-      <div className="split">
-      <section className="card cfg-tools" aria-label="配置导航">
-        <div className="cfg-doc-box">
-          <div className="cfg-doc-name" {...tip(fileLabel, true)}>
-            <span className="ell">{fileLabel}</span>
-            <span className="card-note num">{lineCount} 行</span>
-          </div>
-          <KState
-            tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
-              label={
-                c.doc.saved === null
-                  ? '未连接配置文档'
-                  : !parsed.ok
-                    ? `第 ${parsed.line + 1} 行语法错误`
-                    : legacyYAML
-                      ? '保存后转为 JSON'
-                      : coreDirty
-                        ? '按 Ctrl+S 保存'
-                        : isMihomo
-                          ? '生效配置 · 只读'
-                          : '核心配置 · 可编辑'
-              }
-              title={c.doc.saved !== null && !parsed.ok ? `第 ${parsed.line + 1} 行：${parsed.error}` : undefined}
-          />
-        </div>
+      <section className="card cfg-editor-card" aria-label="配置编辑器">
         {outlineDoc && (
           <nav className="cfg-outline" aria-label="结构大纲">
-            <div className="cfg-outline-list">
-              {sections.map((s) => (
-                <button
-                  type="button"
-                  key={s.key}
-                  className={'vsec' + (activeKey === s.key && hl != null ? ' is-active' : '')}
-                  {...tip(`点击定位到「${s.label}」配置段`)}
-                  onClick={() => {
-                    setActiveKey(s.key);
-                    locate(s.path);
-                  }}
-                >
-                  <span className="vsec-label">
-                    <span className="lead">
-                      <Icon name={s.icon} size={20} />
-                    </span>
-                    <span>{s.label}</span>
-                  </span>
-                  {s.count !== undefined && <b className="num">{s.count}</b>}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              ariaLabel="配置段落"
+              value={activeKey}
+              onChange={locate}
+              options={sections.map(s => {
+                const present = hasSection(s.path);
+                return {
+                  value: s.key,
+                  disabled: !present,
+                  itemProps: tip(present ? `点击定位到「${s.label}」配置段` : `当前配置没有「${s.label}」段`),
+                  label: (
+                    <>
+                      <Icon name={s.icon} size={16} />
+                      <span>{s.label}</span>
+                      {s.count !== undefined && <b className="num">{s.count}</b>}
+                    </>
+                  ),
+                };
+              })}
+            />
           </nav>
         )}
-      </section>
-
-      {/* Full-Width Syntax-Highlighted Code Workbench */}
-      <section className="card cfg-editor-card">
         <LocalError text={saveError || (c.doc.coreChangedExternally ? '配置已更新。保存时只合并不冲突的修改；取消更改可查看最新配置。' : '')} inset />
 
         {advancedDNS && (
@@ -438,22 +424,43 @@ export function Config({ c }: { c: Client }) {
           </div>
         )}
 
-        <CodeWorkbench
-          ref={editorRef}
-          value={activeText}
-          format={activeFormat}
-          readOnly={viewMode === 'mihomo'}
-          disabled={c.doc.saved === null || c.doc.installing}
-          onChange={(next) => {
-            onEditCore(next);
-            setHl(null);
-          }}
-          highlightLine={hl}
-          errorLine={errLine}
-          ariaLabel="配置原文"
-        />
+        <div className="cfg-code">
+          <CodeWorkbench
+            ref={editorRef}
+            value={activeText}
+            format={activeFormat}
+            readOnly={viewMode === 'mihomo'}
+            disabled={c.doc.saved === null || c.doc.installing}
+            onChange={onEditCore}
+            highlightLine={hl}
+            errorLine={errLine}
+            ariaLabel="配置原文"
+          />
+        </div>
+        <footer className="cfg-doc-box">
+          <div className="cfg-doc-name">
+            <span className="ell" {...tip(fileLabel, true)}>{fileLabel}</span>
+            <span className="card-note num">{lineCount} 行</span>
+          </div>
+          <KState
+            tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
+            label={
+              c.doc.saved === null
+                ? '未连接配置文档'
+                : !parsed.ok
+                  ? `第 ${parsed.line + 1} 行语法错误`
+                  : legacyYAML
+                    ? '保存后转为 JSON'
+                    : coreDirty
+                      ? '按 Ctrl+S 保存'
+                      : isMihomo
+                        ? '生效配置 · 只读'
+                        : '核心配置 · 可编辑'
+            }
+            title={c.doc.saved !== null && !parsed.ok ? `第 ${parsed.line + 1} 行：${parsed.error}` : undefined}
+          />
+        </footer>
       </section>
-      </div>
     </div>
   );
 }

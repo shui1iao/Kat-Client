@@ -115,16 +115,35 @@ type Runtime struct {
 // StartReady takes exclusive Device closing responsibility even on failure.
 // Success is stack/pump readiness, NOT OS route commit or reachability.
 func StartReady(ctx context.Context, cfg Config) (*Runtime, error) {
+	r, err := StartManaged(ctx, cfg)
+	if err != nil {
+		if r != nil {
+			_ = r.Close(context.Background())
+		}
+		return nil, err
+	}
+	go func() {
+		select {
+		case <-r.ctx.Done():
+		case <-r.failed:
+		case <-r.done:
+			return
+		}
+		r.stop()
+	}()
+	return r, nil
+}
+
+// StartManaged transfers the Close obligation to the WAL owner. Even a
+// startup failure returns the runtime for explicit Close after withdrawal.
+// Neither a fatal packet/listener error nor cancellation destroys the adapter.
+func StartManaged(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.Device == nil {
 		return nil, errors.New("tunstack: nil device")
 	}
-	if ctx == nil || cfg.Ingress == nil || cfg.Admitting == nil || cfg.Epoch == nil {
-		_ = cfg.Device.Close()
-		return nil, errors.New("tunstack: missing lifecycle/ingress hooks")
-	}
-	if err := ctx.Err(); err != nil {
-		_ = cfg.Device.Close()
-		return nil, err
+	missing := ctx == nil || cfg.Ingress == nil || cfg.Admitting == nil || cfg.Epoch == nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	life, cancel := context.WithCancel(ctx)
 	_, hasICMP := cfg.Ingress.(ICMPIngress)
@@ -139,36 +158,28 @@ func StartReady(ctx context.Context, cfg Config) (*Runtime, error) {
 		failed:     make(chan struct{}),
 		done:       make(chan struct{}),
 	}
+	if missing {
+		return r, errors.New("tunstack: missing lifecycle/ingress hooks")
+	}
+	if err := ctx.Err(); err != nil {
+		return r, err
+	}
 	tcpSys, err := newTCPSystemStack(r)
 	if err != nil {
-		cancel()
-		_ = cfg.Device.Close()
-		return nil, err
+		return r, err
 	}
 	r.tcpSys = tcpSys
+	r.wg.Add(1)
 	r.tcpSys.start()
 
 	ready := make(chan struct{}, 1)
-	r.wg.Add(1)
 	go func() { defer r.wg.Done(); ready <- struct{}{}; r.readPackets() }()
 	<-ready
 
-	go func() {
-		select {
-		case <-life.Done():
-			r.stop(nil)
-		case <-r.done:
-		}
-	}()
 	if err := r.Err(); err != nil {
-		_ = r.Close(context.Background())
-		return nil, err
+		return r, err
 	}
-	if err := life.Err(); err != nil {
-		_ = r.Close(context.Background())
-		return nil, err
-	}
-	return r, nil
+	return r, life.Err()
 }
 
 // MemoryStats returns live System Stack TCP NAT table entries, active UDP
@@ -252,7 +263,7 @@ func (r *Runtime) Done() <-chan struct{}   { return r.done }
 func (r *Runtime) Err() error              { r.mu.Lock(); defer r.mu.Unlock(); return r.err }
 
 func (r *Runtime) Close(ctx context.Context) error {
-	r.stop(nil)
+	r.stop()
 	select {
 	case <-r.done:
 		r.mu.Lock()
@@ -264,14 +275,17 @@ func (r *Runtime) Close(ctx context.Context) error {
 }
 
 func (r *Runtime) fatal(code string, err error) {
-	if r.ctx.Err() != nil {
-		r.stop(nil)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopping || r.err != nil || r.ctx.Err() != nil {
 		return
 	}
-	r.stop(&Failure{Code: code, Cause: err})
+	r.paused = true
+	r.err = &Failure{Code: code, Cause: err}
+	close(r.failed)
 }
 
-func (r *Runtime) stop(cause error) {
+func (r *Runtime) stop() {
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
@@ -279,10 +293,6 @@ func (r *Runtime) stop(cause error) {
 	}
 	r.stopping = true
 	r.paused = true
-	if cause != nil {
-		r.err = cause
-		close(r.failed)
-	}
 	r.mu.Unlock()
 	go func() {
 		r.cancel()
@@ -353,11 +363,9 @@ func (r *Runtime) enter(c net.Conn, f *Flow) bool {
 	if r.stopping || r.paused || r.ctx.Err() != nil {
 		return false
 	}
-	epoch := r.cfg.Epoch()
-	if !r.cfg.Admitting() || epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
+	if f.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() || f.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
 		return false
 	}
-	f.Epoch = epoch
 	r.active[c] = struct{}{}
 	return true
 }

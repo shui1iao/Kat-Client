@@ -1,7 +1,7 @@
 import { formatHostPort } from '../lib/netAddr';
 import { SoftwareUpdateCard, type SoftwareUpdateController } from '../components/SoftwareUpdates';
 import { showBytes, showUptime } from '../client/display';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ProbeSettings } from '../components/ProbeSettings';
@@ -22,7 +22,7 @@ import type { Theme } from '../lib/theme';
 
 export type SettingsSection = 'general' | 'network' | 'dns' | 'databases' | 'kernel' | 'updates';
 
-const SECTIONS: { value: SettingsSection; label: string }[] = [
+export const SETTINGS_SECTIONS: { value: SettingsSection; label: string }[] = [
   { value: 'general', label: '常规' },
   { value: 'network', label: '网络与测速' },
   { value: 'dns', label: '域名嗅探' },
@@ -115,6 +115,68 @@ function KernelCard({ c }: { c: Client }) {
   );
 }
 
+// A scroll should only update the tab strip, never re-render the entire form.
+function SettingsTabs({ scrollRef, section, onSection }: {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  section?: SettingsSection;
+  onSection?: (s: SettingsSection) => void;
+}) {
+  const [active, setActive] = useState<SettingsSection>(section ?? 'general');
+  const current = useRef(active);
+  const localJump = useRef<SettingsSection | null>(null);
+  const positions = useRef<{ key: SettingsSection; top: number }[]>([]);
+  const target = useRef<SettingsSection | null>(null);
+  const select = (key: SettingsSection) => {
+    if (current.current === key) return;
+    current.current = key;
+    setActive(key);
+  };
+  const jump = (key: SettingsSection, smooth: boolean) => {
+    const el = scrollRef.current;
+    const pos = positions.current.find(p => p.key === key);
+    if (!el || !pos) return;
+    select(key);
+    const top = Math.min(pos.top, el.scrollHeight - el.clientHeight);
+    target.current = smooth && Math.abs(el.scrollTop - top) > 1 ? key : null;
+    el.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
+  };
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const groups = [...el.querySelectorAll<HTMLElement>('[data-sec-id]')];
+    const measure = () => {
+      positions.current = groups.map(g => ({ key: g.dataset.secId as SettingsSection, top: g.offsetTop }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    groups.forEach(g => ro.observe(g));
+    const release = () => { target.current = null; };
+    const update = () => {
+      if (target.current) return;
+      const y = el.scrollTop;
+      let key: SettingsSection = 'general';
+      if (el.scrollHeight - y - el.clientHeight < 16) key = 'updates';
+      else for (const pos of positions.current) if (pos.top <= y + 72) key = pos.key;
+      select(key);
+    };
+    const controller = new AbortController();
+    const options = { passive: true, signal: controller.signal };
+    el.addEventListener('scroll', update, options);
+    for (const event of ['scrollend', 'wheel', 'touchstart', 'pointerdown', 'keydown']) el.addEventListener(event, release, options);
+    return () => { ro.disconnect(); controller.abort(); };
+  }, [scrollRef]);
+  useEffect(() => {
+    if (section && localJump.current !== section) jump(section, false);
+    localJump.current = null;
+  }, [section]);
+  return <PageBar tabs={<Segmented value={active} options={SETTINGS_SECTIONS} onChange={(key) => {
+    localJump.current = section === key ? null : key;
+    onSection?.(key);
+    jump(key, !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }} />} />;
+}
+
 export function Settings({
   c,
   theme,
@@ -138,57 +200,12 @@ export function Settings({
   section?: SettingsSection;
   onSection?: (s: SettingsSection) => void;
 }) {
-  const [activeSection, setActiveSection] = useState<SettingsSection>(section ?? 'general');
   const scrollRef = useRef<HTMLDivElement>(null);
-  const programmaticScrollUntil = useRef(0);
   // Re-read desktop preferences (autostart etc. can change outside Kat) whenever Settings opens.
   useEffect(() => {
     if (c.hasHost) void c.refreshDesktop().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const jumpTo = (target: SettingsSection, instant = false) => {
-    setActiveSection(target);
-    onSection?.(target);
-    const container = scrollRef.current;
-    const el = container?.querySelector<HTMLElement>(`[data-sec-id="${target}"]`);
-    if (container && el) {
-      programmaticScrollUntil.current = Date.now() + 450;
-      const top = Math.max(0, el.offsetTop - container.offsetTop);
-      container.scrollTo({ top, behavior: instant ? 'instant' : 'smooth' });
-    }
-  };
-
-  useEffect(() => {
-    if (!section) return;
-    setActiveSection(section);
-    requestAnimationFrame(() => {
-      const container = scrollRef.current;
-      const el = container?.querySelector<HTMLElement>(`[data-sec-id="${section}"]`);
-      if (container && el) {
-        programmaticScrollUntil.current = Date.now() + 300;
-        const top = Math.max(0, el.offsetTop - container.offsetTop);
-        container.scrollTo({ top, behavior: 'instant' });
-      }
-    });
-  }, [section]);
-
-  const onScroll = () => {
-    if (Date.now() < programmaticScrollUntil.current) return;
-    const container = scrollRef.current;
-    if (!container) return;
-    if (container.scrollHeight - container.scrollTop - container.clientHeight < 16) {
-      setActiveSection('updates');
-      return;
-    }
-    const threshold = container.scrollTop + container.offsetTop + 72;
-    let current: SettingsSection = 'general';
-    for (const s of SECTIONS) {
-      const el = container.querySelector<HTMLElement>(`[data-sec-id="${s.value}"]`);
-      if (el && el.offsetTop <= threshold) current = s.value;
-    }
-    setActiveSection(current);
-  };
 
   const [confirm, setConfirm] = useState<'install' | 'update' | 'uninstall' | 'quit' | null>(null);
   const service = c.network?.service;
@@ -211,10 +228,10 @@ export function Settings({
   return (
     <div className="settings-page-v2">
       {/* Top Horizontal Quick-Jump Bar */}
-      <PageBar tabs={<Segmented value={activeSection} onChange={(v) => jumpTo(v)} options={SECTIONS} />} />
+      <SettingsTabs scrollRef={scrollRef} section={section} onSection={onSection} />
 
       {/* Single-Column Full-Width Card Stream */}
-      <div className="settings-scroll" ref={scrollRef} onScroll={onScroll}>
+      <div className="settings-scroll" ref={scrollRef}>
         <div className="settings-stack">
           {/* 1. 常规 */}
           <div className="settings-group" data-sec-id="general">

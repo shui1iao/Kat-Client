@@ -83,3 +83,25 @@ func TestRebindTCPSkipsRetainedInboundKeys(t *testing.T) {
 		_ = c.Close()
 	}
 }
+
+func TestCanceledCommitReleasesPreparedClient(t *testing.T) {
+	s := c50Server(t, nil, nil)
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	g, p, err := s.core.prepare(s.CurrentConfig(), s.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.state.abort() // also release saveMu if an assertion fails before commit
+	if g.clientLife == nil || g.clientLife.Err() != nil {
+		t.Fatal("candidate has no live traffic scope")
+	}
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if err := s.core.commitContext(canceled, g, p); err != context.Canceled {
+		t.Fatalf("commit: %v", err)
+	}
+	if g.clientLife.Err() != context.Canceled || s.current() != s || s.clientLife.Err() != nil {
+		t.Fatalf("aborted client=%v live client=%v", g.clientLife.Err(), s.clientLife.Err())
+	}
+}

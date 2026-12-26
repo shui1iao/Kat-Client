@@ -18,6 +18,7 @@ import (
 // One current declaration, never a display-name lookup across stored profiles.
 type manualResource struct {
 	kind, name, path, url string
+	shared                bool
 	declaration           json.RawMessage
 	field                 []string
 	set                   route.RuleSetOptions
@@ -64,6 +65,13 @@ func (h *Host) manualResourceLocked(base document, kind, name string) (manualRes
 			if option.MaxBytes > 0 {
 				target.limit = int64(option.MaxBytes)
 			}
+		}
+		// Decide against the same locked source and server epoch as the download.
+		// Explicit remote and user-owned local declarations keep their own path.
+		if option.URL == "" && (option.Path == "" || option.Path == h.sharedDBPath(kind) || h.resourceDir(option.Path) != "") {
+			_, target.url, target.shared = sharedDBSpec(kind)
+			target.limit = min(target.limit, 64<<20)
+			return target, nil
 		}
 	}
 	if target.path == "" || target.limit <= 0 || target.limit > 64<<20 {

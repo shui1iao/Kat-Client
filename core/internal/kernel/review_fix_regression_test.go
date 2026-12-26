@@ -86,6 +86,11 @@ func buildRawSNITLSRecord(rawSNI string) []byte {
 
 func buildQUICInitialRawSNI(t *testing.T, rawSNI string) []byte {
 	t.Helper()
+	return buildQUICInitialForID(t, rawSNI, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+}
+
+func buildQUICInitialForID(t *testing.T, rawSNI string, dcid []byte) []byte {
+	t.Helper()
 	hs := buildRawSNITLSRecord(rawSNI)[5:]
 	var frames []byte
 	frames = append(frames, 0x06) // CRYPTO frame
@@ -93,7 +98,6 @@ func buildQUICInitialRawSNI(t *testing.T, rawSNI string) []byte {
 	frames = appendQV(frames, uint64(len(hs)))
 	frames = append(frames, hs...)
 
-	dcid := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 	salt := []byte{0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a}
 	initSec, _ := hkdf.Extract(sha256.New, dcid, salt)
 	cSec := quicLabel(initSec, "client in", 32)

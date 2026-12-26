@@ -111,7 +111,7 @@ pub fn persist(detail:Detail)->bool {
  let observation=detail.code.as_deref()==Some("TUN_CLEANUP_OBSERVATION");let cleanup=detail.removal.is_some()||detail.stage==Stage::CleanupGone;
  ring.tun(crate::safe_log::timestamp(SystemTime::now()),if observation{"TUN_CLEANUP_OBSERVATION"}else{"TUN_OPERATION_FAILED"},Log{source_instance:instance,source_seq:seq,primary_id:None,attempt:seq,phase:if observation{Phase::Observation}else if cleanup{Phase::Cleanup}else{Phase::ExplicitEnable},detail});
  crate::safe_archive::flush();
- crate::safe_archive::snapshot().entries.iter().any(|e|e.tun.as_ref().is_some_and(|t|t.source_instance==instance&&t.source_seq==seq))
+ crate::safe_archive::contains_tun(instance,seq)
 }
 
 impl Detail {pub fn valid(&self)->bool {self.code.as_deref().is_none_or(|c|known_code(c).is_some())&&self.native!=Some(0)&&self.changes.len()>0&&self.changes.len()<=12&&self.removal.as_ref().is_none_or(RemovalObservation::valid)}}

@@ -278,30 +278,21 @@ func mergeSubscriptionYAML(old, next *yaml.Node) {
 		return
 	}
 	if old.Kind == yaml.MappingNode && next.Kind == yaml.MappingNode {
-		index := map[string]*yaml.Node{}
-		for i := 0; i < len(old.Content); i += 2 {
-			index[old.Content[i].Value] = old.Content[i+1]
+		index := make(map[string]*yaml.Node, len(next.Content)/2)
+		for j := 0; j < len(next.Content); j += 2 {
+			index[next.Content[j].Value] = next.Content[j+1]
 		}
-		var result []*yaml.Node
+		result := make([]*yaml.Node, 0, len(next.Content))
 		for i := 0; i < len(old.Content); i += 2 {
-			for j := 0; j < len(next.Content); j += 2 {
-				if old.Content[i].Value == next.Content[j].Value {
-					mergeSubscriptionYAML(old.Content[i+1], next.Content[j+1])
-					result = append(result, old.Content[i], old.Content[i+1])
-					delete(index, old.Content[i].Value)
-					break
-				}
+			key := old.Content[i].Value
+			if value, ok := index[key]; ok {
+				mergeSubscriptionYAML(old.Content[i+1], value)
+				result = append(result, old.Content[i], old.Content[i+1])
+				delete(index, key)
 			}
 		}
 		for j := 0; j < len(next.Content); j += 2 {
-			found := false
-			for i := 0; i < len(old.Content); i += 2 {
-				if old.Content[i].Value == next.Content[j].Value {
-					found = true
-					break
-				}
-			}
-			if !found {
+			if _, added := index[next.Content[j].Value]; added {
 				result = append(result, next.Content[j], next.Content[j+1])
 			}
 		}
@@ -309,20 +300,18 @@ func mergeSubscriptionYAML(old, next *yaml.Node) {
 		return
 	}
 	if old.Kind == yaml.SequenceNode && next.Kind == yaml.SequenceNode {
-		used := map[int]bool{}
-		for i, n := range next.Content {
-			var v any
-			_ = n.Decode(&v)
-			for j, o := range old.Content {
-				if used[j] {
-					continue
-				}
-				var w any
-				_ = o.Decode(&w)
-				if reflect.DeepEqual(v, w) {
-					next.Content[i] = o
-					used[j] = true
-					break
+		// Decode once per sequence; match duplicate values in original order.
+		before, _ := a.([]any)
+		after, _ := b.([]any)
+		if len(before) == len(old.Content) && len(after) == len(next.Content) {
+			used := make([]bool, len(before))
+			for i, v := range after {
+				for j, w := range before {
+					if !used[j] && reflect.DeepEqual(v, w) {
+						next.Content[i] = old.Content[j]
+						used[j] = true
+						break
+					}
 				}
 			}
 		}

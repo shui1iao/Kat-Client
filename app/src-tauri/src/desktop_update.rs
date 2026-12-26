@@ -6,9 +6,10 @@ use crate::{
     lifecycle::update_confirmation::{Gate, Reservation},
     update_check::{CheckOutcome, UpdateChecker, UpdateTransport, VerifiedOffer},
     update_manifest::UpdateKind,
+    update_store::{CachedCheck, Saved},
     user_store::Store,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -114,45 +115,6 @@ struct Item {
     cancel: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CachedCheck {
-    kind: UpdateKind,
-    phase: String,
-    #[serde(default)]
-    latest: Option<String>,
-    #[serde(default)]
-    message: String,
-    #[serde(default)]
-    notes: Option<String>,
-    #[serde(default)]
-    release_id: Option<u64>,
-    #[serde(default)]
-    release_tag: Option<String>,
-    #[serde(default)]
-    manifest_json: Option<String>,
-    #[serde(default)]
-    signature_hex: Option<String>,
-}
-
-const UPDATE_STORE_LIMIT: usize = 65536;
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Saved {
-    #[serde(default = "yes")]
-    auto_check: bool,
-    last_check: u64,
-    notified: Vec<String>,
-    #[serde(default)]
-    icon_refreshed_version: String,
-    #[serde(default)]
-    cached_rows: Vec<CachedCheck>,
-}
-fn yes() -> bool {
-    true
-}
-
 #[derive(Clone, Serialize)]
 pub struct Proposal {
     pub nonce: String,
@@ -178,6 +140,7 @@ pub struct State {
     startup_tun_pending: AtomicBool,
     checker: UpdateChecker,
     saved: Mutex<Saved>,
+    persist_lock: Mutex<()>,
     items: Mutex<Vec<Item>>,
     pending: Mutex<Option<Pending>>,
     checking: AtomicBool,
@@ -217,12 +180,7 @@ fn pending_confirmation() -> Option<&'static str> {
 
 impl State {
     pub(super) fn new(store: &Store) -> Result<(Self, Reservation)> {
-        let saved = store
-            .load::<Saved>("software-updates.json", UPDATE_STORE_LIMIT)?
-            .unwrap_or_else(|| Saved {
-                auto_check: true,
-                ..Default::default()
-            });
+        let (saved, cached_rows) = Saved::load(store);
         let current = crate::windows::update_install::current_versions().ok();
         let items: Vec<Item> = [UpdateKind::Client, UpdateKind::Core]
             .into_iter()
@@ -233,7 +191,7 @@ impl State {
                     transport: None,
                     cancel: Arc::new(AtomicBool::new(false)),
                 };
-                if let (Some(cur), Some(cached)) = (current.as_ref(), saved.cached_rows.iter().find(|c| c.kind == k)) {
+                if let (Some(cur), Some(cached)) = (current.as_ref(), cached_rows.iter().find(|c| c.kind == k)) {
                     let cur_ver = if k == UpdateKind::Client { &cur.app_version } else { &cur.core_version };
                     if cached.phase == "available" {
                         if let (Some(rid), Some(rtag), Some(mjson), Some(sighex)) = (
@@ -313,6 +271,7 @@ impl State {
             startup_tun_pending: AtomicBool::new(false),
             checker: UpdateChecker::new().map_err(err)?,
             saved: Mutex::new(saved),
+            persist_lock: Mutex::new(()),
             items: Mutex::new(items),
             pending: Mutex::new(None),
             checking: AtomicBool::new(false),
@@ -374,7 +333,12 @@ pub fn view(app: &tauri::AppHandle) -> View {
 }
 
 fn persist(app: &tauri::AppHandle) -> Result<()> {
+    persist_with_choice(app, None)
+}
+
+fn persist_with_choice(app: &tauri::AppHandle, choice: Option<bool>) -> Result<()> {
     let s = app.state::<State>();
+    let _write = s.persist_lock.lock().unwrap();
     let cached_rows: Vec<CachedCheck> = {
         let items = s.items.lock().unwrap();
         items
@@ -411,25 +375,17 @@ fn persist(app: &tauri::AppHandle) -> Result<()> {
             })
             .collect()
     };
-    let saved_copy = {
-        let mut g = s.saved.lock().unwrap();
-        g.cached_rows = cached_rows;
-        Saved {
-            auto_check: g.auto_check,
-            last_check: g.last_check,
-            notified: g.notified.clone(),
-            icon_refreshed_version: g.icon_refreshed_version.clone(),
-            cached_rows: g.cached_rows.clone(),
-        }
-    };
-    app.state::<Host>()
-        .store
-        .save("software-updates.json", &saved_copy, UPDATE_STORE_LIMIT)
+    let host = app.state::<Host>();
+    if let Some(auto_check) = choice {
+        // Serialize with housekeeping and publish only the committed choice to the timer/UI.
+        return s.saved.lock().unwrap().save_choice(&host.store, auto_check, cached_rows);
+    }
+    let saved = s.saved.lock().unwrap().clone();
+    saved.save(&host.store, cached_rows)
 }
 
 pub fn settings(app: &tauri::AppHandle, auto_check: bool) -> Result<()> {
-    app.state::<State>().saved.lock().unwrap().auto_check = auto_check;
-    persist(app)?;
+    persist_with_choice(app, Some(auto_check))?;
     emit(app);
     Ok(())
 }

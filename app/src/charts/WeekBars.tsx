@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useSize } from '../components/ui';
 import { showBytes } from '../client/display';
 import { ChartTip, type TipAnchor } from './ChartTip';
@@ -35,7 +35,7 @@ export function WeekBars({
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const height = fixed ?? Math.max(88, h);
   const [hover, setHover] = useState<{ index: number; anchor: TipAnchor } | null>(null);
-  const { unit, label, top, ticks, empty } = byteAxis(data.map((d) => totalOf(d) ?? NaN));
+  const { unit, label, top, ticks, empty } = useMemo(() => byteAxis(data.map((d) => totalOf(d) ?? NaN)), [data]);
   const yMax = Math.max(1, top * unit);
   const ih = Math.max(10, height - PAD.t - PAD.b);
   // Reserve a right gutter for the y-axis labels so the last bars never run underneath them.
@@ -112,7 +112,7 @@ export function WeekBars({
                 data-day={d.label}
                 className="wb-col"
                 role="img"
-                aria-label={`${name} 代理 ${showBytes(proxyVal)}，直连 ${showBytes(directVal)}，下载 ${showBytes(d.down)}，上传 ${showBytes(d.up)}`}
+                aria-label={`${name} 代理 ${showBytes(d.proxy)}，直连 ${showBytes(d.direct)}，下载 ${showBytes(d.down)}，上传 ${showBytes(d.up)}`}
                 onMouseMove={(e) => setHover({ index: i, anchor: { target: e.currentTarget, x: e.clientX, y: e.clientY } })}
                 opacity={hover && !isHovered ? 0.56 : 1}
               >
@@ -177,17 +177,17 @@ export function WeekBars({
           anchor={hover!.anchor}
           title={active.title ?? (mode === 'today' ? `今天 ${String(hover!.index).padStart(2, '0')}:00–${String(hover!.index).padStart(2, '0')}:59` : active.today ? '今天' : weekDateLabel(active.label))}
         >
-          {(known(active.proxy) || known(active.direct)) && (
+          {(mode === 'today' || known(active.proxy) || known(active.direct)) && (
             <>
               <div>
                 <i style={{ background: 'var(--proxy)' }} />
                 <span>代理</span>
-                <b>{showBytes(active.proxy ?? 0)}</b>
+                <b>{showBytes(active.proxy)}</b>
               </div>
               <div>
                 <i style={{ background: 'var(--direct)' }} />
                 <span>直连</span>
-                <b>{showBytes(active.direct ?? 0)}</b>
+                <b>{showBytes(active.direct)}</b>
               </div>
             </>
           )}

@@ -158,6 +158,30 @@ func TestUDPPathMTUDiscoveryIPv4AndIPv6(t *testing.T) {
 	if folded(p6Check) != 0 {
 		t.Fatalf("invalid ICMPv6 PTB checksum")
 	}
+
+	// 4. The same oversized IPv6 payload, already fragmented by the sender,
+	// must reach ingress rather than prompting another round of PTB.
+	frags, err := UDPReply(netip.MustParseAddrPort("[fd4b:6174::1]:40002"), netip.MustParseAddrPort("[2001:db8::20]:443"), u6[8:], 17)
+	if err != nil || len(frags) < 2 {
+		t.Fatalf("expected fragmented IPv6 input: %v", err)
+	}
+	for i := len(frags) - 1; i >= 0; i-- {
+		r.dispatchPacket(frags[i])
+	}
+	select {
+	case n := <-handled:
+		if n != len(u6)-8 {
+			t.Fatalf("reassembled payload length %d", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("reassembled IPv6 UDP did not reach ingress")
+	}
+	mu.Lock()
+	count := len(written)
+	mu.Unlock()
+	if count != 2 {
+		t.Fatalf("unexpected PTB for already fragmented datagram: %d replies", count)
+	}
 	r.mu.Lock()
 	for _, sc := range r.udpSources {
 		go sc.Close()

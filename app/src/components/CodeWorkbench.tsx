@@ -32,7 +32,7 @@ function highlightChunk(src: string, format: DocumentFormat): string {
 }
 
 export interface CodeWorkbenchHandle {
-  scrollToLine: (lineIndex: number, focus?: boolean) => void;
+  scrollToLine: (lineIndex: number, focus?: boolean, placement?: 'context' | 'section') => void;
 }
 
 export const CodeWorkbench = forwardRef<
@@ -109,23 +109,35 @@ export const CodeWorkbench = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      scrollToLine(lineIndex: number, focus = false) {
+      scrollToLine(lineIndex: number, focus = false, placement = 'context') {
         const t = ta.current;
         if (!t || lineIndex < 0 || lineIndex >= lines.length) return;
-        const targetTop = Math.max(0, lineIndex * CODE_LINE_HEIGHT - Math.max(60, Math.floor(viewportH / 3)));
+        const rowTop = lineIndex * CODE_LINE_HEIGHT;
+        let targetTop = Math.max(0, rowTop - Math.max(60, Math.floor(viewportH / 3)));
+        if (placement === 'section') {
+          // These shortcuts point into one continuous file. Don't move an
+          // already visible line or leave partial rows after a long jump.
+          const height = t.clientHeight;
+          const y = rowTop - t.scrollTop;
+          const contextRows = Math.floor(height / (3 * CODE_LINE_HEIGHT));
+          targetTop = y >= 0 && y + CODE_LINE_HEIGHT <= height
+            ? t.scrollTop : Math.max(0, rowTop - contextRows * CODE_LINE_HEIGHT);
+        }
         if (focus && !readOnly) {
           let offset = 0;
           for (let i = 0; i < lineIndex; i++) offset += lines[i].length + 1;
-          t.focus();
+          t.focus({ preventScroll: true });
           t.setSelectionRange(offset + Math.min(2, lines[lineIndex].length), offset + Math.min(2, lines[lineIndex].length));
         }
         t.scrollTop = targetTop;
+        // Near the end of a file the browser clamps the requested scroll.
+        const actualTop = t.scrollTop;
         const w = wrap.current;
         if (w) {
-          w.style.setProperty('--sy', `${-targetTop}px`);
+          w.style.setProperty('--sy', `${-actualTop}px`);
           w.style.setProperty('--sx', `${-t.scrollLeft}px`);
         }
-        setAnchorLine(Math.max(0, Math.floor(targetTop / CODE_LINE_HEIGHT)));
+        setAnchorLine(Math.max(0, Math.floor(actualTop / CODE_LINE_HEIGHT)));
       },
     }),
     [lines, readOnly, viewportH],
@@ -164,8 +176,8 @@ export const CodeWorkbench = forwardRef<
         </div>
       </div>
       <div className="code">
-        {highlightLine != null && <div className="line-hl" style={{ top: 12 + highlightLine * CODE_LINE_HEIGHT }} />}
-        {errorLine != null && <div className="line-hl err" style={{ top: 12 + errorLine * CODE_LINE_HEIGHT }} />}
+        {highlightLine != null && <div className="line-hl" style={{ top: `calc(var(--code-inset, 12px) + ${highlightLine * CODE_LINE_HEIGHT}px)` }} />}
+        {errorLine != null && <div className="line-hl err" style={{ top: `calc(var(--code-inset, 12px) + ${errorLine * CODE_LINE_HEIGHT}px)` }} />}
         <pre aria-hidden="true" dangerouslySetInnerHTML={{ __html: html }} />
         <textarea
           ref={ta}

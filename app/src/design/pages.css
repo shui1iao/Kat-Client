@@ -24,14 +24,17 @@
 }
 
 .hero {
-  margin: -1px 0 0 12px;
+  align-self: flex-start;
+  width: 312px;
+  height: 146px;
+  padding: 0 12px 12px;
 }
 
 .hero-rate {
-  height: 88px;
+  height: 74px;
   display: flex;
   align-items: baseline;
-  font: 300 var(--fs-readout) / 88px var(--font-num);
+  font: 350 var(--fs-readout) / 74px var(--font);
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
   white-space: nowrap;
@@ -39,8 +42,9 @@
 
 .hero-value {
   flex: none;
-  width: 3.25ch;
+  width: 3.45ch;
   text-align: left;
+  color: var(--down);
 }
 
 .hero-value > span {
@@ -51,9 +55,9 @@
 .hero-rate .rate-unit {
   position: relative;
   margin-left: 10px;
-  font-size: var(--fs-page);
+  font-size: 17px;
   line-height: 1;
-  letter-spacing: -0.01em;
+  letter-spacing: normal;
   color: var(--text-2);
 }
 
@@ -61,39 +65,32 @@
   position: absolute;
   left: 0;
   bottom: calc(100% + 7px);
+  white-space: nowrap;
   font: 400 var(--fs-meta) / 1 var(--font);
-  color: var(--text-3);
+  color: var(--down);
 }
 
-.hero-origin {
-  display: inline-flex;
-  gap: 7px;
+.hero-rate small, .hero dt {
+  display: flex;
   align-items: center;
-  margin-top: 15px;
-  max-width: 248px;
-  font-size: var(--fs-meta);
-  color: var(--text-2);
-  pointer-events: auto;
+  gap: 4px;
 }
-
-.hero-origin i {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--up);
-}
+.hero-rate small .ic { color: currentColor; }
+.hero dt .ic-orange { color: var(--up); }
+.hero dt .ic-blue { color: var(--ic-green); }
+.hero dt:last-of-type .ic { color: var(--ic-indigo); }
 
 .hero dl {
   display: grid;
-  grid-template-columns: repeat(3, 88px);
+  grid-template-columns: repeat(3, 96px);
+  row-gap: 2px;
   margin-top: 12px;
 }
 
 .hero dt {
   grid-row: 1;
   font-size: var(--fs-meta);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 .hero dd {
@@ -468,7 +465,8 @@
 }
 
 @container (max-width: 418px) {
-  .ov-panel .seg.seg-sm > button { min-width: 38px; padding-inline: 4px; }
+  .ov-panel .seg.seg-sm > button { min-width: 36px; padding-inline: 3px; }
+  .ov-panel .seg.seg-sm > :is(button, .seg-ink) { font-size: var(--fs-micro); }
 }
 
 .unlock-row,
@@ -694,6 +692,7 @@
 
 /* ---------- Policies: one card per group; a card opens in place, its neighbours just make room ---------- */
 .policies {
+  --group-head: 62px;
   flex: 1;
   min-height: 0;
   overflow: hidden auto;
@@ -708,8 +707,16 @@
   display: none;
 }
 
-.policies > .card {
+.policies > .card, .policy-slot {
   flex: none;
+  overflow-anchor: none;
+}
+
+.policy-slot:not(.expanded) {
+  height: var(--group-head);
+  overflow: clip;
+  border-radius: var(--r-card);
+  corner-shape: superellipse(1.6);
 }
 
 .pc-head {
@@ -717,7 +724,7 @@
   grid-template-columns: 32px minmax(0, 1fr) auto 62px auto 28px;
   align-items: center;
   gap: 12px;
-  height: 62px;
+  height: var(--group-head);
   padding: 0 10px 0 16px;
   cursor: pointer;
   user-select: none;
@@ -770,11 +777,6 @@
   vertical-align: top;
   font-weight: 400;
   color: var(--text);
-  animation: pc-arrive 420ms var(--ease) backwards;
-}
-
-@keyframes pc-arrive {
-  from { opacity: 0; translate: 0 8px; }
 }
 
 .pc-health {
@@ -789,7 +791,7 @@
   border-radius: var(--r-pill);
   background: var(--line-3);
   opacity: 0.6;
-  transition: width 420ms var(--spring), opacity var(--t) var(--ease), background-color var(--t) var(--ease);
+  transition: opacity var(--t) var(--ease), background-color var(--t) var(--ease);
 }
 
 /* The member in use: a longer, brighter mark. */
@@ -860,15 +862,11 @@
   height: 56px;
   padding-right: 4px;
   background: var(--card-2);
-  animation: kat-fade-in 220ms var(--ease) backwards;
-  transition: background-color var(--t) var(--ease), color var(--t) var(--ease);
+  transition: none;
 }
 
-.member:nth-child(3n) { animation-delay: 30ms; }
-.member:nth-child(3n + 1) { animation-delay: 60ms; }
-
 .member > :is(.lead, .pc-icon-box) {
-  transition: scale 420ms var(--spring);
+  transition: scale 160ms var(--ease);
 }
 
 .member:is(:hover, .on) > :is(.lead, .pc-icon-box) {
@@ -957,6 +955,12 @@
   translate: none;
 }
 
+/* Let the group open in place, without moving or staggering individual names. */
+.pcard .pc-reveal-inner > .member-grid {
+  translate: none;
+  transition: none;
+}
+
 .conn-entry.is-open > .pc-reveal > .pc-reveal-inner,
 .conn-proc-bucket.is-open > .pc-reveal > .pc-reveal-inner,
 .conn-log-entry.is-open > .pc-reveal > .pc-reveal-inner,
@@ -964,6 +968,15 @@
   opacity: 1;
   transition: opacity 180ms var(--ease) 40ms;
 }
+
+/* Only the outer clip changes. Keep the member grid at its natural height
+   until the closing animation hands it back to PolicyReveal for disposal. */
+.pcard > .pc-reveal { display: block; transition: none; }
+.pcard > .pc-reveal > .pc-reveal-inner {
+  opacity: 1;
+  transition: none;
+}
+.pcard .nt-test > span { animation: none; }
 
 /* GroupEditor Modal Extras (fixed-geometry secondary editor) */
 .modal.policy-editor-v2 {
@@ -1569,6 +1582,18 @@
   flex-direction: column;
 }
 
+.rules-page .pb-tabs { min-width: 0; gap: 8px; }
+.rules-page .judge-trigger {
+  padding-inline: 10px;
+  gap: 6px;
+  font-size: var(--fs-meta);
+}
+.rules-page .judge-trigger.is-on { color: var(--down); background: var(--accent-soft); }
+@container kat-workspace (max-width: 800px) {
+  .rules-page .pb-tabs > .seg > button { min-width: 72px; padding-inline: 6px; }
+  .rules-page .judge-trigger .ic { display: none; }
+}
+
 /* Floating Fixed-Geometry Rule Judge Card (unified Kat frosted glass + radius, zero table displacement) */
 .rule-judge-pop {
   position: fixed;
@@ -1583,6 +1608,17 @@
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   animation: rule-judge-in 160ms var(--ease);
+}
+
+.rule-judge-pop.judge-at-button {
+  transform-origin: 48px top;
+  animation-name: judge-from-button;
+  overflow-y: auto;
+}
+
+@keyframes judge-from-button {
+  from { opacity: 0; transform: translateY(-6px) scale(.96); }
+  to { opacity: 1; transform: none; }
 }
 
 @keyframes rule-judge-in {
@@ -2179,73 +2215,62 @@
   flex-direction: column;
 }
 
-.config-page > .split {
-  grid-template-columns: 184px minmax(0, 1fr);
+.cfg-editor-card {
+  flex: 1;
+  container-type: inline-size;
 }
 
-.cfg-tools {
-  padding: 12px 6px;
-  overflow-y: auto;
+.cfg-outline {
+  flex: none;
+  padding: 8px 10px 0;
+  overflow-x: auto;
   scrollbar-width: thin;
 }
 
-.cfg-outline { margin-top: 8px; }
-.cfg-outline .vsec { height: 42px; gap: 4px; }
-.cfg-outline .vsec-label { gap: 7px; }
-.cfg-outline .lead { width: 23px; }
-.cfg-outline .vsec b { font-size: var(--fs-meta); font-weight: 500; }
-.cfg-doc-name .card-note { flex: none; }
-.cfg-doc-box .kstate { font-size: var(--fs-micro); }
+.cfg-outline .seg {
+  max-width: none;
+  background: var(--btn-bg);
+}
+.cfg-outline .seg > button { padding-inline: 11px; }
+.cfg-outline .seg-ink .ic { color: inherit; }
+.cfg-outline .num { font-size: var(--fs-meta); }
+
+@container (max-width: 780px) {
+  .cfg-outline .seg > button { padding-inline: 7px; }
+  .cfg-outline .seg .ic { display: none; }
+}
+
+/* The top inset belongs to the viewport, not the scrolling text. A jump
+   leaves the same first baseline even when the browser clamps at EOF. */
+.cfg-code {
+  flex: 1;
+  min-height: 0;
+  margin-top: 12px;
+  container-type: size;
+}
+.cfg-code > .editor {
+  --code-inset: 0px;
+  height: 100%;
+  height: round(down, 100cqh, 22px);
+}
+
+.cfg-doc-box, .cfg-doc-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
 
 .cfg-doc-box {
   flex: none;
-  padding: 0 10px 12px;
-}
-
-.cfg-doc-name {
-  display: flex;
   justify-content: space-between;
-  gap: 12px;
-  height: 28px;
+  min-height: 36px;
+  padding: 0 16px;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
 }
 
-.vsec {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  height: 52px;
-  padding: 0 10px;
-  border-radius: var(--r-row);
-  text-align: left;
-}
-
-.vsec:hover {
-  background: var(--hover);
-}
-
-.vsec.is-active {
-  background: var(--accent-soft);
-  box-shadow: var(--sel-edge);
-}
-
-.vsec-label {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.vsec b {
-  color: var(--text-3);
-}
-
-/* Code Editor Surface */
-.cfg-editor-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
+.cfg-doc-name .card-note, .cfg-doc-box .kstate { flex: none; }
 
 .editor {
   --sx: 0px;
@@ -2263,10 +2288,9 @@
 
 .gutter {
   overflow: hidden;
-  padding: 12px 8px 12px 0;
+  padding: var(--code-inset, 12px) 8px var(--code-inset, 12px) 0;
   text-align: right;
   color: var(--gutter);
-  border-right: 1px solid var(--line);
   user-select: none;
 }
 
@@ -2311,7 +2335,7 @@
 .code pre,
 .code textarea {
   margin: 0;
-  padding: 12px 16px;
+  padding: var(--code-inset, 12px) 16px;
   font: 400 var(--fs-meta)/22px var(--mono);
   tab-size: 2;
   white-space: pre;
@@ -2362,11 +2386,12 @@
   gap: 0;
 }
 
-:is(.settings-scroll, .subs-strip)[data-scroll-fade] {
+.subs-strip[data-scroll-fade] {
   mask-image: none;
 }
 
 .settings-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3248,7 +3273,6 @@
 .analytics-foot,
 .pe-section,
 .pe-details[open] > summary,
-.cfg-doc-box,
 .sparkle-hero,
 .update-last {
   border-top: 0;
@@ -3265,7 +3289,6 @@
 
 .pe-section:not(:last-child),
 .pe-details[open] > summary,
-.cfg-doc-box,
 .sparkle-hero {
   background-image: var(--sep-fade);
   background-size: 100% 1px;
@@ -3506,16 +3529,28 @@
   flex-shrink: 0;
 }
 
+.conn-single .pb-tabs { min-width: 0; gap: 8px; }
+.conn-single .proc-group-toggle {
+  padding-inline: 10px;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+}
+.proc-group-toggle .ic { color: inherit; }
+.conn-single .proc-group-toggle.is-on { color: var(--down); background: var(--accent-soft); }
+@container kat-workspace (max-width: 800px) {
+  .conn-single .proc-group-toggle { width: var(--h-ctl); padding: 0; }
+  .proc-group-toggle span { display: none; }
+  .conn-single .pb-tabs > .seg > button { min-width: 78px; padding-inline: 8px; }
+}
+
 /* Hover-Freeze Restrained Indicator (Connections.tsx) */
 .conn-freeze-hint {
   flex: none;
   display: inline-flex;
   align-items: center;
   height: 22px;
-  padding: 0 7px;
-  border-radius: var(--r-chip);
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   font-weight: 500;
   white-space: nowrap;
@@ -3709,9 +3744,7 @@
   color: var(--text-3);
 }
 
-.sub-viewer-banner.warn {
-  border-color: color-mix(in srgb, var(--warn) 38%, var(--line));
-}
+.sub-viewer-banner.warn > svg { color: var(--warn); }
 
 .sub-viewer-editor {
   flex: 1 1 0;

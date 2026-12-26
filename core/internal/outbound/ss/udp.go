@@ -352,7 +352,9 @@ func (p *udpConn) remember(s *serverSession) {
 	p.servers[1], p.servers[0] = p.servers[0], s
 }
 
-func (p *udpConn) Close() error                       { return p.pc.Close() }
+func (p *udpConn) Close() error             { return p.pc.Close() }
+func (p *udpConn) LocalEndpoints() []string { return outbound.LocalEndpoints(p.pc) }
+
 func (p *udpConn) SetReadDeadline(t time.Time) error  { return p.pc.SetReadDeadline(t) }
 func (p *udpConn) SetWriteDeadline(t time.Time) error { return p.pc.SetWriteDeadline(t) }
 

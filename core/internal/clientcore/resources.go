@@ -99,29 +99,9 @@ func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *
 	if p.Name == "" || p.Kind != "rule_set" && p.Kind != "geoip" && p.Kind != "asn" {
 		return nil, fail("invalid_params", "params", "Expected configured resource kind and name")
 	}
-	if (p.Kind == "geoip" || p.Kind == "asn") && p.Name == p.Kind {
-		// Use global shared database downloader when DB is absent or managed inside
-		// workspace databases/ or subscription-*; preserve explicit user custom local/URL paths.
-		h.mu.Lock()
-		useShared := true
-		if root, rerr := sourceJSON(h.doc); rerr == nil {
-			var opt route.GeoIPOptions
-			if json.Unmarshal(rawObject(root["kernel"])[p.Kind], &opt) == nil {
-				if opt.URL != "" {
-					useShared = false
-				} else if opt.Path != "" && opt.Path != h.sharedDBPath(p.Kind) && h.resourceDir(opt.Path) == "" {
-					useShared = false
-				}
-			}
-		}
-		h.mu.Unlock()
-		if useShared {
-			return h.refreshSharedDatabase(ctx, p.Kind)
-		}
-	}
 	h.mu.Lock()
 	s := h.server
-	if s == nil {
+	if s == nil || h.closing.Load() {
 		h.mu.Unlock()
 		return nil, fail("core_not_running", "runtime", "Core is stopped")
 	}
@@ -134,7 +114,8 @@ func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *
 	}
 	ctx, cancel := context.WithTimeout(ctx, 300*time.Second)
 	stop := context.AfterFunc(h.probeCtx, cancel)
-	stopEpoch := context.AfterFunc(h.manualCtx, cancel)
+	epoch := h.manualCtx
+	stopEpoch := context.AfterFunc(epoch, cancel)
 	if h.probeCtx.Err() != nil || h.manualCtx.Err() != nil {
 		cancel()
 	}
@@ -166,6 +147,9 @@ func (h *Host) refreshResource(ctx context.Context, raw json.RawMessage) (any, *
 		stop()
 		cancel()
 	}()
+	if target.shared {
+		return h.refreshSharedDatabase(ctx, base, s, generation, policy, epoch, target)
+	}
 	if !local {
 		return h.refreshDownloadedResource(ctx, base, s, generation, policy, target)
 	}

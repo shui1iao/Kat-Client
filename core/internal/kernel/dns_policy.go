@@ -644,6 +644,8 @@ func (d clientDirect) ListenPacket(ctx context.Context) (outbound.PacketConn, er
 // asking Resolve. Guard that path too, before physical transmission.
 type clientDirectPacket struct{ outbound.PacketConn }
 
+func (p clientDirectPacket) LocalEndpoints() []string { return outbound.LocalEndpoints(p.PacketConn) }
+
 func (p clientDirectPacket) SelectCandidate(c []netip.AddrPort) (netip.AddrPort, error) {
 	selector, ok := p.PacketConn.(interface {
 		SelectCandidate([]netip.AddrPort) (netip.AddrPort, error)

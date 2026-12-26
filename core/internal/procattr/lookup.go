@@ -67,9 +67,10 @@ func unique(rows []Row, q Query) (uint32, string) {
 	return pid, "known"
 }
 
-// Origin belongs to one accepted HTTP connection and is never shared through
+// Origin belongs to one accepted bridge connection and is never shared through
 // headers. Its TCP owner is loaded lazily once while that socket is alive.
 type Origin struct {
+	inbound      string
 	publicTarget bool
 	query        Query
 	once         sync.Once
@@ -77,7 +78,14 @@ type Origin struct {
 }
 
 func NewOrigin(source, destination net.Addr) *Origin {
-	return &Origin{query: Query{Network: "tcp", Source: Addr(source), Destination: Addr(destination)}}
+	return &Origin{inbound: "system_proxy", query: Query{Network: "tcp", Source: Addr(source), Destination: Addr(destination)}}
+}
+
+// RegisterMixedSOCKS preserves the original socket without granting resource scope.
+func RegisterMixedSOCKS(upstream, client net.Conn) net.Conn {
+	o := NewOrigin(client.RemoteAddr(), client.LocalAddr())
+	o.inbound = "socks"
+	return RegisterHTTP(upstream, o)
 }
 
 // RegisterPublicTarget binds an internal resource request to the exact live

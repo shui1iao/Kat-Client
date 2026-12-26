@@ -3,6 +3,7 @@ package route
 import (
 	"net"
 	"net/netip"
+	"runtime"
 	"strings"
 
 	"github.com/oschwald/maxminddb-golang"
@@ -110,6 +111,7 @@ func (g *geoDB) country(ip netip.Addr) string {
 		return ""
 	}
 	idx := g.table.lookup(ip)
+	runtime.KeepAlive(g)
 	if idx == 0 || int(idx) > len(g.codes) {
 		return ""
 	}

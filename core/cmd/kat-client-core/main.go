@@ -24,6 +24,19 @@ func unreturnedHeapFreeBytes() uint64 {
 	return 0
 }
 
+func sweepMemory(h *clientcore.Host, force bool) {
+	if h != nil {
+		dropped, reclaimed := h.TrimMemory()
+		if reclaimed {
+			return
+		}
+		force = force || dropped > 0
+	}
+	if force {
+		debug.FreeOSMemory()
+	}
+}
+
 func startMemoryTrimmer(ctx context.Context, host *atomic.Pointer[clientcore.Host]) {
 	go func() {
 		// Reclaim startup / rule-set parsing burst spans right after cache pin drops.
@@ -33,10 +46,7 @@ func startMemoryTrimmer(ctx context.Context, host *atomic.Pointer[clientcore.Hos
 		case <-ctx.Done():
 			return
 		case <-first.C:
-			if h := host.Load(); h != nil {
-				h.TrimMemory()
-			}
-			debug.FreeOSMemory()
+			sweepMemory(host.Load(), true)
 		}
 		tk := time.NewTicker(20 * time.Second)
 		defer tk.Stop()
@@ -50,13 +60,7 @@ func startMemoryTrimmer(ctx context.Context, host *atomic.Pointer[clientcore.Hos
 				free := unreturnedHeapFreeBytes()
 				if ticks%3 == 0 {
 					// Periodic 60s sweep: drain idle slab/relay pools and return spans.
-					dropped := 0
-					if h := host.Load(); h != nil {
-						dropped = h.TrimMemory()
-					}
-					if dropped > 0 || free > (2<<20) {
-						debug.FreeOSMemory()
-					}
+					sweepMemory(host.Load(), free > (2<<20))
 				} else if free > (4 << 20) {
 					debug.FreeOSMemory()
 				}
