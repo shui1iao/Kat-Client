@@ -274,6 +274,42 @@ struct UnverifiedReleaseId {
     tag: String,
 }
 
+// Metadata stays blocking. The executable uses async request/body futures so
+// cancellation can drop even a stalled transfer. Keep the egress policy identical.
+macro_rules! update_client {
+    ($client:expr, $transport:expr, $endpoints:expr) => {{
+        let mut builder = $client
+            .user_agent(USER_AGENT)
+            .https_only($endpoints.https_only())
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .no_proxy()
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(DOWNLOAD_SECONDS));
+        // no_proxy MUST precede this one fixed native proxy; never inherit env/WPAD/PAC.
+        if let Some(port) = $transport.port {
+            if port == 0 {
+                return Err(UpdateError::new("transport", "Kat 本地出口端口无效"));
+            }
+            let proxy_target = format!("http://127.0.0.1:{port}");
+            let proxy = if $endpoints.https_only() {
+                reqwest::Proxy::https(&proxy_target)
+            } else {
+                reqwest::Proxy::all(&proxy_target)
+            }
+            .map_err(|_| UpdateError::new("transport", "Kat 本地出口无效"))?;
+            builder = builder.proxy(proxy);
+        }
+        builder
+            .build()
+            .map_err(|_| UpdateError::new("http_client", "无法初始化更新 HTTPS 客户端"))
+    }};
+}
+
 impl UpdateChecker {
     pub fn new() -> Result<Self, UpdateError> {
         Self::make(
@@ -295,35 +331,7 @@ impl UpdateChecker {
         endpoints: Endpoints,
     ) -> Result<Self, UpdateError> {
         transport.ensure_current()?;
-        let mut builder = Client::builder()
-            .user_agent(USER_AGENT)
-            .https_only(endpoints.https_only())
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .no_proxy()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(DOWNLOAD_SECONDS));
-        // no_proxy MUST precede this one fixed native proxy; never inherit env/WPAD/PAC.
-        if let Some(port) = transport.port {
-            if port == 0 {
-                return Err(UpdateError::new("transport", "Kat 本地出口端口无效"));
-            }
-            let proxy_target = format!("http://127.0.0.1:{port}");
-            let proxy = if endpoints.https_only() {
-                reqwest::Proxy::https(&proxy_target)
-            } else {
-                reqwest::Proxy::all(&proxy_target)
-            }
-            .map_err(|_| UpdateError::new("transport", "Kat 本地出口无效"))?;
-            builder = builder.proxy(proxy);
-        }
-        let client = builder
-            .build()
-            .map_err(|_| UpdateError::new("http_client", "无法初始化更新 HTTPS 客户端"))?;
+        let client = update_client!(Client::builder(), transport, endpoints)?;
         Ok(Self {
             client,
             transport,
@@ -347,6 +355,14 @@ impl UpdateChecker {
             self.api_backoff.clone(),
             self.endpoints.clone(),
         )
+    }
+
+    /// Explicit refresh must observe replaced or withdrawn assets under the
+    /// same tag. Conditional HTTP entries still require server revalidation.
+    pub fn invalidate_bundles(&self) {
+        if let Ok(mut entries) = self.bundles.lock() {
+            entries.clear();
+        }
     }
 
     pub fn with_cancellation(mut self, cancel: Arc<std::sync::atomic::AtomicBool>) -> Self {
@@ -858,6 +874,37 @@ impl UpdateChecker {
     where
         F: FnMut(DownloadProgress) -> bool,
     {
+        // Called on a blocking worker. The local reactor owns the sockets; no
+        // detached worker can keep writing the file after cancellation returns.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|_| UpdateError::new("http_client", "无法初始化更新下载"))?;
+        let result = runtime.block_on(async {
+            tokio::select! {
+                result = self.download_asset(offer, current, destination, &mut progress) => result,
+                error = self.wait_interrupted() => Err(error),
+            }
+        });
+        // DNS resolution in the OS may outlive a dropped request, not the transfer.
+        runtime.shutdown_background();
+        result
+    }
+
+    async fn wait_interrupted(&self) -> UpdateError {
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if let Err(e) = self.ensure_current() {
+                return e;
+            }
+        }
+    }
+
+    async fn download_asset(
+        &self,
+        offer: &VerifiedOffer,
+        current: &CurrentVersions,
+        destination: &Path,
+        progress: &mut impl FnMut(DownloadProgress) -> bool,
+    ) -> Result<Downloaded, UpdateError> {
         let verified = update_manifest::verify(
             offer.manifest_bytes(),
             offer.signature_hex().as_bytes(),
@@ -878,14 +925,16 @@ impl UpdateChecker {
 
         let asset = &verified.manifest().asset;
         let dl_url = self.download_url(expected.kind, &expected.release_tag, &asset.name)?;
-        let response = self.get_download(expected.kind, &dl_url, deadline)?;
+        let response = self.get_asset(expected.kind, &dl_url, deadline).await?;
         if response.status() == StatusCode::NOT_FOUND {
             return Err(UpdateError::new(
                 "release_changed",
                 "已确认 release/资产已变化，下载中止；不会替换为其他版本",
             ));
         }
-        self.success(&response)?;
+        if response.status() != StatusCode::OK {
+            return Err(status_error(response.status(), response.headers()));
+        }
         if response.content_length().map(|n| n != asset.bytes).unwrap_or(false) {
             return Err(UpdateError::new("asset_size", "下载响应长度不等于签名资产大小"));
         }
@@ -900,26 +949,21 @@ impl UpdateChecker {
         let mut response = response;
         let mut received = 0u64;
         let mut hash = Sha256::new();
-        let mut buffer = [0u8; 64 * 1024];
         loop {
             self.checkpoint(deadline)?;
-            let count = response
-                .read(&mut buffer)
-                .map_err(|_| UpdateError::new("download_io", "更新资产读取失败"))?;
-            if count == 0 {
-                break;
-            }
+            let Some(chunk) = response.chunk().await
+                .map_err(|_| UpdateError::new("download_io", "更新资产读取失败"))? else { break };
             received = received
-                .checked_add(count as u64)
+                .checked_add(chunk.len() as u64)
                 .ok_or_else(|| UpdateError::new("asset_size", "更新资产大小溢出"))?;
             if received > asset.bytes {
                 return Err(UpdateError::new("asset_size", "更新资产超过签名大小"));
             }
             output
                 .file_mut()?
-                .write_all(&buffer[..count])
+                .write_all(&chunk)
                 .map_err(|_| UpdateError::new("cache_io", "无法写入调用方私有更新缓存"))?;
-            hash.update(&buffer[..count]);
+            hash.update(&chunk);
             if !progress(DownloadProgress {
                 received_bytes: received,
                 total_bytes: asset.bytes,
@@ -1088,12 +1132,61 @@ impl UpdateChecker {
         ))
     }
 
-    fn get_download(&self, kind: UpdateKind, initial: &str, deadline: Instant) -> Result<Response, UpdateError> {
-        let mut url = Url::parse(initial).map_err(|_| UpdateError::new("url", "内部固定 GitHub 下载 URL 无效"))?;
+    fn initial_download_url(&self, kind: UpdateKind, initial: &str) -> Result<Url, UpdateError> {
+        let url = Url::parse(initial).map_err(|_| UpdateError::new("url", "内部固定 GitHub 下载 URL 无效"))?;
         let expected_prefix = format!("{}/shui1iao/{}/releases/download/", self.endpoints.web_base(), kind.repo());
         if !initial.starts_with(&expected_prefix) {
             return Err(UpdateError::new("url", "拒绝非固定 GitHub 仓库下载请求"));
         }
+        Ok(url)
+    }
+
+    fn download_redirect(
+        &self, kind: UpdateKind, url: &Url, hop: usize, status: StatusCode, headers: &header::HeaderMap,
+    ) -> Result<Option<Url>, UpdateError> {
+        let redirect = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+        if !redirect {
+            return Ok(None);
+        }
+        if hop == MAX_REDIRECTS {
+            return Err(UpdateError::new("redirect", "GitHub 下载重定向超过跳数限制"));
+        }
+        let location = headers
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| s.len() <= 8192)
+            .ok_or_else(|| UpdateError::new("redirect", "GitHub 资产重定向无效"))?;
+        let next = url
+            .join(location)
+            .map_err(|_| UpdateError::new("redirect", "GitHub 资产重定向 URL 无效"))?;
+        if !self.allowed_download_redirect(&next, kind) {
+            return Err(UpdateError::new("redirect", "拒绝非 HTTPS 或非授权 GitHub 资产域重定向"));
+        }
+        Ok(Some(next))
+    }
+
+    async fn get_asset(&self, kind: UpdateKind, initial: &str, deadline: Instant) -> Result<reqwest::Response, UpdateError> {
+        let mut url = self.initial_download_url(kind, initial)?;
+        let client = update_client!(reqwest::Client::builder(), self.transport, self.endpoints)?;
+        for hop in 0..=MAX_REDIRECTS {
+            let response = client.get(url.clone())
+                .timeout(self.checkpoint(deadline)?)
+                .header(header::ACCEPT, "application/octet-stream")
+                .header(header::ACCEPT_ENCODING, "identity")
+                .send().await.map_err(|_| UpdateError::new("network", format!(
+                    "GitHub 更新下载请求失败或超时（{}）；未自动切换出口", self.transport.description()
+                )))?;
+            self.checkpoint(deadline)?;
+            let Some(next) = self.download_redirect(kind, &url, hop, response.status(), response.headers())? else {
+                return Ok(response);
+            };
+            url = next;
+        }
+        Err(UpdateError::new("redirect", "GitHub 重定向超过限制"))
+    }
+
+    fn get_download(&self, kind: UpdateKind, initial: &str, deadline: Instant) -> Result<Response, UpdateError> {
+        let mut url = self.initial_download_url(kind, initial)?;
         for hop in 0..=MAX_REDIRECTS {
             let response = self
                 .client
@@ -1112,25 +1205,9 @@ impl UpdateChecker {
                     )
                 })?;
             self.checkpoint(deadline)?;
-            let redirect = matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
-            if !redirect {
+            let Some(next) = self.download_redirect(kind, &url, hop, response.status(), response.headers())? else {
                 return Ok(response);
-            }
-            if hop == MAX_REDIRECTS {
-                return Err(UpdateError::new("redirect", "GitHub 下载重定向超过跳数限制"));
-            }
-            let location = response
-                .headers()
-                .get(header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-                .filter(|s| s.len() <= 8192)
-                .ok_or_else(|| UpdateError::new("redirect", "GitHub 资产重定向无效"))?;
-            let next = url
-                .join(location)
-                .map_err(|_| UpdateError::new("redirect", "GitHub 资产重定向 URL 无效"))?;
-            if !self.allowed_download_redirect(&next, kind) {
-                return Err(UpdateError::new("redirect", "拒绝非 HTTPS 或非授权 GitHub 资产域重定向"));
-            }
+            };
             url = next;
         }
         Err(UpdateError::new("redirect", "GitHub 重定向超过限制"))
@@ -1427,13 +1504,16 @@ fn rate_limit_wait(response: &Response, retry_after: Option<&str>) -> Duration {
 }
 
 fn http_error(response: &Response) -> UpdateError {
-    let retry_after = response
-        .headers()
+    status_error(response.status(), response.headers())
+}
+
+fn status_error(status: StatusCode, headers: &header::HeaderMap) -> UpdateError {
+    let retry_after = headers
         .get(header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .filter(|s| s.len() <= 128 && s.bytes().all(|b| (0x20..=0x7e).contains(&b)))
         .map(str::to_owned);
-    let status = response.status().as_u16();
+    let status = status.as_u16();
     let message = if status == 403 || status == 429 {
         format!("GitHub API 请求配额暂时受限（HTTP {status}）；请稍后重试，不能判断为已最新")
     } else {
@@ -1862,6 +1942,10 @@ mod quota_free_update_tests {
         assert_eq!(api_hits.load(Ordering::SeqCst), 0, "must never hit rate-limited api.github.com on primary path");
         assert_eq!(old_core_hits.load(Ordering::SeqCst), 0, "must skip all historical core tags below installed version");
         assert_eq!(atom_304_hits.load(Ordering::SeqCst), 2, "rounds 2 and 3 must hit Atom ETag 304 cache");
+
+        assert!(!checker.bundles.lock().unwrap().is_empty());
+        checker.invalidate_bundles();
+        assert!(checker.bundles.lock().unwrap().is_empty());
 
         // Verify tampered signature or mismatched tag is strictly rejected even on direct web path:
         let bad_sig = vec![b'0'; 128];

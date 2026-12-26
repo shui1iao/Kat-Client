@@ -1,52 +1,23 @@
 import { normalizeDesktopSettings, normalizeNetworkStatus } from './normalize';
 import {handleTrayAction,selectGroupMember,traySnapshot,type TrayAPI} from './tray';
+import {probeInterruption} from './policyProbe';
 import {connectionRates,withConnectionSnapshot} from './presentation';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { watchNetworkEvents } from './networkEvents';
 import {hydrateIcons,cachedIcon} from './iconCache';
 import {originalNames} from './names';
-import { acceptSubscription, backgroundSubscription, dueSubscriptions } from './subscription';
+import { acceptSubscription, assertSubscriptionWritable, backgroundSubscription, dueSubscriptions, releaseReview, type SubscriptionReview } from './subscription';
 import { core, hasHost, host } from './ipc';
 import { normalizeConnections, normalizePreview, normalizeSpeedHistory, normalizeStatus } from './normalize';
 import { errorText, isMutationUncertain, subscriptionFailureText } from '../lib/errors';
 import { updatePreferences } from './daily';
 import { DocumentSession } from './session';
 import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
+import { ReadLane, RATE_BEAT_MS, closedLimit, expired, mergeFine } from './realtime';
+export { RATE_BEAT_MS };
 type Sample = SpeedSample;
-function mergeSamples(base: readonly Sample[], incoming: readonly Sample[], now: number, windowMs: number, maxCount: number): Sample[] {
-  const cutoff = now - windowMs, future = now + 35000;
-  const combined: Sample[] = [];
-  for (const s of base) if (s.at > cutoff && s.at <= future) combined.push(s);
-  for (const s of incoming) if (s.at > cutoff && s.at <= future) combined.push(s);
-  if (combined.length === 0) return [];
-  combined.sort((a, b) => a.at - b.at);
-  const dedup: Sample[] = [];
-  for (const s of combined) {
-    const prev = dedup[dedup.length - 1];
-    if (prev && s.at - prev.at < 500) {
-      dedup[dedup.length - 1] = s;
-    } else {
-      dedup.push(s);
-    }
-  }
-  return dedup.length > maxCount ? dedup.slice(dedup.length - maxCount) : dedup;
-}
-function appendSample(old: readonly Sample[], sample: Sample, now = sample.at, windowMs = 3600000, maxCount = 1801): Sample[] {
-  const cutoff = now - windowMs, keepLast = sample.at > cutoff ? 1 : 0;
-  let count = keepLast, start = old.length;
-  while (start > 0 && count < maxCount) {
-    start--;
-    if (old[start].at > cutoff) count++;
-  }
-  const out = new Array<Sample>(count);
-  let w = 0;
-  for (let i = start; i < old.length; i++) {
-    if (old[i].at > cutoff) out[w++] = old[i];
-  }
-  if (keepLast) out[w] = sample;
-  return out;
-}
 const MAIN_WINDOW_HIDDEN_EVENT = 'main-window-hidden';
 export const MAIN_WINDOW_SHOWN_EVENT = 'kat-main-window-shown';
 export function applyMainWindowHidden(hidden: unknown, root: { dataset?: DOMStringMap | Record<string, string | undefined> } | null = typeof document !== 'undefined' ? document.documentElement : null) {
@@ -160,12 +131,11 @@ export function useWindowPoll(enabled: boolean, intervalMs: number, task: () => 
     };
   }, [enabled, intervalMs]);
 }
-export function useClient() {
+export function useClient(connectionsVisible = false) {
   useMainWindowHidden();
   const [, redraw] = useState(0);
   const [status, setStatus] = useState<CoreStatus | null>(null);
   const statusRef = useRef<CoreStatus | null>(null);
-  statusRef.current = status;
   // Process reachability is separate from a healthy core's stopped engine.
   const coreReachable = useRef(false);
   const [desktop, setDesktop] = useState<DesktopSettingsReply | null>(null);
@@ -180,16 +150,29 @@ export function useClient() {
   const [selections,setSelections]=useState<Record<string,{member:string;unpin:boolean;id:number}>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [connectionSpeeds,setConnectionSpeeds]=useState<Record<number,number|null>>({});
-  const lastConnections=useRef<{at:number;items:CoreStatus['connections']['items']}|null>(null);
-  const [samples, setSamples] = useState<Sample[]>(() => Array.isArray((globalThis as any).__KAT_INITIAL_SAMPLES) ? (globalThis as any).__KAT_INITIAL_SAMPLES : []);
-  const [speedHistory, setSpeedHistory] = useState<SpeedHistoryReply>(() => ({
-    fine: Array.isArray((globalThis as any).__KAT_INITIAL_SAMPLES) ? (globalThis as any).__KAT_INITIAL_SAMPLES : [],
-    coarse: [],
-  }));
+  const [connectionSnapshot, setConnectionSnapshot] = useState<ConnectionsReply | null>(null);
+  const [connectionError, setConnectionError] = useState('');
+  const lastConnections = useRef<Parameters<typeof connectionRates>[0]>(null);
+  const showConnections = useRef(connectionsVisible);
+  showConnections.current = connectionsVisible;
+  const [closedReady, setClosedReady] = useState(false);
+  const [checkingConnections, setCheckingConnections] = useState(false);
+  const [networkStale, setNetworkStale] = useState(false);
+  const [rateStale, setRateStale] = useState(false);
+  const [rateAt, setRateAt] = useState(Date.now);
+  const [samples, setSamples] = useState<Sample[]>(() =>
+    normalizeSpeedHistory({fine: (globalThis as any).__KAT_INITIAL_SAMPLES}).fine.sort((a, b) => a.at - b.at));
+  const [coarse, setCoarse] = useState<Sample[]>([]);
+  const speedHistory = useMemo(() => ({ fine: samples.filter(x => x.at > rateAt - 310000), coarse }), [samples, coarse, rateAt]);
+  const pendingHistory = useRef<SpeedHistoryReply | null>(null);
+  const historyReads = useRef(new ReadLane());
   const lastSpeedSync = useRef(0);
   const [kernelRestarting,setKernelRestarting]=useState(false);
   const [appRestarting,setAppRestarting]=useState(false);
-  const [quitCleanupPending,setQuitCleanupPending]=useState(false);
+  const [quitWaiting,setQuitCleanupPending]=useState(false);
+  const [quitApproved,setQuitApproved]=useState(false);
+  const quitting=useRef(false);
+  const quitCleanupPending=quitApproved || quitWaiting;
   const appRestartingRef=useRef(false);
   const [legacyNotices,setLegacyNotices]=useState<Record<string,string>>({});
  const [probingAll,setProbingAll]=useState(false);
@@ -201,21 +184,22 @@ export function useClient() {
   if(!coreReachable.current)return;
   const now=Date.now();
   if(!force && now - lastSpeedSync.current < 5000)return;
-  lastSpeedSync.current=now;
-  try{
-   const r=normalizeSpeedHistory(await core<unknown>('traffic.speed_history'));
-   if(!mounted.current)return;
-   const t=Date.now();
-   setSpeedHistory(old=>{
-    const fineLast = r.fine.length > 0 ? r.fine[r.fine.length - 1].at : 0;
-    const liveFineTail = fineLast > 0 ? old.fine.filter(x => x.at > fineLast + 500) : old.fine;
-    return {
-     fine: mergeSamples(r.fine, liveFineTail, t, 310000, 360),
-     coarse: mergeSamples([], r.coarse, t, 12 * 3600000 + 60000, 1500),
-    };
-   });
-   setSamples(old=>mergeSamples(old, r.fine, t, 12 * 3600000, 21601));
-  }catch{/* older core without traffic.speed_history falls back to in-memory samples */}
+  await historyReads.current.poll(async () => {
+    lastSpeedSync.current=now;
+    const request=historyReads.current.begin(), life=lifetime.current;
+    try {
+      const r = normalizeSpeedHistory(await core<unknown>('traffic.speed_history'));
+      // Range changes stage results; only the display clock moves the chart.
+      if (active(life) && historyReads.current.accept(request)) pendingHistory.current = r;
+    } catch { /* older core: retain recorded samples, never chart its smoothed rate */ }
+  });
+ }
+ function publishHistory(at: number, point?: Sample) {
+   const history = pendingHistory.current;
+   pendingHistory.current = null;
+   setRateAt(at);
+   if (history) setCoarse(history.coarse.filter(x => x.at > at - 12 * 3600000 - 60000 && x.at <= at).sort((a,b) => a.at - b.at));
+   setSamples(old => mergeFine(old, history?.fine ?? [], point, at));
  }
  const [subscriptionNotices,setSubscriptionNotices]=useState<Record<string,string>>({});
   const subscriptionPause=useRef(0),subscriptionAttempts=useRef(new Map<string,number>());
@@ -229,57 +213,231 @@ export function useClient() {
   const reportOperationError=(e:unknown)=>{const text=errorText(e);setErrorState(text);setErrorQueue(q=>[...q,text]);};
  const dismissError=()=>{setErrorState('');setErrorQueue(q=>q.slice(1));};
   const subscriptionTail=useRef<Promise<unknown>>(Promise.resolve());
-  const [subscriptionReviews,setSubscriptionReviews]=useState<Record<string,{preview:SubscriptionPreview;revision:number}>>({});
-  const reviewRef=useRef(subscriptionReviews);reviewRef.current=subscriptionReviews;
+  const [subscriptionReviews,setSubscriptionReviews]=useState<Record<string,SubscriptionReview>>({});
+  const reviewRef=useRef(subscriptionReviews);
 
-  const statusRequest = useRef(0), networkRequest = useRef(0);
+  const statusReads = useRef(new ReadLane()), networkReads = useRef(new ReadLane());
+  const listReads = useRef(new ReadLane());
+  const statusAt = useRef<number | null>(Date.now()), networkAt = useRef<number | null>(Date.now());
   const memoryDisplay = useRef<MemoryDisplayState>({ value: null, at: 0, pid: null });
   const reconciliation = useRef<Promise<void> | null>(null);
   const active = (life: number) => mounted.current && lifetime.current === life;
   const observeUncertain = (e: unknown, revision = doc.revision) => { if (isMutationUncertain(e)) doc.markUncertain(revision); };
   function stabilizeMemory(s: CoreStatus): CoreStatus {
+    // Publication already happens on the 2s clock, including after sleep.
     const next = nextMemoryDisplay(memoryDisplay.current, s, Date.now());
     memoryDisplay.current = next.state;
     return next.status;
   }
-  async function refreshStatus() {
-    const request=++statusRequest.current, life=lifetime.current;let s:CoreStatus;
-    try {
-      s=normalizeStatus(await core<unknown>('status'));
-      if(s.runtime.state==='running'){
-        if(!coreReachable.current&&active(life)&&request===statusRequest.current){coreReachable.current=true;setStatus(stabilizeMemory(s));}
-        try { s=withConnectionSnapshot(s,normalizeConnections(await core<ConnectionsReply>('connections.list',{closed_limit:1}))); }
-        catch(e) {
-          if(active(life)&&request===statusRequest.current)observeUncertain(e);
-          // A supplemental connection read is not the runtime/measurement
-          // snapshot. Reconfirm actual status rather than clearing valid probes
-          // or retaining an old Running value if the core really stopped/exited.
-          s=normalizeStatus(await core<unknown>('status'));
-        }
-      }
-    } catch(e) { if(active(life)&&request===statusRequest.current){observeUncertain(e);coreReachable.current=false;memoryDisplay.current={value:null,at:0,pid:null};setStatus(null);const text=errorText(e);setStatusError(old=>old===text?old:text);}throw e; }
-    if(!active(life)||request!==statusRequest.current)return s;
-    const next={at:Date.now(),items:s.runtime.state==='running'?s.connections.items:[]};
-    const nextRates=connectionRates(lastConnections.current,next);
-    setConnectionSpeeds(old=>Object.keys(old).length===0&&Object.keys(nextRates).length===0?old:nextRates);lastConnections.current=next;
-    const reconnected = !coreReachable.current;
-    coreReachable.current=true;
-    s=stabilizeMemory(s);
-    setStatus(s);
-    setStatusError(old=>old?'':old);
-    if (s.runtime.state === 'running' && s.traffic?.down_rate != null && s.traffic?.up_rate != null) {
-      const now = Date.now();
-      const point = { at: now, down: s.traffic.down_rate!, up: s.traffic.up_rate! };
-      setSamples(old => appendSample(old, point, now, 12 * 3600000, 21601));
-      setSpeedHistory(old => ({
-        fine: appendSample(old.fine, point, now, 310000, 360),
-        coarse: old.coarse,
-      }));
+  // Metadata, rate and connection reads settle independently. Only the beat
+  // consumes the two pending slots, including after a save, probe or close.
+  const rateApplied = useRef(0), measuredAt = useRef(0);
+  const pendingRate = useRef<{ at: number; status: CoreStatus } | null>(null);
+  const pendingList = useRef<{ at: number; list: ConnectionsReply; full: boolean } | null>(null);
+  const statusSource = useRef<DocumentSource | null>(null);
+  const connectionsRef = useRef<ConnectionsReply | null>(null);
+  const listAt = useRef<number | null>(null), canClose = useRef(false);
+  function commitStatus(next: CoreStatus | null) {
+    statusRef.current = next;
+    setStatus(next);
+  }
+  function staleConnections() {
+    // Keep the last snapshot for a paused/hovered table, never as live data.
+    pendingList.current = null;
+    lastConnections.current = null;
+    listAt.current = null;
+    canClose.current = false;
+    setCheckingConnections(false);
+    setConnectionError('连接数据已过期，刷新前无法断开连接');
+    setConnectionSpeeds({});
+  }
+  function resetRates(request: number, keepSnapshot = false) {
+    pendingRate.current = null;
+    rateApplied.current = request;
+    measuredAt.current = Date.now();
+    setRateStale(false);
+    listReads.current.invalidate();
+    staleConnections();
+    if (!keepSnapshot) {
+      connectionsRef.current = null;
+      setConnectionSnapshot(null);
+      setClosedReady(false);
+      setConnectionError('');
     }
-    if (reconnected) void refreshSpeedHistory(true);
+  }
+  function unavailable(reason: string, request: number) {
+    statusAt.current = null;
+    coreReachable.current = false;
+    memoryDisplay.current = {value:null,at:0,pid:null};
+    commitStatus(null);
+    resetRates(request, true);
+    setStatusError(reason);
+  }
+  function readConnections() {
+    if (statusRef.current?.runtime.state !== 'running' || mainWindowHidden()) return;
+    void listReads.current.poll(async () => {
+      const request = listReads.current.begin(), life = lifetime.current, start = Date.now();
+      const limit = closedLimit(showConnections.current, mainWindowHidden());
+      try {
+        const raw = await core<ConnectionsReply>('connections.list', { closed_limit: limit });
+        if (!raw || !Object.hasOwn(raw, 'active') || (raw.active !== null && !Array.isArray(raw.active))) throw Error('CORE_REPLY_INVALID');
+        const list = normalizeConnections(raw);
+        const at = list.sampled_at ?? start;
+        if (expired(at, Date.now())) throw Error('CORE_TIMEOUT');
+        if (!active(life) || !listReads.current.accept(request)) return;
+        pendingList.current = { at, list, full: limit > 1 };
+        // Do not use the previous instance's capability before publication.
+        if (connectionsRef.current?.connection_instance !== list.connection_instance) {
+          canClose.current = false;
+          setCheckingConnections(true);
+        }
+      } catch (e) {
+        if (!active(life) || !listReads.current.accept(request)) return;
+        observeUncertain(e);
+        staleConnections();
+        const current = statusRef.current;
+        if (current) commitStatus({ ...current, connections: { active: null, items: [] } });
+      }
+    });
+  }
+  async function closeConnections(target: { connection_instance: string; ids: number[] }) {
+    const life = lifetime.current;
+    if (!canClose.current || statusAt.current === null || expired(statusAt.current, Date.now()) ||
+        listAt.current === null || expired(listAt.current, Date.now()) ||
+        !target.connection_instance || target.connection_instance !== connectionsRef.current?.connection_instance ||
+        !target.ids?.length) throw Error('CORE_NOT_READY');
+    await core('connections.close', { connection_instance: target.connection_instance, ids: target.ids });
+    if (!active(life) || statusRef.current?.runtime.state !== 'running' ||
+        connectionsRef.current?.connection_instance !== target.connection_instance) return;
+    // Never reconstruct a group from a subset of IDs. Fence all pre-close
+    // responses and read back actual rows, preserving unrelated baselines.
+    listReads.current.invalidate();
+    pendingList.current = null;
+    canClose.current = false;
+    setCheckingConnections(true);
+    readConnections();
+  }
+  const refreshStatus = () => readStatus(false);
+  async function readStatus(tick: boolean): Promise<CoreStatus> {
+    const request = statusReads.current.begin(), life = lifetime.current, at = Date.now(), source = doc.source;
+    let s: CoreStatus;
+    try {
+      s = normalizeStatus(await core<unknown>('status'));
+      if (expired(at, Date.now())) throw Error('CORE_TIMEOUT');
+    } catch (e) {
+      if (active(life) && statusReads.current.accept(request)) {
+        observeUncertain(e);
+        unavailable(errorText(e), request);
+      }
+      throw e;
+    }
+    if (!active(life)) return s;
+    const previous = statusRef.current;
+    const running = s.runtime.state === 'running';
+    if (statusReads.current.accept(request)) {
+      statusAt.current = at;
+      statusSource.current = source;
+      const reconnected = !coreReachable.current;
+      coreReachable.current = true;
+      setStatusError('');
+      const fresh = running && (previous?.runtime.state !== 'running' ||
+        (s.runtime.pid != null && previous.runtime.pid != null && s.runtime.pid !== previous.runtime.pid) ||
+        (s.runtime.uptime_ms != null && previous.runtime.uptime_ms != null && s.runtime.uptime_ms < previous.runtime.uptime_ms));
+      if (fresh || previous?.runtime.state !== s.runtime.state) {
+        resetRates(request, reconnected && running && !!connectionsRef.current);
+        if (running) listAt.current = at;
+      }
+      const held = fresh ? null : previous;
+      if (fresh) memoryDisplay.current = { value: null, at: 0, pid: null };
+      commitStatus(running ? {
+        ...s, connections: held?.connections ?? s.connections,
+        runtime: { ...s.runtime, memory_bytes: held?.runtime.memory_bytes ?? null },
+        traffic: { ...s.traffic, rate_sample: held?.traffic.rate_sample,
+          down_rate: held?.traffic.down_rate ?? null, up_rate: held?.traffic.up_rate ?? null },
+      } : stabilizeMemory(s));
+      if (fresh) readConnections();
+      if (reconnected) void refreshSpeedHistory(true);
+    }
+    if (tick && running && request >= rateApplied.current && statusRef.current?.runtime.state === 'running') {
+      rateApplied.current = request;
+      pendingRate.current = { at, status: s };
+    }
     return s;
   }
-  async function refreshNetwork() { const request=++networkRequest.current,life=lifetime.current;try { const n=normalizeNetworkStatus(await host<unknown>('network_status'));if(active(life)&&request===networkRequest.current)setNetwork(n);return n; } catch(e) { if(active(life)&&request===networkRequest.current){observeUncertain(e);setNetwork(null);}throw e; } }
+  async function refreshNetwork() {
+    const request = networkReads.current.begin(), life = lifetime.current, at = Date.now();
+    try {
+      const raw = await host<NetworkStatus>('network_status');
+      if (!raw?.system_proxy || !raw.tun) throw Error('CORE_REPLY_INVALID');
+      const n = normalizeNetworkStatus(raw);
+      if (expired(at, Date.now())) throw Error('CORE_TIMEOUT');
+      if (active(life) && networkReads.current.accept(request)) {
+        networkAt.current = at;
+        setNetworkStale(false);
+        setNetwork(n);
+      }
+      return n;
+    } catch (e) {
+      if (active(life) && networkReads.current.accept(request)) {
+        observeUncertain(e);
+        networkAt.current = null;
+        setNetwork(null);
+        setNetworkStale(true);
+      }
+      throw e;
+    }
+  }
+  function checkFreshness(now: number) {
+    if (statusAt.current !== null && expired(statusAt.current, now)) {
+      unavailable('运行数据已过期，正在重试', rateApplied.current);
+    }
+    if (networkAt.current !== null && expired(networkAt.current, now)) {
+      networkAt.current = null;
+      setNetwork(null);
+      setNetworkStale(true);
+    }
+  }
+  function publish(now: number) {
+    checkFreshness(now);
+    const reading = pendingRate.current, snapshot = pendingList.current;
+    pendingRate.current = null;
+    pendingList.current = null;
+    let next = statusRef.current;
+    if (next?.runtime.state !== 'running') { publishHistory(now); return; }
+    const traffic = reading?.status.traffic;
+    const point = traffic?.rate_sample;
+    if (reading) measuredAt.current = point?.at ?? reading.at;
+    const stale = expired(measuredAt.current, now);
+    setRateStale(stale);
+    if (reading || stale) {
+      next = stabilizeMemory({ ...next,
+        runtime: { ...next.runtime, memory_bytes: reading?.status.runtime.memory_bytes ?? null },
+        traffic: { ...next.traffic, rate_sample: stale ? null : point,
+          down_rate: stale ? null : traffic?.down_rate ?? null,
+          up_rate: stale ? null : traffic?.up_rate ?? null },
+      });
+    }
+    if (snapshot && !expired(snapshot.at, now)) {
+      const { list, at, full } = snapshot;
+      const sample = { at, instance: list.connection_instance, items: list.active };
+      const baseline = lastConnections.current;
+      setConnectionSpeeds(connectionRates(baseline && !expired(baseline.at, at) ? baseline : null, sample));
+      lastConnections.current = sample;
+      listAt.current = at;
+      connectionsRef.current = list;
+      canClose.current = true;
+      setConnectionSnapshot(list);
+      setClosedReady(full);
+      setConnectionError('');
+      setCheckingConnections(false);
+      next = withConnectionSnapshot(next, list);
+    } else if (listAt.current !== null && expired(listAt.current, now)) {
+      staleConnections();
+      next = { ...next, connections: { active: null, items: [] } };
+    }
+    commitStatus(next);
+    publishHistory(now, point ?? undefined);
+  }
   // Shared by the existing poll and reconnect. Only a stable public get may
   // release this local gate; status/diagnostics and ordinary refreshes cannot.
   async function reconcileAccepted() {
@@ -291,7 +449,8 @@ export function useClient() {
       if(!active(life)||!doc.uncertain||version!==doc.uncertainVersion)return;
       if(!doc.reconcileAccepted(reply))throw new Error('CORE_MUTATION_UNCERTAIN');
       // Invalidate older polling before refreshing the newly reconciled runtime.
-      statusRequest.current++;networkRequest.current++;
+      rateApplied.current = statusReads.current.invalidate(); networkReads.current.invalidate();
+      pendingRate.current = null;
       try { await refreshStatus(); } catch { /* ordered refresh owns failure projection */ }
       if(!active(life))return;
       try { await refreshNetwork(); } catch { /* ordered refresh owns failure projection */ }
@@ -301,11 +460,18 @@ export function useClient() {
     try { await pending; } finally { if(reconciliation.current===pending)reconciliation.current=null; }
   }
   async function run(key: string, task: () => Promise<unknown>, onError?: (e:unknown)=>void): Promise<boolean> {
-    if (!mounted.current || jobs.current.has(key) || doc.installing || appRestartingRef.current) return false;
+    if (!mounted.current || jobs.current.has(key) || doc.installing || appRestartingRef.current || quitting.current) return false;
     const life=lifetime.current,revision=doc.revision;
     jobs.current.add(key); if(active(life)){setBusy(new Set(jobs.current));setError('');}
     try { await task(); return true; }
-    catch (e) { if(active(life)){observeUncertain(e,revision);if(onError)onError(e);else setError(errorText(e));} return false; }
+    catch (e) {
+      if (active(life)) {
+        observeUncertain(e, revision);
+        if (doc.uncertain) void reconcileAccepted().catch(() => { /* retry on the existing poll */ });
+        if (onError) onError(e); else setError(errorText(e));
+      }
+      return false;
+    }
     finally { jobs.current.delete(key);if(active(life))setBusy(new Set(jobs.current)); }
   }
   async function refreshDesktop() { const life=lifetime.current;try { const r=normalizeDesktopSettings(await host<unknown>('desktop_settings_get'));if(active(life))setDesktop(r);return r; } catch(e) { if(active(life)){observeUncertain(e);setDesktop(null);}throw e; } }
@@ -334,7 +500,7 @@ export function useClient() {
        setErrorState('');
        for(const p of [...(doc.source?.kernel.providers??[])]){if(!active(life))break;await migrateOne(p.name);}
        await refreshStatus();
-       await Promise.all([refreshSubscriptionResults(), refreshSpeedHistory(true)]);
+       await refreshSubscriptionResults();
       }
     },e=>{
       if(active(life)){
@@ -347,11 +513,11 @@ export function useClient() {
     mounted.current=true;
     if (hasHost()) {
       void refreshDesktop().catch(e=>{if(mounted.current)setErrorState(errorText(e));});
-      void refreshNetwork().catch(e=>{if(mounted.current)setErrorState(errorText(e));});
+      void networkReads.current.poll(refreshNetwork).catch(() => {});
     }
     void connect();
     if (!hasHost()) return () => { mounted.current=false;lifetime.current++; };
-    let live = true, polling = false, burstTimer = 0, burstTicks = 0;
+    let live = true, burstTimer = 0, burstTicks = 0;
     const needsStartupBurst = (s: CoreStatus | null): boolean => {
       if (!s) return burstTicks < 10;
       if (s.runtime.state === 'starting') return burstTicks < 25;
@@ -369,41 +535,73 @@ export function useClient() {
       burstTimer = window.setTimeout(async () => {
         if (!live) return;
         burstTicks++;
-        if (!needsStartupBurst(statusRef.current)) return;
-        if (!polling) {
-          polling = true;
-          try {
-            await Promise.allSettled([refreshStatus(), burstTicks <= 4 ? refreshNetwork() : Promise.resolve()]);
-            if (live && coreReachable.current && doc.saved === null && !jobs.current.has('connect')) void connect();
-          } finally {
-            polling = false;
-          }
-        }
+        if (!needsStartupBurst(statusRef.current) || mainWindowHidden()) return;
+        if (jobs.current.has('connect')) { scheduleBurst(); return; }
+        await Promise.allSettled([statusReads.current.poll(refreshStatus), burstTicks <= 4 ? networkReads.current.poll(refreshNetwork) : Promise.resolve()]);
+        if (live && coreReachable.current && doc.saved === null && !jobs.current.has('connect')) void connect();
         if (live && needsStartupBurst(statusRef.current)) scheduleBurst();
       }, 200);
     };
     scheduleBurst();
     let lastPoll = 0;
-    const poll = async (force = false) => {
-      if (!live || polling) return;
-      // Hidden to tray: keep a slow heartbeat (tray snapshot, recovery) instead
-      // of the 2 s foreground poll; showing the window refreshes at once.
-      if (!force && mainWindowHidden() && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
-      polling = true; lastPoll = Date.now();
-      try {
-        await Promise.allSettled([refreshStatus(), refreshNetwork()]);
-        if(!live)return;
-        // Do not await the get: normal read-only polling continues while it is in flight.
-        if(live&&coreReachable.current&&doc.uncertain)void reconcileAccepted().catch(()=>{ /* keep gate and draft; next existing poll may read again */ });
-        else if(live&&coreReachable.current&&doc.saved===null&&!jobs.current.has('connect'))void connect();
-      } finally { polling = false; }
+    const poll = (force = false) => {
+      if (!live) return;
+      const hidden = mainWindowHidden();
+      if (!force && hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
+      lastPoll = Date.now();
+      void networkReads.current.poll(refreshNetwork).catch(() => {});
+      void statusReads.current.poll(async () => {
+        await readStatus(!hidden);
+        if (!live || !coreReachable.current) return;
+        if (doc.uncertain) void reconcileAccepted().catch(() => { /* retry on next poll */ });
+        else if (doc.saved === null && !jobs.current.has('connect')) void connect();
+      }).catch(() => { /* status owns failure projection */ });
+      readConnections();
+      if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
     };
-    const id = setInterval(() => { void poll(); if (!mainWindowHidden() && Date.now() - lastSpeedSync.current >= 30000) void refreshSpeedHistory(); }, 2000);
-    const shown = () => { if (!mainWindowHidden()) { void poll(true); void refreshSpeedHistory(true); } };
+    // Prefetch in parallel. A delayed IPC never moves the publication clock.
+    const prefetch = () => window.setTimeout(() => poll(), RATE_BEAT_MS / 2);
+    let nextRead = prefetch();
+    const beat = () => {
+      if (!mainWindowHidden()) publish(Date.now());
+      window.clearTimeout(nextRead);
+      nextRead = prefetch();
+    };
+    const id = setInterval(beat, RATE_BEAT_MS);
+    const shown = () => {
+      if (mainWindowHidden()) return;
+      const now = Date.now();
+      checkFreshness(now);
+      // A hidden heartbeat may have refreshed metadata but not the display.
+      let current = statusRef.current;
+      if (current?.runtime.state === 'running') {
+        if (expired(measuredAt.current, now)) {
+          setRateStale(true);
+          current = { ...current, runtime: { ...current.runtime, memory_bytes: null },
+            traffic: { ...current.traffic, rate_sample: null, down_rate: null, up_rate: null } };
+        }
+        if (listAt.current !== null && expired(listAt.current, now)) {
+          staleConnections();
+          current = { ...current, connections: { active: null, items: [] } };
+        }
+        commitStatus(current);
+      }
+      poll(true);
+    };
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
     document.addEventListener('visibilitychange', shown);
-    return () => { live = false;mounted.current=false;lifetime.current++;statusRequest.current++;networkRequest.current++;window.clearTimeout(burstTimer);clearInterval(id);window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);document.removeEventListener('visibilitychange', shown); };
+    return () => {
+      live = false; mounted.current = false; lifetime.current++;
+      window.clearTimeout(burstTimer); window.clearTimeout(nextRead); clearInterval(id);
+      pendingRate.current = null; pendingList.current = null; pendingHistory.current = null;
+      window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
+      document.removeEventListener('visibilitychange', shown);
+    };
   }, []);
+  useEffect(() => {
+    if (connectionsVisible && hasHost()) readConnections();
+    else setClosedReady(false);
+  }, [connectionsVisible]);
   useEffect(()=> {
     if (!hasHost()) return;
     return watchNetworkEvents(listen, setError, () => { void refreshNetwork().catch(()=>{});void refreshStatus().then(()=>{if(mounted.current&&doc.saved===null&&!jobs.current.has('connect'))void connect();}).catch(()=>{}); },setKernelRestarting,setQuitCleanupPending);
@@ -456,6 +654,15 @@ export function useClient() {
   const probingNames=new Set<string>(probeAllProgress?.names);for(const k of Object.keys(probeGroupProgress))for(const n of probeGroupProgress[k]?.names??[])probingNames.add(n);
   const memberProbing=(name:string)=>busy.has('probe.node:'+name)||probingNames.has(name);
   const probeLocked=status?.runtime.state!=='running'||!!probeAllProgress||doc.installing||kernelRestarting||appRestarting;
+  // An interrupted request isn't a node sample. Keep its feedback visible
+  // until a retry or a newer observation; do not rewrite core health or latency.
+  const [interruptions, setInterruptions] = useState(new Map<string, {text:string; at:string}>());
+  useEffect(() => { setInterruptions(old => old.size ? new Map() : old); }, [doc.source, status?.runtime.state, status?.runtime.pid]);
+  const nodeProbeFeedback = (name:string, measuredAt?:string|null) => {
+    const issue = interruptions.get(name);
+    if (!issue || (measuredAt && Date.parse(measuredAt) > Date.parse(issue.at))) return;
+    return issue.text;
+  };
   const probe = (kind: 'node' | 'group', name: string) => run(`probe.${kind}:${name}`, async () => {
     if(kind==='group'){
       const admitted=await core<{id:string}>('probe.group',{name});
@@ -470,8 +677,20 @@ export function useClient() {
         await new Promise(resolve=>window.setTimeout(resolve,250));
       }
     }else{
-      await core<ProbeResult>('probe.node',{name});
+      const source = doc.source;
+      const result = await core<ProbeResult>('probe.node',{name});
+      const text = probeInterruption(result);
+      if (mounted.current && source === doc.source && result.name === name) {
+        setInterruptions(old => {
+          if (!text && !old.has(name)) return old;
+          const next = new Map(old);
+          if (text) next.set(name, {text, at: result.at});
+          else next.delete(name);
+          return next;
+        });
+      }
       await refreshStatus();
+      if (text) throw new Error(`${text}，未取得新的节点延迟`);
     }
   },reportOperationError);
   // Optional existing-layout cancel action: an old ID can never cancel a newer
@@ -491,38 +710,82 @@ export function useClient() {
     try { await refreshNetwork(); } catch(e) { if(!failure)failure=e; }
     if(failure)throw failure;
   });
-  // A download occupies only its own subscription job, not the document or
-  // network controls. Core's single staged candidate is serialized separately.
-  async function startSubscription(params:Record<string,unknown>,key:string,automatic=false,onFailure?:(text:string)=>boolean,confirm=false){
-   if(automatic&&!coreReachable.current)return;
-   let skippedUnavailable=false;
-   let result:{done?:boolean;confirmation?:{preview:SubscriptionPreview;revision:number};error?:string}|undefined;
-   await run('subscription:'+key,async()=>{
-    const work=subscriptionTail.current.then(async()=>{
-     if(automatic&&!coreReachable.current){skippedUnavailable=true;return;}
-     const approved=confirm?reviewRef.current[key]:undefined;
-     const r=await backgroundSubscription(doc,{preview:async p=>normalizePreview(await core<unknown>('subscription.preview',p)),cancel:token=>core('subscription.cancel',{token})},params,approved);
-     result=r;
-     setSubscriptionReviews(old=>{const n={...old};if(r.confirmation)n[key]=r.confirmation;else delete n[key];return n;});
-     setSubscriptionNotices(old=>{const n={...old};if(r.confirmation)n[key]='订阅变化需要确认；请点击编辑查看';else delete n[key];return n;});
-     if(r.done){try{await refreshStatus();await refreshNetwork();}catch{/* actual state poll recovers */}}
+  function clearSubscriptionReview(key: string, review = reviewRef.current[key]) {
+    if (!review) return;
+    const token = releaseReview(review);
+    if (token) void core('subscription.cancel', {token}).catch(() => {});
+    if (reviewRef.current[key] !== review) return;
+    const next = {...reviewRef.current};
+    delete next[key];
+    reviewRef.current = next;
+    setSubscriptionReviews(next);
+    setSubscriptionNotices(old => {
+      if (!old[key]?.includes('订阅变化需要确认')) return old;
+      const n = {...old}; delete n[key]; return n;
     });
-    subscriptionTail.current=work.catch(()=>{});await work;
-   },e=>{const text=subscriptionFailureText(e);result={error:text};setSubscriptionNotices(old=>({...old,[key]:text}));if(!automatic){if((e as any)?.code==='invalid_params'&&onFailure?.(text))return;showSubscriptionFailure(e);}});
-   if(skippedUnavailable)return result;
-   subscriptionAttempts.current.set(key,Date.now()/1000);
-   await refreshSubscriptionResults();
-   return result;
   }
-  const clearSubscriptionReview=(key:string)=>{const r=reviewRef.current[key];if(r?.preview.token)void core('subscription.cancel',{token:r.preview.token}).catch(()=>{});const next={...reviewRef.current};delete next[key];reviewRef.current=next;setSubscriptionReviews(old=>{const n={...old};delete n[key];return n;});if(r)setSubscriptionNotices(old=>{if(!old[key]?.includes('订阅变化需要确认'))return old;const n={...old};delete n[key];return n;});};
-  useEffect(()=>{
-   if(!hasHost())return;
-   const timer=setInterval(()=>{
-    if(!mounted.current||!coreReachable.current||appRestartingRef.current||subscriptionPause.current||doc.editing||doc.saved===null||doc.installing||doc.uncertain)return;
-    const now=Date.now()/1000,sub=dueSubscriptions(doc.source,now,subscriptionAttempts.current,subscriptionResultsRef.current,jobs.current)[0];if(!sub)return;
-    void startSubscription({id:sub.id,download_mode:sub.download_mode??'auto',full_only:true},sub.id,true);
-   },30000);return()=>clearInterval(timer);
-  },[]);
+  // New imports belong to their initiating window, never to a shared 'new'
+  // approval. Existing subscriptions may also have an unattended review.
+  async function startSubscription(params: Record<string, unknown>, key: string, automatic = false,
+    onFailure?: (text: string) => boolean, approved?: SubscriptionReview) {
+    if (automatic && !coreReachable.current) return;
+    const request = structuredClone(params);
+    let result: {done?: boolean; confirmation?: SubscriptionReview; error?: string} | undefined;
+    await run('subscription:' + key, async () => {
+      const work = subscriptionTail.current.then(async () => {
+        const pending = reviewRef.current[key];
+        if (automatic && (!coreReachable.current || pending || subscriptionPause.current || doc.editing || doc.uncertain)) return;
+        if (pending && pending !== approved) {
+          result = {confirmation: pending};
+          return;
+        }
+        const r = await backgroundSubscription(doc, {
+          preview: async p => normalizePreview(await core<unknown>('subscription.preview', p)),
+          cancel: token => core('subscription.cancel', {token}),
+        }, request, approved);
+        result = r;
+        if (approved) clearSubscriptionReview(key, approved);
+        if (r.confirmation && request.id) {
+          const next = {...reviewRef.current, [key]: r.confirmation};
+          reviewRef.current = next;
+          setSubscriptionReviews(next);
+          setSubscriptionNotices(old => ({...old, [key]: '订阅变化需要确认；请点击编辑查看'}));
+        } else if (request.id) {
+          setSubscriptionNotices(old => { const n = {...old}; delete n[key]; return n; });
+        }
+        if (r.done) {
+          try { await refreshStatus(); await refreshNetwork(); } catch { /* actual state poll recovers */ }
+        }
+      });
+      subscriptionTail.current = work.catch(() => {});
+      await work;
+    }, e => {
+      if (approved) clearSubscriptionReview(key, approved);
+      const text = subscriptionFailureText(e);
+      result = {error: text};
+      if (request.id) setSubscriptionNotices(old => ({...old, [key]: text}));
+      if (!automatic || doc.uncertain || text.startsWith('配置已提交')) {
+        if ((e as any)?.code === 'invalid_params' && onFailure?.(text)) return;
+        showSubscriptionFailure(e);
+      }
+    });
+    if (result) {
+      if (request.id) subscriptionAttempts.current.set(key, Date.now() / 1000);
+      await refreshSubscriptionResults();
+    }
+    return result;
+  }
+  useEffect(() => {
+    if (!hasHost()) return;
+    const timer = setInterval(() => {
+      if (!mounted.current || !coreReachable.current || appRestartingRef.current || subscriptionPause.current ||
+          doc.editing || doc.saved === null || doc.installing || doc.uncertain) return;
+      const pending = new Set(Object.keys(reviewRef.current));
+      const [sub] = dueSubscriptions(doc.source, Date.now() / 1000, subscriptionAttempts.current, subscriptionResultsRef.current, jobs.current, pending);
+      if (sub) void startSubscription({id: sub.id, download_mode: sub.download_mode ?? 'auto', full_only: true}, sub.id, true);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
   // Native remains responsible for core/OS write gating and safe network shutdown.
   const restartCore=()=>run('core',async()=>{const revision=doc.revision;try{await host('core_restart');}catch(e){observeUncertain(e,revision);throw e;}finally{await readActualNetwork();try{await refreshStatus();if(mounted.current&&doc.saved===null&&!jobs.current.has('connect'))void connect();}catch{/* final state owns the stopped/error projection */}}},reportOperationError);
   const control = (method: CoreMethod) => run('core', async () => { const revision=doc.revision;try { await core(method); } catch(e){observeUncertain(e,revision);throw e;} finally { await readActualNetwork(); } await refreshStatus(); });
@@ -532,11 +795,23 @@ export function useClient() {
    return r?.confirmation?'confirmation':'done';
   }
   async function selectSubscription(id:string,patch:Record<string,unknown>={},onError?:(e:unknown)=>void){
-   return run('subscription:'+id,async()=>{const revision=doc.revision;let p:SubscriptionPreview|undefined;try{p=normalizePreview(await core<unknown>('subscription.select',{id,...patch}));await acceptSubscription(doc,p,revision);await refreshStatus();}finally{if(p?.token)await core('subscription.cancel',{token:p.token}).catch(()=>{});}},onError??showSubscriptionFailure);
+    return run('subscription:' + id, async () => {
+      assertSubscriptionWritable(doc);
+      const revision = doc.revision;
+      let p: SubscriptionPreview | undefined;
+      try {
+        p = normalizePreview(await core<unknown>('subscription.select', {id, ...patch}));
+        await acceptSubscription(doc,p,revision);
+        clearSubscriptionReview(id);
+        try { await refreshStatus(); } catch { /* poll owns the status error, apply succeeded */ }
+      } finally {
+        if (p?.token) await core('subscription.cancel', {token: p.token}).catch(() => {});
+      }
+    }, onError ?? showSubscriptionFailure);
   }
   async function updateAllSubscriptions(){for(const sub of [...(doc.source?.subscriptions??[])]){if(sub.url&&!jobs.current.has('subscription:'+sub.id))await startSubscription({id:sub.id,download_mode:sub.download_mode??'auto',full_only:true},sub.id);}}
-  // Optimistic per-group projection; never writes source/drafts before native
-  // acceptance and never reads/reconfigures OS network for a manual selection.
+  // Pending choices drive the row animation only. The tray, global mode,
+  // headers and probe targets must see acknowledged state, never intent.
   const selectMember=(group:string,member:string,unpin=false)=>{
     const id=++selectionSequence.current,key='select:'+group+':'+id;
     setSelections(old=>({...old,[group]:{member,unpin,id}}));
@@ -545,31 +820,77 @@ export function useClient() {
       try{await refreshStatus();}catch{/* polling owns actual stopped state */}
     },reportOperationError).finally(()=>setSelections(old=>{if(old[group]?.id!==id)return old;const next={...old};delete next[group];return next;}));
   };
-  let projectedSource=doc.source,projectedStatus=status;
-  if(Object.keys(selections).length){
-    if(projectedSource){
-      // Only selection fields are projected; accepted rules/subscription snapshots
-      // and all untouched groups stay read-only and need no deep copy.
-      const kernel={...projectedSource.kernel};
-      if(kernel.groups){kernel.groups=[...kernel.groups];for(const [group,p]of Object.entries(selections)){const i=kernel.groups.findIndex(g=>g.name===group);if(i>=0){const g={...kernel.groups[i]};if(p.unpin)delete g.fixed;else if(g.type==='select')g.selected=p.member;else g.fixed=p.member;kernel.groups[i]=g;}}}
-      projectedSource={...projectedSource,kernel};
-    }
-    if(projectedStatus)projectedStatus={...projectedStatus,groups:(projectedStatus.groups??[]).map(g=>{const p=selections[g.name];return p&&!p.unpin?{...g,current:p.member}:g;})};
-  }
+  // Resolve probe paths only through acknowledged runtime choices. Removing a
+  // pending hop blocks that path (including unpins) without locking peer groups.
+  const probeGroups = status?.runtime.state === 'running' && !doc.uncertain && statusSource.current === doc.source
+    ? (status.groups ?? []).filter(g => !Object.hasOwn(selections, g.name)) : [];
+  const pendingSelection = (group:string) => Object.hasOwn(selections, group) ? selections[group] : undefined;
   const labels=useMemo(()=>originalNames(doc.source),[doc.source]),label=(name:string|null|undefined)=>name?labels.get(name)??name:'—';
   // Host owns its app-restarting flag. Do not echo our own accepted restart as
   // an external snapshot busy condition into its second pre-cleanup check.
   const trayProjectionBlocked=()=>kernelRestarting||doc.saving||doc.uncertain||doc.installing||jobs.current.has('save')||jobs.current.has('network')||jobs.current.has('core');
-  const trayBlocked=()=>appRestartingRef.current||trayProjectionBlocked();
-  // Quitting restores OS network and exits; never block quit on drafts/background jobs.
+  const trayBlocked=()=>quitting.current||appRestartingRef.current||trayProjectionBlocked();
+  // Consult the live session, not the last tray snapshot. An editor can open
+  // without changing the document revision, and an import can match saved text.
+  function exitBlockReason(action: '退出' | '重启应用') {
+    if (doc.editing) return `已取消${action}。请先保存或取消当前编辑。`;
+    if (doc.dirty || doc.draftFilename) return `配置草稿尚未保存，已取消${action}。请回到「配置」，选择「保存」或「取消更改」。`;
+    if (doc.saving || doc.installing || jobs.current.has('save') || jobs.current.has('files')) {
+      return `已取消${action}。请等待当前操作完成后再试。`;
+    }
+    return '';
+  }
+  useEffect(() => {
+    if (!hasHost()) return;
+    let live = true;
+    const stops: Array<() => void> = [];
+    const unlock = () => { quitting.current = false; setQuitApproved(false); };
+    const respond = async (request: string) => {
+      let reason = exitBlockReason('退出');
+      if (!reason && !appRestartingRef.current) {
+        // Make the editor inert before approving teardown. A layout effect
+        // flushed here may have just registered a new editing session.
+        quitting.current = true;
+        flushSync(() => setQuitApproved(true));
+        reason = exitBlockReason('退出');
+        if (reason) unlock();
+      }
+      const approved = !reason && quitting.current;
+      if (reason) reportOperationError(Error(reason));
+      try {
+        await host('window_action', { action: 'quit', quitReply: { request, approved } });
+      } catch (e) {
+        if (!live) return;
+        if (approved) unlock();
+        reportOperationError(e);
+      }
+    };
+    void (async () => {
+      const cancel = await listen('quit-cancelled', () => { if (live) unlock(); });
+      if (!live) { cancel(); return; }
+      stops.push(cancel);
+      const check = await listen('quit-requested', e => {
+        if (live && typeof e.payload === 'string' && !quitting.current) void respond(e.payload);
+      });
+      if (live) stops.push(check); else check();
+    })().catch(e => { if (live) reportOperationError(e); });
+    return () => { live = false; for (const stop of stops) stop(); };
+  }, []);
   const lifecycleBlocked=(action?:'quit'|'restart_core'|'restart_app')=>action==='quit'?false:action==='restart_app'?(appRestartingRef.current||kernelRestarting||doc.saving||doc.installing||jobs.current.has('save')):(appRestartingRef.current||kernelRestarting||doc.saving||doc.installing||jobs.current.has('save')||jobs.current.has('core'));
   const restartApp=async()=>{
+    const reason=exitBlockReason('重启应用');
+    if(reason){reportOperationError(Error(reason));return false;}
     if(lifecycleBlocked('restart_app')){reportOperationError(Error('正在保存配置或执行网络操作，请稍后再试'));return false;}
     return run('app-restart',async()=>{
       // Lock locally before IPC; success is only native acceptance. Async
       // failure unlocks through app-restarting/app-restart-failed above.
-      appRestartingRef.current=true;setAppRestarting(true);
-      try{await host('window_action',{action:'restart-app'});}
+      appRestartingRef.current=true;
+      try{
+        flushSync(()=>setAppRestarting(true));
+        const blocked=exitBlockReason('重启应用');
+        if(blocked)throw Error(blocked);
+        await host('window_action',{action:'restart-app'});
+      }
       catch(e){appRestartingRef.current=false;setAppRestarting(false);throw e;}
     },reportOperationError);
   };
@@ -577,21 +898,21 @@ export function useClient() {
   const trayListenerReady=useRef(false);
   const lastTray=useRef<{state:string;payload:ReturnType<typeof traySnapshot>}|null>(null);
   const trayBlockedNow = trayProjectionBlocked();
-  const statusRuntimeState = projectedStatus?.runtime.state;
-  const statusMode = projectedStatus?.mode;
-  const statusGroups = projectedStatus?.groups;
-  const trayStatusNodes = projectedStatus?.nodes;
-  const statusLocal = projectedStatus?.local;
+  const statusRuntimeState = status?.runtime.state;
+  const statusMode = status?.mode;
+  const statusGroups = status?.groups;
+  const trayStatusNodes = status?.nodes;
+  const statusLocal = status?.local;
   const { nextTray, trayState } = useMemo(() => {
     const snap = traySnapshot(
-      projectedSource,
+      doc.source,
       statusRuntimeState ? ({ runtime: { state: statusRuntimeState }, mode: statusMode, groups: statusGroups, nodes: trayStatusNodes, local: statusLocal } as CoreStatus) : null,
       network,
       trayBlockedNow,
       label,
     );
     return { nextTray: snap, trayState: JSON.stringify(snap) };
-  }, [projectedSource, statusRuntimeState, statusMode, statusGroups, trayStatusNodes, statusLocal, network, trayBlockedNow, label]);
+  }, [doc.source, statusRuntimeState, statusMode, statusGroups, trayStatusNodes, statusLocal, network, trayBlockedNow, label]);
   if(lastTray.current?.state!==trayState)lastTray.current={state:trayState,payload:nextTray};
   const trayPayload=lastTray.current.payload;
   const trayStateRef=useRef(trayPayload);trayStateRef.current=trayPayload;
@@ -663,6 +984,6 @@ export function useClient() {
       window.clearInterval(periodic);
     };
   }, [doc.saved !== null, dbAutoUpdateDays]);
-  return { selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: projectedSource, status:projectedStatus, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
+  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

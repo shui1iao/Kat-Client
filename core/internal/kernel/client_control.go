@@ -38,7 +38,14 @@ func (s *Server) ConnectionDetails() any {
 	return s.connections()
 }
 
+// ProbeScope is a local comparison key only. A target URL can contain
+// private data and must never be added to the probe or status wire format.
+type ProbeScope struct {
+	URL, Expected string
+}
+
 type ProbeResult struct {
+	Scope      ProbeScope `json:"-"`
 	started    time.Time
 	Name       string    `json:"name"`
 	ProbeMS    *float64  `json:"probe_ms"`
@@ -162,7 +169,7 @@ func (s *Server) probeOutboundMeasured(ctx context.Context, m outbound.Outbound,
 	defer cancel()
 	stop := context.AfterFunc(s.core.ctx, cancel)
 	defer stop()
-	r := ProbeResult{Name: m.Name()}
+	r := ProbeResult{Name: m.Name(), Scope: ProbeScope{URL: url, Expected: expected}}
 	slots := manualProbeSlots
 	if policy == nil {
 		// Legacy non-client methods include queueing in their original 5s limit.
@@ -302,7 +309,7 @@ func (s *Server) ProbeGroupWithPolicy(ctx context.Context, name, url string, pol
 func (s *Server) ProbeGroupRoundWithPolicy(ctx context.Context, name, url string, policy *ManualProbePolicy, budget time.Duration, progress func(ProbeResult)) ([]ProbeResult, error) {
 	g := s.current()
 	if !g.tryRef() {
-		return nil, errors.New("core not running")
+		return []ProbeResult{}, errors.New("core not running")
 	}
 	defer g.unref()
 	var target group.Group
@@ -313,7 +320,7 @@ func (s *Server) ProbeGroupRoundWithPolicy(ctx context.Context, name, url string
 		}
 	}
 	if target == nil {
-		return nil, errors.New("unknown group")
+		return []ProbeResult{}, errors.New("unknown group")
 	}
 	for _, g := range g.cfg.Groups {
 		if g.Name == name && g.Probe != nil && g.Probe.PublicDirectOnly && g.Probe.URL == url {
@@ -456,7 +463,7 @@ func (s *Server) ApplyConfigContext(ctx context.Context, c Config) (ReloadResult
 func (s *Server) ProbeNodesWithPolicy(ctx context.Context, names []string, url string, policy *ManualProbePolicy, workers int, nodeRoundTimeout time.Duration, progress func(ProbeResult)) ([]ProbeResult, error) {
 	g := s.current()
 	if !g.tryRef() {
-		return nil, errors.New("unavailable generation")
+		return []ProbeResult{}, errors.New("unavailable generation")
 	}
 	defer g.unref()
 	res := make([]ProbeResult, len(names))

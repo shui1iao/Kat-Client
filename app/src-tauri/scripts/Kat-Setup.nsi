@@ -15,6 +15,7 @@ ManifestDPIAware true
 ManifestSupportedOS all
 !include "MUI2.nsh"
 !include "TextFunc.nsh"
+!include "FileFunc.nsh"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
@@ -47,6 +48,7 @@ Var Result
 Var BridgeMessage
 Var DesktopDefault
 Var DesktopChoice
+Var AppUpdate
 !macro NormalFunction PREFIX
 Function ${PREFIX}RequireNormal
  System::Call 'kernel32::GetCurrentProcess() p.r0'
@@ -92,7 +94,7 @@ Function ${PREFIX}ShowBridgeFeedback
  StrCmp $BridgeMessage "" feedback_done
  ; Explicit owner binds visibility/modality to the waiting NSIS process, not
  ; an unowned ordinary child blocked by Windows foreground activation policy.
- System::Call 'user32::MessageBoxW(p $HWNDPARENT, w "$BridgeMessage", w "Kat", i 0x30) i.r2'
+ System::Call 'user32::MessageBoxW(p $HWNDPARENT, w "$BridgeMessage", w "Kat", i 0x10030) i.r2'
  feedback_done:
  Delete "$PLUGINSDIR\payload\kat-setup-result.txt"
  Pop $2
@@ -114,7 +116,28 @@ Function .onInit
  WriteUninstaller "$PLUGINSDIR\seed-uninstaller.exe"
  !else
  !include "${PAYLOAD_INCLUDE}"
+ ; Kat itself passes /S /KATUPDATE after it has verified this file. The update keeps
+ ; the registered directory, shows nothing unless it fails, and reopens Kat.
+ ; A plain /S is unchanged: it never launches anything.
+ StrCpy $AppUpdate 0
+ IfSilent 0 init_done
+ ${GetParameters} $0
+ ClearErrors
+ ${GetOptions} $0 "/KATUPDATE" $1
+ IfErrors init_done
+ StrCpy $AppUpdate 1
+ Call SetupGUIInit
+ StrCmp $Existing "update" init_done
+ MessageBox MB_OK|MB_ICONSTOP|MB_SETFOREGROUND "没有找到已安装的 Kat，更新已停止。"
+ SetErrorLevel 1
+ Quit
+ init_done:
  !endif
+FunctionEnd
+; Runs only after the section finished without Abort.
+Function .onInstSuccess
+ StrCmp $AppUpdate 1 0 +2
+ Call FinishRun
 FunctionEnd
 ; A real wizard HWND exists before any bridge feedback can be shown.
 Function SetupGUIInit
@@ -173,6 +196,7 @@ Section "安装 Kat"
  Abort
  install_ok:
  StrCpy $BridgeMessage ""
+ StrCmp $AppUpdate 1 +2
  Call ShowBridgeFeedback
 SectionEnd
 Function FinishShow

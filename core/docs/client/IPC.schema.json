@@ -494,6 +494,16 @@
         {
           "type": "object",
           "properties": {
+            "id": {"type": "string"},
+            "method": {"const": "traffic.speed_history"},
+            "params": {"$ref": "#/$defs/speedHistoryParams"}
+          },
+          "required": ["id", "method"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "id": {
               "type": "string"
             },
@@ -1519,6 +1529,22 @@
         "traffic": {
           "type": "object",
           "properties": {
+            "rate_sample": {
+              "description": "Latest completed fine sample in this running instance; null until a measurement is available.",
+              "oneOf": [
+                {"type": "null"},
+                {"$ref": "#/$defs/speedSample", "required": ["from"]}
+              ]
+            },
+            "today_direct_up": {"type": "integer", "minimum": 0},
+            "today_direct_down": {"type": "integer", "minimum": 0},
+            "today_proxy_up": {"type": "integer", "minimum": 0},
+            "today_proxy_down": {"type": "integer", "minimum": 0},
+            "direct_up": {"type": "integer", "minimum": 0},
+            "direct_down": {"type": "integer", "minimum": 0},
+            "hourly": {"type": "array", "items": {"type": "object", "required": ["hour", "up", "down"]}},
+            "domains": {"type": "array", "items": {"$ref": "#/$defs/trafficDomain"}},
+            "rule_targets": {"type": "array", "items": {"type": "object", "required": ["name", "hits"]}},
             "up_rate": {
               "type": "number",
               "minimum": 0
@@ -1548,6 +1574,12 @@
               "items": {
                 "type": "object",
                 "properties": {
+                  "direct_up": {"type": "integer", "minimum": 0},
+                  "direct_down": {"type": "integer", "minimum": 0},
+                  "proxy_up": {"type": "integer", "minimum": 0},
+                  "proxy_down": {"type": "integer", "minimum": 0},
+                  "domain_count": {"type": "integer", "minimum": 0},
+                  "domains": {"type": "array", "items": {"$ref": "#/$defs/trafficDomain"}},
                   "date": {
                     "type": "string",
                     "format": "date"
@@ -3044,9 +3076,45 @@
       ],
       "additionalProperties": false
     },
+    "speedHistoryParams": {
+      "type": "object",
+      "properties": {
+        "since": {"type": "integer", "minimum": 0, "default": 0, "description": "Exclusive sample end timestamp, Unix milliseconds."}
+      },
+      "additionalProperties": false
+    },
+    "speedSample": {
+      "type": "object",
+      "properties": {
+        "from": {"type": "integer", "description": "Actual start in Unix milliseconds. Absent on legacy cache rows."},
+        "at": {"type": "integer", "description": "Actual end in Unix milliseconds."},
+        "down": {"type": "number", "minimum": 0, "description": "Download bytes per second."},
+        "up": {"type": "number", "minimum": 0, "description": "Upload bytes per second."}
+      },
+      "required": ["at", "down", "up"],
+      "additionalProperties": false
+    },
+    "trafficDomain": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "up": {"type": "integer", "minimum": 0},
+        "down": {"type": "integer", "minimum": 0},
+        "direct_up": {"type": "integer", "minimum": 0},
+        "direct_down": {"type": "integer", "minimum": 0},
+        "proxy_up": {"type": "integer", "minimum": 0},
+        "proxy_down": {"type": "integer", "minimum": 0}
+      },
+      "required": ["name", "up", "down"],
+      "additionalProperties": false
+    },
     "connectionsReply": {
       "type": "object",
       "properties": {
+        "sampled_at": {
+          "type": "integer",
+          "description": "Unix milliseconds when the connection snapshot was captured, before grouping and encoding."
+        },
         "active": {
           "type": "array",
           "items": {
@@ -4534,6 +4602,21 @@
       },
       "hostOnly": false,
       "description": "after is an exclusive sequence cursor (default 0); entries are ascending. next_seq is the last returned sequence, or after if empty. dropped is cumulative ring evictions during this sidecar process (not filtering or since-cursor count). Ring max 2000; no disk history, no reset on core stop/start/reload. New process empty. Client logs.v1 capability. All entries come from allowlisted actual kernel calls at the configured kernel.log.level (default info). No raw fields/messages. Unsupported/filtered events create no entries."
+    },
+    "traffic.speed_history": {
+      "params": {"$ref": "#/$defs/speedHistoryParams"},
+      "result": {
+        "type": "object",
+        "properties": {
+          "schema": {"const": 1},
+          "fine": {"type": "array", "items": {"$ref": "#/$defs/speedSample"}},
+          "coarse": {"type": "array", "items": {"$ref": "#/$defs/speedSample"}}
+        },
+        "required": ["schema", "fine", "coarse"],
+        "additionalProperties": false
+      },
+      "description": "Fine: nominal 2 s deltas; coarse: measured parts of 30 s buckets. No interpolation across offline gaps.",
+      "hostOnly": false
     },
     "connections.list": {
       "params": {

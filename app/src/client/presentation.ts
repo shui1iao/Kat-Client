@@ -13,7 +13,40 @@ export function policyColor(name:string,status:CoreStatus|null,label:(n:string)=
  }
  return cached.colors.get(label(name))??'#64748B';
 }
-export function connectionRates(previous:{at:number;items:ConnectionInfo[]}|null,next:{at:number;items:ConnectionInfo[]}){const result:Record<number,number|null>={};const old=new Map((previous?.items??[]).map(x=>[x.id,x])),dt=previous?(next.at-previous.at)/1000:0;for(const c of next.items??[]){const p=old.get(c.id);result[c.id]=p&&p.start===c.start&&dt>0&&c.up>=p.up&&c.down>=p.down?((c.up-p.up)+(c.down-p.down))/dt:null;}return result;}
+// Byte counters are comparable only for an unchanged set of flows. The core
+// can reorder members, or retain the same representative ID as members leave.
+function sameMembers(a?: number[], b?: number[]) {
+  if (a === undefined && b === undefined) return true; // legacy single flow
+  if (!a?.length || !b?.length || a.length !== b.length) return false;
+  if (a.length === 1) return a[0] === b[0];
+  const ids = new Set(a);
+  return ids.size === a.length && b.every(id => ids.delete(id));
+}
+interface ConnectionSample { at: number; instance?: string; items: ConnectionInfo[] }
+export function connectionRates(previous: ConnectionSample | null, next: ConnectionSample) {
+  const result: Record<number, number | null> = {};
+  const dt = previous && previous.instance === next.instance ? (next.at - previous.at) / 1000 : 0;
+  const old = new Map((previous?.items ?? []).map(x => [x.id, x]));
+  for (const c of next.items ?? []) {
+    const p = old.get(c.id);
+    result[c.id] = p && p.start === c.start && sameMembers(p.member_ids, c.member_ids) && dt > 0 && Number.isFinite(dt) &&
+      Number.isFinite(c.up) && Number.isFinite(c.down) && Number.isFinite(p.up) && Number.isFinite(p.down) &&
+      c.up >= p.up && c.down >= p.down ? ((c.up - p.up) + (c.down - p.down)) / dt : null;
+  }
+  return result;
+}
+// Only prune wholly closed frozen rows after a read-back. A partial overlap
+// with a newly frozen group is not evidence the whole group was closed.
+export function confirmedClosures(frozen: ConnectionsReply, latest: ConnectionsReply, ids: readonly number[]) {
+  if (!frozen.connection_instance || frozen.connection_instance !== latest.connection_instance) return frozen;
+  const gone = new Set(ids);
+  for (const row of latest.active ?? []) {
+    if (!row.member_ids?.length) return frozen;
+    for (const id of row.member_ids) gone.delete(id);
+  }
+  const active = (frozen.active ?? []).filter(row => !row.member_ids?.length || !row.member_ids.every(id => gone.has(id)));
+  return { ...frozen, active };
+}
 export function topConnections(items:ConnectionInfo[],rates:Record<number,number|null>,limit=5){return [...items].sort((a,b)=>(rates[b.id]??0)-(rates[a.id]??0)||(b.up+b.down)-(a.up+a.down)||(Date.parse(b.start)||0)-(Date.parse(a.start)||0)).slice(0,limit);}
 export function ruleKindLabel(kind:string,payload=''){return ({final:'MATCH',ip_cidr:payload.includes(':')?'IP-CIDR6':'IP-CIDR',ip_asn:'IP-ASN',src_ip_cidr:'SRC-IP',dst_port:'DST-PORT',process_name:'PROCESS-NAME'} as Record<string,string>)[kind]??kind.toUpperCase().replaceAll('_','-');}
 export function ruleType(r:SourceObject){const f=simpleMatch(r);return f?ruleKindLabel(f,String(r[f])):'COMPLEX';}

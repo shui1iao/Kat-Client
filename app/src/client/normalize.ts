@@ -1,7 +1,7 @@
 import type {
   ConnLogsReply, ConnectionsReply, CoreStatus, DesktopPreferences, DesktopSettingsReply,
   DiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
-  LogEntry, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState,
+  LogEntry, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState, UpdateTask,
 } from './types';
 
 // Go encodes an empty nil slice as JSON `null`, and a missing optional field as
@@ -45,6 +45,9 @@ export function normalizeStatus(raw: unknown): CoreStatus {
   if (!isObj(raw) || !isObj(raw.runtime) || typeof raw.runtime.state !== 'string') throw new InvalidReplyError('运行状态');
   const s = raw as CoreStatus;
   const traffic = isObj(s.traffic) ? s.traffic : ({} as CoreStatus['traffic']);
+  const measured = Object.hasOwn(traffic, 'rate_sample');
+  const sample = measured ? speedSamples([traffic.rate_sample])[0] : undefined;
+  const point = sample?.from != null ? { ...sample, from: sample.from } : null;
   const connections = isObj(s.connections) ? s.connections : ({} as CoreStatus['connections']);
   const rounds = isObj(s.probe_group_rounds) ? s.probe_group_rounds : undefined;
   return {
@@ -52,13 +55,20 @@ export function normalizeStatus(raw: unknown): CoreStatus {
     local: normalizeLocal(s.local),
     probe_round: isObj(s.probe_round) ? { ...s.probe_round, names: strList(s.probe_round.names) } : (s.probe_round === undefined ? undefined : null),
     probe_group_rounds: rounds && Object.fromEntries(Object.entries(rounds).filter(([, r]) => isObj(r)).map(([k, r]) => [k, { ...r, names: strList(r.names) }])),
-    groups: objects<CoreStatus['groups'][number]>(s.groups).map((g) => ({ ...g, members: objects<CoreStatus['groups'][number]['members'][number]>(g.members) })),
+    groups: objects<CoreStatus['groups'][number]>(s.groups).map((g) => {
+      const members = objects<CoreStatus['groups'][number]['members'][number]>(g.members)
+        .map(m => ({ ...m, available: typeof m.available === 'boolean' ? m.available : null }));
+      const current = g.current && members.some(m => m.name === g.current) ? g.current : null;
+      return { ...g, members, current };
+    }),
     nodes: objects<CoreStatus['nodes'][number]>(s.nodes),
     providers: objects<CoreStatus['providers'][number]>(s.providers),
     traffic: {
       ...traffic,
-      up_rate: traffic.up_rate ?? null,
-      down_rate: traffic.down_rate ?? null,
+      // Explicit null is a supported clock without a baseline, not a legacy core.
+      ...(measured ? { rate_sample: point } : {}),
+      up_rate: measured ? point?.up ?? null : validRate(traffic.up_rate),
+      down_rate: measured ? point?.down ?? null : validRate(traffic.down_rate),
       total_up: traffic.total_up ?? null,
       total_down: traffic.total_down ?? null,
       today_up: traffic.today_up ?? null,
@@ -139,6 +149,12 @@ export function normalizeDesktopSettings(raw: unknown): DesktopSettingsReply {
   };
 }
 
+function normalizeUpdateTask(raw: unknown): UpdateTask | null {
+  if (!isObj(raw) || !str(raw.id) || !str(raw.offer) || (raw.step !== 'download' && raw.step !== 'install') ||
+    !['running', 'cancelling', 'cancelled', 'failed', 'succeeded'].includes(raw.status)) return null;
+  return { id: raw.id, offer: raw.offer, step: raw.step, status: raw.status, message: str(raw.message) };
+}
+
 export function normalizeUpdateState(raw: unknown): UpdateState {
   const u = isObj(raw) ? raw : {};
   const conf = isObj(u.confirmation) ? u.confirmation : {};
@@ -161,6 +177,7 @@ export function normalizeUpdateState(raw: unknown): UpdateState {
     checking: Boolean(u.checking),
     rows: objects<UpdateRow>(u.rows).map((r) => ({
       ...r,
+      task: normalizeUpdateTask(r.task),
       kind: r.kind === 'core' ? 'core' : 'client',
       current: str(r.current),
       latest: typeof r.latest === 'string' ? r.latest : null,
@@ -175,7 +192,7 @@ export function normalizeUpdateState(raw: unknown): UpdateState {
     })),
     proposal: prop,
     notice: Boolean(u.notice),
-    preparing: Boolean(u.preparing),
+    preparing: Boolean(u.preparing || prop),
     error: str(u.error),
   };
 }
@@ -245,8 +262,10 @@ export function normalizeDiagnostics(raw: unknown): DiagnosticReply {
 }
 
 const positiveIds = (v: unknown): number[] | undefined => {
-  if (!Array.isArray(v)) return undefined;
-  return v.filter((n): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0);
+  if (v === undefined) return undefined;
+  // Dropping only the bad IDs would turn a partial capability into a valid one.
+  if (!Array.isArray(v) || !v.every(n => Number.isSafeInteger(n) && n > 0)) return [];
+  return [...v];
 };
 
 export function normalizeConnections(raw: unknown): ConnectionsReply {
@@ -261,6 +280,7 @@ export function normalizeConnections(raw: unknown): ConnectionsReply {
   const instance = typeof r.connection_instance === 'string' && r.connection_instance ? r.connection_instance : undefined;
   return {
     ...(instance ? { connection_instance: instance } : {}),
+    ...(Number.isSafeInteger(r.sampled_at) && r.sampled_at > 0 ? { sampled_at: r.sampled_at } : {}),
     active: fixActive(r.active),
     closed: fixClosed(r.closed),
     total: typeof r.total === 'number' ? r.total : null,
@@ -273,11 +293,11 @@ export function captureCloseTargets(
   rows: readonly { member_ids?: number[] }[],
 ): { connection_instance: string; ids: number[] } | null {
   const instance = reply?.connection_instance;
-  if (!instance || !rows.length) return null;
+  if (!instance || !Array.isArray(rows) || !rows.length) return null;
   const seen = new Set<number>();
   const ids: number[] = [];
   for (const row of rows) {
-    if (!Array.isArray(row.member_ids) || !row.member_ids.length) return null;
+    if (!Array.isArray(row?.member_ids) || !row.member_ids.length) return null;
     for (const id of row.member_ids) {
       if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return null;
       if (!seen.has(id)) {
@@ -340,17 +360,20 @@ export function normalizePreview(raw: unknown): SubscriptionPreview {
   return { ...p, counts: isObj(p.counts) ? p.counts : {}, changes: strList(p.changes), issues: strList(p.issues) };
 }
 
+function validRate(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function speedSamples(raw: unknown): SpeedSample[] {
   if (!Array.isArray(raw)) return [];
   const out: SpeedSample[] = [];
   for (const item of raw) {
     if (!isObj(item)) continue;
-    const at = typeof item.at === 'number' ? item.at : NaN;
-    const down = typeof item.down === 'number' ? item.down : NaN;
-    const up = typeof item.up === 'number' ? item.up : NaN;
-    if (Number.isFinite(at) && at > 0 && Number.isFinite(down) && down >= 0 && Number.isFinite(up) && up >= 0) {
-      out.push({ at, down, up });
-    }
+    const { from, at } = item;
+    const down = validRate(item.down), up = validRate(item.up);
+    if (!Number.isSafeInteger(at) || at <= 0 || down === null || up === null) continue;
+    if (from === undefined) out.push({ at, down, up });
+    else if (Number.isSafeInteger(from) && from >= 0 && from < at) out.push({ from, at, down, up });
   }
   return out;
 }

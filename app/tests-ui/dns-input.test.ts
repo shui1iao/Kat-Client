@@ -71,8 +71,8 @@ test('unified overlay glass, radius and soft fade CSS rules remain standard-prop
   const comp = readFileSync(resolve(import.meta.dirname, '../src/design/components.css'), 'utf8');
   const pages = readFileSync(resolve(import.meta.dirname, '../src/design/pages.css'), 'utf8');
 
-  assert.match(tokens, /--r-pop:\s*10px/);
-  assert.match(tokens, /--r-modal:\s*12px/);
+  assert.match(tokens, /--r-pop:\s*14px/);
+  assert.match(tokens, /--r-modal:\s*16px/);
   assert.match(tokens, /--sep-fade:/);
   for (const mode of ['(prefers-reduced-transparency: reduce)', '(forced-colors: active)']) {
     const root = tokens.split('@media ' + mode + ' {')[1]?.split('}')[0] ?? '';

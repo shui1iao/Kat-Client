@@ -36,6 +36,7 @@ const messages: Record<string, string> = {
   INSTALL_TIMEOUT: '等待服务变更结果超时，请先检查服务状态', INSTALL_FAILED: '服务安装或卸载未完成，请查看诊断记录',
   INSTALL_INTERRUPTED: '服务变更被中断，请先检查服务状态',
   CORE_MISSING: '找不到内核文件', CORE_NOT_READY: '内核尚未就绪', CORE_UNAVAILABLE: '内核暂不可用', CORE_EXITED: '内核已退出',
+  DOCUMENT_REPLY_INVALID: '配置提交后无法读取返回的文档，已暂停写入，正在重新核对配置',
   CORE_MUTATION_UNCERTAIN: '内核变更结果尚未确认，请等待状态核对，暂勿重复保存或切换网络',
   CORE_TIMEOUT: '等待内核响应超时', CORE_BUSY: '内核正在处理其它操作', CORE_PROTOCOL: '内核通信协议不匹配',
   CORE_ENTRY_NOT_READY: '本地代理入口尚未就绪', STARTUP_CORE_NOT_READY: '启动时内核未就绪',
@@ -132,17 +133,27 @@ function redact(s: string) {
     .replace(/\bBearer\s+[^\s,;}]+/gi, '[凭据已隐藏]')
     .replace(/[A-Z]:\\[^\s，；]+|\/(?:home|root|Users|tmp|opt)\/[^\s，；]+/g, '[路径已隐藏]');
 }
-/** Recognize only the frozen mutation code, never an arbitrary message substring. */
-export function isMutationUncertain(error: unknown): boolean {
+/** Only anchored transport codes, never arbitrary message substrings. */
+function mutationCode(error: unknown): string {
   let obj = error && typeof error === 'object' ? error as any : null;
   let raw = typeof error === 'string' ? error : '';
   if (raw.trim().startsWith('{') && raw.length < 16384) { try { obj = JSON.parse(raw); } catch { /* not a structured code */ } }
   if (obj) {
     const code = safeCode(obj.code);
-    if (code) return code === 'CORE_MUTATION_UNCERTAIN';
+    if (code) return code;
     raw = typeof obj.message === 'string' ? obj.message : typeof obj.reason === 'string' ? obj.reason : '';
   }
-  return /^CORE_MUTATION_UNCERTAIN(?::|：|$)/.test(raw) || /（诊断码：CORE_MUTATION_UNCERTAIN）$/.test(raw);
+  return /^([A-Z][A-Z0-9_]+)(?::|：|$)/.exec(raw)?.[1] ?? /（诊断码：([A-Z][A-Z0-9_]+)）$/.exec(raw)?.[1] ?? '';
+}
+export function isMutationUncertain(error: unknown): boolean {
+  return mutationCode(error) === 'CORE_MUTATION_UNCERTAIN';
+}
+// These same host codes can occur outside document.apply, where they do not
+// imply a commit. Only the apply boundary may create this specific warning.
+export function documentPostcheck(error: unknown) {
+  const code = mutationCode(error);
+  if (code !== 'CORE_ENTRY_NOT_READY' && code !== 'EGRESS_RELOAD_LOST') return;
+  return Object.assign(new Error(`配置已提交，但${messages[code]}。正在重新读取配置，请检查网络状态（诊断码：${code}）`), { code });
 }
 /** Resource maintenance is independent of node/subscription updates. */
 export function resourceRefreshError(error: unknown, _subscriptionOwned = false): string {
@@ -237,6 +248,8 @@ function resourceDiagnostic(d:any):string{
 
 const subscriptionReasonLabels:Record<string,string>={network_dns:'DNS 解析失败',network_connect:'网络连接失败',tls:'TLS 验证失败',http_status:'HTTP 请求失败',redirect_denied:'重定向被安全策略拒绝',format_unsupported:'订阅格式不受支持',ownership_conflict:'本地对象归属冲突',candidate_expired:'候选已失效，请重新预览',apply_failed:'应用失败，原订阅保持不变',invalid_document:'配置参数校验未通过',invalid_kernel:'内核配置校验未通过',document_too_large:'配置内容超过大小限制',canceled:'更新已取消',storage:'本地保存失败'};
 export function subscriptionFailureText(e:any):string {
+ const code = mutationCode(e);
+ if (isMutationUncertain(e) || code === 'DOCUMENT_REPLY_INVALID' || code === 'CORE_ENTRY_NOT_READY' || code === 'EGRESS_RELOAD_LOST') return errorText(e);
  if(typeof e==='string'&&e.includes('\n\n订阅安全诊断\n')){const [message,diagnostic]=e.split('\n\n订阅安全诊断\n');try{return subscriptionFailureText({...JSON.parse(diagnostic),message});}catch{return errorText(message);}}
  const reason=Object.hasOwn(subscriptionReasonLabels,e?.reason)?e.reason:e?.code==='candidate_expired'?'candidate_expired':undefined;
  const safe:any={};if(reason)safe.reason=reason;

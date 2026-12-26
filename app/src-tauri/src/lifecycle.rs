@@ -176,6 +176,39 @@ impl LifecycleFlags {
     }
 }
 
+// Startup owns confirmation before the update commands or timer become reachable.
+// The sole receiver is a transferable reservation, not a lock: dropping the task
+// (including an early startup error) releases it and wakes the first auto-check.
+#[cfg(any(all(windows, feature = "desktop"), test))]
+pub(crate) mod update_confirmation {
+    use tokio::sync::watch;
+
+    pub(crate) struct Gate(watch::Sender<()>);
+    pub(crate) struct Reservation {
+        _owner: watch::Receiver<()>,
+    }
+
+    impl Gate {
+        pub(crate) fn reserved() -> (Self, Reservation) {
+            let (tx, rx) = watch::channel(());
+            (Self(tx), Reservation { _owner: rx })
+        }
+
+        pub(crate) fn busy(&self) -> bool {
+            !self.0.is_closed()
+        }
+
+        // All new admissions are serialized by the update coordinator's items mutex.
+        pub(crate) fn retry(&self) -> Option<Reservation> {
+            (!self.busy()).then(|| Reservation { _owner: self.0.subscribe() })
+        }
+
+        pub(crate) async fn wait_idle(&self) {
+            self.0.closed().await;
+        }
+    }
+}
+
 #[allow(async_fn_in_trait)]
 pub trait StartupOps {
     async fn start_core(&self) -> Result<()>;
@@ -388,6 +421,35 @@ mod tests {
         },
         time::Duration,
     };
+
+    #[tokio::test]
+    async fn slow_startup_keeps_first_check_waiting_until_confirmation_finishes() {
+        let (gate, startup) = update_confirmation::Gate::reserved();
+        let first_check = gate.wait_idle();
+        tokio::pin!(first_check);
+        assert!(gate.busy()); // also blocks the manual check and cached offers
+        assert!(gate.retry().is_none());
+        tokio::select! {
+            biased;
+            _ = &mut first_check => panic!("check preempted startup"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(startup); // completion or cancelled UAC: no automatic re-authorization
+        tokio::time::timeout(Duration::from_secs(1), &mut first_check).await.unwrap();
+        assert!(!gate.busy());
+        let retry = gate.retry().expect("explicit retry after cancellation");
+        assert!(gate.busy() && gate.retry().is_none());
+        drop(retry);
+        assert!(!gate.busy());
+    }
+
+    #[tokio::test]
+    async fn startup_exiting_before_the_timer_does_not_lose_the_wakeup() {
+        let (gate, startup) = update_confirmation::Gate::reserved();
+        drop(startup);
+        tokio::time::timeout(Duration::from_secs(1), gate.wait_idle()).await.unwrap();
+        assert!(!gate.busy());
+    }
 
     struct Fake {
         events: Mutex<Vec<&'static str>>,

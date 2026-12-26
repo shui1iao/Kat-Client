@@ -160,9 +160,16 @@ func TestRealHTTPAndCONNECTViaSameKatSOCKS(t *testing.T) {
 	tr.CloseIdleConnections()
 	time.Sleep(20 * time.Millisecond)
 	h.mu.Lock()
+	beforeUp, beforeDown := h.history.lastUp, h.history.lastDown
+	first := h.statusLocked().(map[string]any)["traffic"].(map[string]any)
+	projected := first["total_up"].(uint64) + first["total_down"].(uint64)
+	advanced := h.history.lastUp != beforeUp || h.history.lastDown != beforeDown
 	h.sampleLocked(time.Now())
 	total := h.history.TotalUp + h.history.TotalDown
 	h.mu.Unlock()
+	if advanced || projected == 0 || projected > total {
+		t.Fatalf("first status must project live traffic without accounting it: advanced=%t projected=%d total=%d", advanced, projected, total)
+	}
 	if total == 0 {
 		t.Fatal("no actual traffic counted")
 	}

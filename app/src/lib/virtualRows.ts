@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 interface VirtualRowsOptions {
   overscan?: number;
@@ -27,46 +27,59 @@ export function useVirtualRows(
     scrollTop: 0,
     viewHeight: 680,
   });
-  const wasEnabledRef = useRef(enabled);
-
-  useEffect(() => {
-    if (!enabled) {
-      setMetrics((prev) => (prev.scrollTop === 0 ? prev : { scrollTop: 0, viewHeight: prev.viewHeight }));
-      return;
-    }
-    const el = scrollRef.current;
+  // A tab can replace the element while keeping both the ref and the row count.
+  // Compare actual nodes after every commit, but bind listeners only on identity changes.
+  const binding = useRef<{ node: HTMLElement; detach: () => void } | null>(null);
+  const bindCurrent = () => {
+    const el = enabled ? scrollRef.current : null;
+    if (binding.current?.node === el) return;
+    binding.current?.detach();
+    binding.current = null;
     if (!el) return;
     let raf = 0;
+    let attached = true;
     const sync = () => {
       raf = 0;
+      if (!attached || el !== scrollRef.current) return;
       const st = Math.max(0, el.scrollTop);
       const vh = el.clientHeight > 0 ? el.clientHeight : 680;
       setMetrics((prev) => (Math.abs(prev.scrollTop - st) < 4 && prev.viewHeight === vh ? prev : { scrollTop: st, viewHeight: vh }));
     };
     sync();
     const onScroll = () => {
-      if (!raf) raf = window.requestAnimationFrame(sync);
+      if (attached && !raf) raf = window.requestAnimationFrame(sync);
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onScroll) : null;
     ro?.observe(el);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
-      el.removeEventListener('scroll', onScroll);
-      ro?.disconnect();
+    binding.current = {
+      node: el,
+      detach() {
+        attached = false;
+        if (raf) window.cancelAnimationFrame(raf);
+        el.removeEventListener('scroll', onScroll);
+        ro?.disconnect();
+      },
     };
-  }, [enabled, scrollRef, totalCount, rowHeight]);
+  };
+  useLayoutEffect(bindCurrent);
+  // FlatConnRows and KernelLogRows can mount before their parent attaches its ref.
+  useEffect(bindCurrent);
+  useLayoutEffect(() => () => {
+    binding.current?.detach();
+    binding.current = null;
+  }, []);
 
-  const justActivated = enabled && !wasEnabledRef.current;
-  wasEnabledRef.current = enabled;
+  return visibleRowRange(totalCount, rowHeight, metrics, enabled, overscan);
+}
 
+export function visibleRowRange(totalCount: number, rowHeight: number,
+  metrics: { scrollTop: number; viewHeight: number }, enabled: boolean, overscan: number): VirtualWindow {
   if (!enabled) {
     return { virtual: false, start: 0, end: totalCount, topPad: 0, bottomPad: 0 };
   }
 
-  const liveEl = scrollRef.current;
-  const rawScrollTop = justActivated && liveEl ? Math.max(0, liveEl.scrollTop) : metrics.scrollTop;
-  const viewHeight = justActivated && liveEl && liveEl.clientHeight > 0 ? liveEl.clientHeight : metrics.viewHeight;
+  const { scrollTop: rawScrollTop, viewHeight } = metrics;
 
   const maxScroll = Math.max(0, totalCount * rowHeight - viewHeight);
   const clampedTop = Math.min(rawScrollTop, maxScroll);

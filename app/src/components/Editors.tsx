@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { CopyButton, Select, StableText } from './ui';
 import { errorText } from '../lib/errors';
 import type { DocumentSession } from '../client/session';
+import { comeFromPress } from '../lib/continuity';
 
 const FieldErrorsContext = createContext<Record<string, string>>({});
 export const EditorSessionContext = createContext<DocumentSession | null>(null);
@@ -71,6 +72,7 @@ export function Modal({
   const content = Children.toArray(children);
 
   const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => comeFromPress(ref.current), []);
   const closeRef = useRef(close);
   closeRef.current = close;
 

@@ -309,9 +309,18 @@ fn resume_journal(j:&mut Journal,dir:&Path,token:&Handle)->Result<()>{match j.ph
  ResumeAction::CleanCommit=>j.cleanup(dir,true),ResumeAction::CleanRollback=>j.cleanup(dir,false),
  ResumeAction::Rollback=>j.rollback(dir,token),
 }}
+// A private journal can exist before status publication or after status cleanup.
+// Even then, never classify an active GUI and its live core as crash leftovers.
+// Keep the same user's singleton through recovery; explicit health rollback uses
+// finish() and its authenticated clean handoff, not this residual path.
+fn reserve_recovery_instance(j:&Journal)->Result<Handle>{
+ if identity::current()?.sid!=j.sid{return Err(bad());}
+ identity::single_instance().map_err(|_|crate::installer_update::gui_running())
+}
 /// Recovered request terminates; never automatically continue with a new transaction.
 pub(super) fn recover_before_new(dir:&Path,token:&Handle,caller_session:u32)->Result<()>{
  if !dir.exists(){return Ok(());}security::verify_protected(dir)?;let Some(mut j)=load(dir)?else{return Ok(())};
+ let _instance=reserve_recovery_instance(&j)?;
  terminate_residual_processes(&j,dir,caller_session,0);
  let _app=super::install_location::validate_target(Path::new(&j.root))?;
  let _runtime=if Path::new(&j.runtime).exists(){super::install_location::pin_runtime_chain(Path::new(&j.runtime),true)?}else{vec![]};
@@ -320,6 +329,7 @@ pub(super) fn recover_before_new(dir:&Path,token:&Handle,caller_session:u32)->Re
 }
 pub(super) fn clear_or_recover_before_setup(dir:&Path,token:&Handle,caller_session:u32,skip_pid:u32)->Result<()>{
  if !dir.exists(){return Ok(());}security::verify_protected(dir)?;let Some(mut j)=load(dir)?else{return Ok(())};
+ let _instance=reserve_recovery_instance(&j)?;
  terminate_residual_processes(&j,dir,caller_session,skip_pid);
  let _app=super::install_location::validate_target(Path::new(&j.root))?;
  let _runtime=if Path::new(&j.runtime).exists(){super::install_location::pin_runtime_chain(Path::new(&j.runtime),true)?}else{vec![]};

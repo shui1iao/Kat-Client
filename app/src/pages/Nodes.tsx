@@ -1,14 +1,17 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
-import { ProtocolTag, protocolInfo } from '../components/ProtocolTag';
+import { bareName, isoToFlag, regionOf } from '../lib/region';
+import { protocolInfo } from '../components/ProtocolTag';
 import { tip } from '../components/Tooltip';
 import { copyNodeName, nodeRows } from '../client/nodeRows';
 import { useState } from 'react';
+import { intervalLabel, type SubscriptionReview } from '../client/subscription';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, StableText } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
+import { MenuField, PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle, Secret } from '../components/Editors';
@@ -24,6 +27,7 @@ import { formatNodeUri } from '../client/nodeUri';
 import { displaySorted, probeTime } from '../client/settings';
 import { latencyTone, probeLabel } from '../lib/format';
 
+const quickInterval = 3600;
 const PROTOCOLS = ['anytls', 'shadowsocks', 'trojan', 'socks5'];
 const METHODS = [
   'aes-128-gcm',
@@ -38,12 +42,19 @@ export function Nodes({ c }: { c: Client }) {
   const [quickURL, setQuickURL] = useState('');
   const [showQuickURL, setShowQuickURL] = useState(true);
   const [search, setSearch] = useState('');
+  const [view, setView] = useState<'nodes' | 'subs'>('nodes');
 
+  const openImport = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const quickImport = async () => {
     const url = quickURL.trim();
-    if (!url) return;
+    if (!url || c.busy.has('subscription:new')) return;
     const r = await c.startSubscription(
-      { url, interval: 3600, auto_update: true, full_only: true, download_mode: 'auto' },
+      { url, interval: quickInterval, follow_interval: false, auto_update: true, full_only: true, download_mode: 'auto' },
       'new',
       false,
       (message) => {
@@ -51,8 +62,11 @@ export function Nodes({ c }: { c: Client }) {
         return true;
       },
     );
-    if (r?.done) setQuickURL('');
-    if (r?.confirmation) setFull({ initialText: url });
+    if (r?.done) setQuickURL(current => current.trim() === url ? '' : current);
+    if (r?.confirmation) {
+      if (!active.current || openImport.current) c.clearSubscriptionReview('new', r.confirmation);
+      else setFull({ initialText: url, initialReview: r.confirmation });
+    }
   };
 
   const [sort, setSort] = useDisplaySort('nodes');
@@ -62,11 +76,13 @@ export function Nodes({ c }: { c: Client }) {
   const [viewing, setViewing] = useState<FullSubscription | null>(null);
   const [full, setFull] = useState<{
     initialText?: string;
+    initialReview?: SubscriptionReview;
     id?: string;
     refresh?: boolean;
     initialMode?: 'remote' | 'local';
   } | null>(null);
 
+  openImport.current = !!full;
   const source = c.source;
   const subs = source?.subscriptions ?? [];
   const providers = source?.kernel.providers ?? [];
@@ -113,7 +129,7 @@ export function Nodes({ c }: { c: Client }) {
     (n) => c.label(n.name),
     (n) => runtimeByName.get(n.name)?.probe_ms,
   );
-  const vNodes = useVirtualRows(nodeScrollRef, nodes.length, 40);
+  const vNodes = useVirtualRows(nodeScrollRef, nodes.length, 52);
   const makeCopyName = (orig: string) => copyNodeName(orig, existingNames);
   const runtimeNames = Array.from(runtimeByName.keys());
   const editable = c.connected && !c.doc.saving;
@@ -129,11 +145,78 @@ export function Nodes({ c }: { c: Client }) {
       setDeleting(null);
   };
 
-  const subscriptionCount = subs.length;
-
   return (
     <div className="nodes-page">
-      {/* Upper: Subscription Cards Strip + Quick Import Dashed Card */}
+      <PageBar
+        tabs={
+          <Segmented
+            value={view}
+            onChange={setView}
+            options={[
+              { value: 'nodes', label: `节点 ${rows.length}` },
+              { value: 'subs', label: `订阅 ${subs.length + providers.length}` },
+            ]}
+          />
+        }
+        search={view === 'nodes' ? <SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" /> : undefined}
+        filtered={view === 'nodes' && (hideUnavailable || sort !== 'config')}
+        menu={
+          view === 'nodes' ? (
+            <>
+              <MenuField label="排序">
+                <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
+              </MenuField>
+              <MenuField label="隐藏不可用">
+                <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
+              </MenuField>
+          <button
+                type="button"
+                className={'btn' + (c.probeAllProgress ? ' spin' : '')}
+                aria-label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : undefined}
+                disabled={
+                  c.status?.runtime.state !== 'running' ||
+                  !!c.probeAllProgress ||
+                  [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
+                }
+                onClick={() => void c.probeAll()}
+              >
+                <Icon name={c.probeAllProgress ? 'refresh' : 'bolt'} size={16} />
+                <StableText
+                  current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
+                  items={['全部测速', '999/999']}
+                />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={!editable || !subs.length || [...c.busy].some((k) => k.startsWith('subscription:'))}
+              onClick={() => void c.updateAllSubscriptions()}
+            >
+              <Icon name="refresh" size={14} />
+              全部更新
+            </button>
+          )
+        }
+        action={
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!editable || (view === 'subs' && c.busy.has('subscription:new'))}
+            onClick={() =>
+              view === 'nodes'
+                ? setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })
+                : setFull({ initialText: '' })
+            }
+          >
+            <Icon name="plus" size={14} />
+            添加
+          </button>
+        }
+      />
+      <Swap id={view} order={view === 'nodes' ? 0 : 1}>
+      {view === 'subs' && (
       <div className="subs-strip">
         {subs.map((s) => (
           <SubscriptionCard
@@ -146,7 +229,7 @@ export function Nodes({ c }: { c: Client }) {
               if (!s.url) setFull({ id: s.id, initialMode: 'local' });
               else
                 void c.updateSubscription(s.id).then((outcome) => {
-                  if (outcome === 'confirmation') setFull({ id: s.id, refresh: true });
+                  if (outcome === 'confirmation') setFull(current => current ?? { id: s.id, refresh: true });
                 });
             }}
           />
@@ -190,17 +273,6 @@ export function Nodes({ c }: { c: Client }) {
               <Icon name="plus" size={15} />
               添加订阅
             </span>
-            {subscriptionCount >= 2 && (
-              <button
-                type="button"
-                className="btn sm"
-                disabled={!editable || [...c.busy].some((k) => k.startsWith('subscription:'))}
-                onClick={() => void c.updateAllSubscriptions()}
-              >
-                <Icon name="refresh" size={12} />
-                全部更新
-              </button>
-            )}
           </header>
           <form
             className="quick-import-form"
@@ -217,6 +289,7 @@ export function Nodes({ c }: { c: Client }) {
                 placeholder="粘贴订阅链接"
                 autoComplete="off"
                 spellCheck={false}
+                readOnly={c.busy.has('subscription:new')}
                 value={quickURL}
                 onChange={(e) => setQuickURL(e.target.value)}
               />
@@ -239,106 +312,102 @@ export function Nodes({ c }: { c: Client }) {
             </button>
           </form>
           <div className="qi-foot">
-            <span>支持 Clash YAML</span>
-            <button type="button" className="link-btn" onClick={() => setFull({ initialText: quickURL })}>
+            <span>快捷导入 · {intervalLabel(quickInterval)}</span>
+            <button type="button" className="link-btn" disabled={c.busy.has('subscription:new')} onClick={() => setFull({ initialText: quickURL })}>
               本地文件 / 更多选项
             </button>
           </div>
         </section>
       </div>
+      )}
 
-      {/* Lower: Searchable & Source-Filterable Node Table */}
+      {view === 'nodes' && (
       <section className="card table-card" aria-label="节点列表">
-        <div className="table-toolbar">
-          <SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" />
-          <span className="sp" />
-          <button
-            type="button"
-            className={'btn sm' + (hideUnavailable ? ' is-on' : '')}
-            aria-pressed={hideUnavailable}
-            onClick={() => setHideUnavailable(!hideUnavailable)}
-          >
-            <Icon name={hideUnavailable ? 'eyeOff' : 'eye'} size={13} />
-            隐藏不可用
-          </button>
-          <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
-          <button
-            type="button"
-            className={'btn sm' + (c.probeAllProgress ? ' spin' : '')}
-            aria-label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : undefined}
-            disabled={
-              c.status?.runtime.state !== 'running' ||
-              !!c.probeAllProgress ||
-              [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
-            }
-            onClick={() => void c.probeAll()}
-          >
-            <Icon name={c.probeAllProgress ? 'refresh' : 'bolt'} size={13} />
-            <StableText
-              current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
-              items={['全部测速', '999/999']}
-            />
-          </button>
-          <button
-            type="button"
-            className="btn sm primary"
-            disabled={!editable}
-            onClick={() => setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })}
-          >
-            <Icon name="plus" size={13} />
-            添加节点
-          </button>
-        </div>
-
         <div className="node-table-scroll" ref={nodeScrollRef}>
-          <div className="live-node-head">
-            <span>#</span>
-            <span>名称</span>
-            <span>协议</span>
-            <span>节点地址</span>
-            <span>来源</span>
+          <div className="flow-head has-acts">
+            <span />
+            <span>名称 · 协议</span>
+            <span>地址 · 来源</span>
+            <span />
             <span className="r">延迟</span>
-            <span className="r" aria-label="操作">
-              操作
-            </span>
           </div>
           {vNodes.topPad > 0 && <div style={{ height: vNodes.topPad }} aria-hidden="true" />}
-          {(vNodes.virtual ? nodes.slice(vNodes.start, vNodes.end) : nodes).map((n, relIdx) => {
-            const idx = vNodes.start + relIdx;
+          {(vNodes.virtual ? nodes.slice(vNodes.start, vNodes.end) : nodes).map((n) => {
+            const region = regionOf(c.label(n.name)) ?? regionOf(n.name);
             const manual = n.manual;
             const copy = n.copy;
             const shareUri = copy ? formatNodeUri(copy, c.label(n.name)) : null;
             const runtime = runtimeByName.get(n.name);
+            const interruption = c.nodeProbeFeedback?.(n.name, runtime?.probe_at);
             const busy = c.busy.has('probe.node:' + n.name) || !!c.probeAllProgress?.names.includes(n.name);
             return (
-              <div key={n.name} className="live-node-row" data-node={n.name}>
-                <span className="muted num">{idx + 1}</span>
-                <b {...tip(c.label(n.name), true)}>{c.label(n.name)}</b>
-                <span>
-                  <ProtocolTag type={n.type} />
+              <div key={n.name} className="row flow-row has-acts" data-node={n.name}>
+                {region ? (
+                  <span className="lead is-flag">{isoToFlag(region.iso)}</span>
+                ) : (
+                  <span className="lead">
+                    <Icon name="nodes" size={17} />
+                  </span>
+                )}
+                <span className="row-text">
+                  <span className="row-t" {...tip(c.label(n.name), true)}>{region ? bareName(c.label(n.name)) : c.label(n.name)}</span>
+                  <span className="row-s">{protocolInfo(n.type).label}</span>
                 </span>
-                <span className="node-addr mono" {...tip(n.address ?? '—', true)}>
-                  {n.address ?? '—'}
-                </span>
-                <span className={manual ? 'node-source manual' : 'node-source'} {...tip(n.source ?? '—', true)}>
-                  {n.source ?? '—'}
-                </span>
-                <span
-                  {...tip(runtime?.probe_at ? '最近测速 ' + probeTime(runtime.probe_at) : '最近测速 —')}
-                  className={
-                    'node-lat num' +
-                    (busy
-                      ? ''
-                      : runtime?.probe_error
-                        ? ' lat-bad'
-                        : runtime?.probe_ms == null
-                          ? ' muted'
-                          : ' lat-' + latencyTone(runtime.probe_ms))
-                  }
-                >
-                  {busy ? '测速中…' : probeLabel(runtime?.probe_ms, runtime?.probe_error)}
+                <span className="row-text">
+                  <span className="row-t num" {...tip(n.address ?? '—', true)}>{n.address ?? '—'}</span>
+                  <span className="row-s">{n.source ?? '—'}</span>
                 </span>
                 <div className="row-actions">
+                  <span className="row-more">
+                    {shareUri && (
+                      <CopyButton
+                        variant="icon"
+                        icon="link"
+                        text={shareUri}
+                        label="复制节点链接"
+                        copiedLabel="已复制链接"
+                      />
+                    )}
+                    {manual && (
+                      <button
+                        type="button"
+                        className="ib"
+                        data-slot="2"
+                        {...tip('编辑节点')}
+                        disabled={!editable}
+                        onClick={() => setNode({ value: manual, previous: n.name })}
+                        aria-label="编辑节点"
+                      >
+                        <Icon name="edit" size={14} />
+                      </button>
+                    )}
+                    {copy && (
+                      <button
+                        type="button"
+                        className="ib"
+                        data-slot="3"
+                        {...tip('复制为手动节点')}
+                        disabled={!editable}
+                        onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
+                        aria-label="复制节点"
+                      >
+                        <Icon name="copy" size={14} />
+                      </button>
+                    )}
+                    {manual && (
+                      <button
+                        type="button"
+                        className="ib danger"
+                        data-slot="4"
+                        {...tip('删除节点')}
+                        disabled={!editable}
+                        onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
+                        aria-label="删除节点"
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    )}
+                  </span>
                   <button
                     type="button"
                     className={'ib' + (busy ? ' spin' : '')}
@@ -350,64 +419,43 @@ export function Nodes({ c }: { c: Client }) {
                   >
                     <Icon name="bolt" size={14} />
                   </button>
-                  {shareUri && (
-                    <CopyButton
-                      variant="icon"
-                      icon="link"
-                      text={shareUri}
-                      label="复制节点链接"
-                      copiedLabel="已复制链接"
-                    />
-                  )}
-                  {manual && (
-                    <button
-                      type="button"
-                      className="ib"
-                      data-slot="2"
-                      {...tip('编辑节点')}
-                      disabled={!editable}
-                      onClick={() => setNode({ value: manual, previous: n.name })}
-                      aria-label="编辑节点"
-                    >
-                      <Icon name="edit" size={14} />
-                    </button>
-                  )}
-                  {copy && (
-                    <button
-                      type="button"
-                      className="ib"
-                      data-slot="3"
-                      {...tip('复制为手动节点')}
-                      disabled={!editable}
-                      onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
-                      aria-label="复制节点"
-                    >
-                      <Icon name="copy" size={14} />
-                    </button>
-                  )}
-                  {manual && (
-                    <button
-                      type="button"
-                      className="ib danger"
-                      data-slot="4"
-                      {...tip('删除节点')}
-                      disabled={!editable}
-                      onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
-                      aria-label="删除节点"
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  )}
                 </div>
+                <span
+                  {...tip(interruption ? interruption + (runtime?.probe_at ? ' · 上次 ' + probeLabel(runtime.probe_ms, runtime.probe_error) + ' · ' + probeTime(runtime.probe_at) : '') : runtime?.probe_at ? '最近测速 ' + probeTime(runtime.probe_at) : '最近测速 —')}
+                  className={
+                    'row-num num' +
+                    (busy || interruption
+                      ? ''
+                      : runtime?.probe_error
+                        ? ' lat-bad'
+                        : runtime?.probe_ms == null
+                          ? ' muted'
+                          : ' lat-' + latencyTone(runtime.probe_ms))
+                  }
+                >
+                  {busy ? '测速中…' : interruption ?? probeLabel(runtime?.probe_ms, runtime?.probe_error)}
+                </span>
               </div>
             );
           })}
           {vNodes.bottomPad > 0 && <div style={{ height: vNodes.bottomPad }} aria-hidden="true" />}
           {!nodes.length && (
-            <Empty>{!c.connected ? '未连接' : rows.length ? '没有匹配的节点' : '暂无节点'}</Empty>
+            <Empty>
+              {!c.connected ? (
+                '未连接'
+              ) : rows.length ? (
+                '没有匹配的节点'
+              ) : (
+                <button type="button" className="btn" onClick={() => setView('subs')}>
+                  暂无节点，去添加订阅
+                </button>
+              )}
+            </Empty>
           )}
         </div>
       </section>
+      )}
+      </Swap>
 
       {viewing && <SubscriptionViewer s={viewing} close={() => setViewing(null)} />}
       {full && <SubscriptionImport c={c} {...full} close={() => setFull(null)} />}

@@ -26,6 +26,7 @@ const suite = [
   "tests-ui/settings.test.ts",
   "tests-ui/sidebar.test.ts",
   "tests-ui/smart-probe.test.ts",
+  "tests-ui/policy-scope.test.ts",
   "tests-ui/source-group.test.ts",
   "tests-ui/subscription-round2b.test.ts",
   "tests-ui/subscription.test.ts",

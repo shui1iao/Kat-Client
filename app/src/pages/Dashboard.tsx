@@ -1,20 +1,22 @@
-import { NetworkDiagnostics } from '../components/NetworkDiagnostics';
+import { NetworkDiagnostics, type useNetworkDiagnostics } from '../components/NetworkDiagnostics';
 import { parseConnectionRule, topConnections } from '../client/presentation';
 import { useState } from 'react';
 import { Icon } from '../components/Icon';
 import { DomainIcon } from '../components/EntityIcons';
 import { tip } from '../components/Tooltip';
-import { Card, Empty, Segmented, useSize } from '../components/ui';
+import { Card, Empty, Segmented, Swap } from '../components/ui';
 import { SpeedChart } from '../charts/SpeedChart';
 import { WeekBars, type Bar } from '../charts/WeekBars';
 import { DomainRankList, TrafficDistribution, type DomainRankItem } from '../charts/TrafficDistribution';
-import { countStr, dateStr, showBytes, showRate, trafficSlices, SERIES_COLORS } from '../client/display';
+import { countStr, dateStr, showBytes, showRate, showUptime, trafficSlices, SERIES_COLORS } from '../client/display';
 import type { Client } from '../client/useClient';
+import { windowSamples } from '../client/realtime';
 
 export type ConnTab = 'active' | 'closed';
 type SpeedRange = '5m' | '1h' | '12h';
 type UsageRange = 'today' | '7d' | 'month';
 type DestTab = 'domain' | 'policy';
+type Panel = 'rate' | 'usage' | 'dest' | 'check';
 
 function splitDayTraffic(d: { up?: number; down?: number; direct_up?: number; direct_down?: number; proxy_up?: number; proxy_down?: number }) {
   const up = d.up ?? 0;
@@ -26,58 +28,27 @@ function splitDayTraffic(d: { up?: number; down?: number; direct_up?: number; di
   return { up, down, direct, proxy, total: direct + proxy };
 }
 
-export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab: ConnTab, connId?: number) => void }) {
+export function Dashboard({ c, diagnostics, onConnections }: {
+  c: Client;
+  diagnostics: ReturnType<typeof useNetworkDiagnostics>;
+  onConnections: (tab: ConnTab, connId?: number) => void;
+}) {
   const [range, setRange] = useState<SpeedRange>('5m');
   const [usageRange, setUsageRange] = useState<UsageRange>('today');
+  const [panel, setPanel] = useState<Panel>('rate');
   const [destTab, setDestTab] = useState<DestTab>('domain');
 
   const s = c.status;
   const t = s?.traffic;
-  const nowMs = Date.now();
+  const nowMs = c.rateAt;
   const windowMs = { '5m': 300000, '1h': 3600000, '12h': 43200000 }[range];
   const minSlotMs = range === '5m' ? 2500 : 30000;
   const windowStart = nowMs - windowMs;
   const speedFine = c.speedHistory?.fine ?? [];
   const speedCoarse = c.speedHistory?.coarse ?? [];
-  const maxAt = nowMs + 2000;
-  const clampSample = (x: { at: number; down: number; up: number }) =>
-    x.at > nowMs ? { at: nowMs, down: x.down, up: x.up } : x;
-  const history = (() => {
-    if (range === '5m') {
-      const base = speedFine.length > 0 ? speedFine : c.samples;
-      const out = base.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
-      if (speedFine.length > 0 && c.samples.length > 0) {
-        const lastAt = out.length > 0 ? out[out.length - 1].at : 0;
-        for (const x of c.samples) {
-          if (x.at > lastAt && x.at >= windowStart && x.at <= maxAt) out.push(clampSample(x));
-        }
-      }
-      return out;
-    }
-    const coarseInWindow = speedCoarse.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
-    if (coarseInWindow.length === 0) {
-      return c.samples.filter((x) => x.at >= windowStart && x.at <= maxAt).map(clampSample);
-    }
-    const lastCoarseAt = coarseInWindow[coarseInWindow.length - 1].at;
-    const liveTail = (speedFine.length > 0 ? speedFine : c.samples).filter(
-      (x) => x.at > lastCoarseAt && x.at <= maxAt,
-    );
-    if (liveTail.length === 0) return coarseInWindow;
-    let sumDown = 0;
-    let sumUp = 0;
-    for (const x of liveTail) {
-      sumDown += x.down;
-      sumUp += x.up;
-    }
-    return [
-      ...coarseInWindow,
-      {
-        at: Math.min(liveTail[liveTail.length - 1].at, nowMs),
-        down: sumDown / liveTail.length,
-        up: sumUp / liveTail.length,
-      },
-    ];
-  })();
+  const history = range === '5m'
+    ? windowSamples(speedFine.length ? speedFine : c.samples, [], windowStart, nowMs)
+    : windowSamples(c.samples, speedCoarse, windowStart, nowMs);
   const onSpeedRangeChange = (next: SpeedRange) => {
     setRange(next);
     if (next !== '5m') void c.refreshSpeedHistory?.(speedCoarse.length === 0);
@@ -248,9 +219,7 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
         ? dailyList.filter((d) => d.date >= sevenDaysStartStr && d.date <= todayStr)
         : dailyList.filter((d) => d.date.startsWith(currentMonthPrefix));
 
-  let maxRecordedDomainCount = 0;
   for (const d of relevantDays) {
-    if ((d.domain_count ?? 0) > maxRecordedDomainCount) maxRecordedDomainCount = d.domain_count!;
     for (const dom of d.domains ?? []) {
       const sp = splitDayTraffic(dom);
       const prev = domainAgg.get(dom.name) ?? { name: dom.name, total: 0, up: 0, down: 0, proxy: 0, direct: 0 };
@@ -272,64 +241,160 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
     }
   }
   const domainRankList = [...domainAgg.values()].sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1));
-  const totalDomainCount = useRuntimeDomainFallback
-    ? Math.max(domainRankList.length, t?.domains?.length ?? 0)
-    : Math.max(maxRecordedDomainCount, domainRankList.length);
-
   const total = t?.total_down == null || t.total_up == null ? null : t.total_down + t.total_up;
-  const items = s?.connections.items ?? [];
+  const items = c.connectionError ? [] : s?.connections.items ?? [];
   const tcp = s?.connections.tcp ?? (items.length ? items.filter((x) => x.network !== 'udp').length : null);
   const udp = s?.connections.udp ?? (items.length ? items.filter((x) => x.network === 'udp').length : null);
-  const all = running ? s?.connections.total ?? items.length : null;
+  const all = running ? s?.connections.total ?? null : null;
 
-  // Show as many live rows as the card comfortably holds (30px pitch): 5 on a laptop, more on a desktop.
-  const [acRef, acSize] = useSize<HTMLDivElement>();
-  const acLimit = acSize.h > 0 ? Math.max(3, Math.min(30, Math.round(acSize.h / 34))) : 5;
-  const acRowH = acSize.h > 0 ? Number(Math.max(28, Math.min(36, (acSize.h - 6 - (acLimit - 1) * 2) / acLimit)).toFixed(2)) : 32;
-  const topRows = topConnections(running ? items : [], c.connectionSpeeds, acLimit);
+  const topRows = topConnections(running ? items : [], c.connectionSpeeds, 3);
   const rangeLabel = { today: '今天', '7d': '7 天', month: '本月' }[usageRange];
 
-  return (
-    <div className="dash ov overview-bento">
-      {/* Row 1 Left (Span 6): Live Speed Telemetry */}
-      <Card
-        className="hero-telemetry ov-speed"
-        title="实时速率"
-        extra={
-          <Segmented
-            size="sm"
-            value={range}
-            onChange={onSpeedRangeChange}
-            options={[
-              { value: '5m', label: '5 分钟' },
-              { value: '1h', label: '1 小时' },
-              { value: '12h', label: '12 小时' },
-            ]}
-          />
-        }
-      >
-        <div className="speed-kpi-strip">
-          <div className="speed-kpi-item is-down">
-            <span className="hero-rate-label is-down">
-              <i style={{ background: 'var(--down)' }} />
-              下载
-            </span>
-            <div className="speed-kpi-val num">
-              <RateValue value={showRate(t?.down_rate)} />
-            </div>
-          </div>
-          <div className="speed-kpi-item is-up">
-            <span className="hero-rate-label is-up">
-              <i style={{ background: 'var(--up)' }} />
-              上传
-            </span>
-            <div className="speed-kpi-val num">
-              <RateValue value={showRate(t?.up_rate)} />
-            </div>
-          </div>
-        </div>
+  const [downValue, downUnit] = (running ? showRate(t?.down_rate) : '—').split(' ');
+  const digits = downValue.replace('.', '').length;
+  const todayTotal = todayEntry ? splitDayTraffic(todayEntry).total : t ? (t.today_up ?? 0) + (t.today_down ?? 0) : null;
 
-        <div className="speed-chart-box">
+  const panelView = panel === 'rate' ? range : panel === 'usage' ? usageRange : panel === 'dest' ? destTab : 'check';
+  const [toolSlot, setToolSlot] = useState<HTMLElement | null>(null);
+
+  const panelTabs = (
+    <Segmented
+      size="sm"
+      ariaLabel="流量面板"
+      value={panel}
+      onChange={setPanel}
+      options={[
+        { value: 'rate', label: '速率' },
+        { value: 'usage', label: '用量' },
+        { value: 'dest', label: '去向' },
+        { value: 'check', label: '检测' },
+      ]}
+    />
+  );
+  return (
+    <div className="overview">
+      <section className="hero" aria-label="实时速率">
+        <div className="hero-rate" aria-label="下载速率">
+          <span className="hero-value"><span style={digits > 3 ? { fontSize: `${3 / digits}em` } : undefined}>{downValue}</span></span>
+          {downUnit && <span className="rate-unit"><Icon name="download" size={16} />{downUnit}</span>}
+        </div>
+        <dl>
+          <dt>上传</dt>
+          <dd className="num">{running ? showRate(t?.up_rate) : '—'}</dd>
+          <dt>今天</dt>
+          <dd className="num">{showBytes(todayTotal)}</dd>
+          <dt>已运行</dt>
+          <dd className="num">{running ? showUptime(s?.runtime.uptime_ms) : '—'}</dd>
+        </dl>
+      </section>
+
+      <div className="split">
+        <Card
+          title="活跃连接"
+          extra={
+            <button
+              type="button"
+              className="link-btn num"
+              aria-label="查看全部连接"
+              onClick={() => onConnections('active')}
+              {...tip(`TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(all)} 条`)}
+            >
+              {c.coreUnreachable ? '未响应' : running ? countStr(c.connectionError ? null : s?.connections.active) : '未运行'}
+              <Icon name="chevRight" size={13} />
+            </button>
+          }
+        >
+          <div className="ac-list">
+            {topRows.map((x) => {
+              const chain = x.chain ?? [];
+                const rawExit = chain.at(-1);
+                const exit = chain.length ? (rawExit === 'direct' ? 'direct' : c.label(rawExit)) : null;
+                const target = x.dest_host || x.host || x.target;
+                const parsedRule = parseConnectionRule(x.rule);
+                const hoverDetail = [
+                x.process_name,
+                x.network ? x.network.toUpperCase() : '',
+                parsedRule ? `${parsedRule.type}${parsedRule.payload ? ' ' + parsedRule.payload : ''}` : x.rule,
+                chain.map(c.label).join(' → '),
+              ]
+                .filter(Boolean)
+                .join(' · ');
+                const spd = c.connectionSpeeds[x.id];
+                const spdText = spd == null ? '—' : spd === 0 ? '0 B/s' : showRate(spd);
+              return (
+                <button
+                  key={x.id}
+                  type="button"
+                  className="ac-row"
+                  aria-label={`${target || '无目标'}，${hoverDetail}，打开连接详情`}
+                  onClick={() => onConnections('active', x.id)}
+                  {...tip(hoverDetail)}
+                >
+                  <DomainIcon domain={target} ip={x.dest_ip} rule={x.rule} />
+                  <span className="ac-text">
+                    <span>{target || '—'}</span>
+                    <span className="ac-exit">{exit || '—'}</span>
+                  </span>
+                  <span className={'ac-rate num' + (!spd ? ' is-zero' : '')}>{spdText}</span>
+                </button>
+              );
+            })}
+            {!topRows.length && <Empty>{c.coreUnreachable ? '内核未响应' : !running ? '内核未运行' : c.connectionError ? '连接数据已过期' : !c.connectionSnapshot ? '正在读取连接…' : '暂无活跃连接'}</Empty>}
+          </div>
+        </Card>
+
+        <Card
+          className="ov-panel"
+          extra={
+            <>
+              {panelTabs}
+              {/* Each view brings its own control; the diagnostics view fills the slot itself. */}
+              <div className="ov-tools" key={panel} ref={setToolSlot}>
+                {panel === 'rate' && (
+            <Segmented
+              size="sm"
+              ariaLabel="速率时段"
+              value={range}
+              onChange={onSpeedRangeChange}
+              options={[
+                { value: '5m', label: '5 分钟' },
+                { value: '1h', label: '1 小时' },
+                { value: '12h', label: '12 小时' },
+              ]}
+            />
+                )}
+                {panel === 'usage' && (
+            <Segmented
+              size="sm"
+              ariaLabel="用量时段"
+              value={usageRange}
+              onChange={setUsageRange}
+              options={[
+                { value: 'today', label: '今天' },
+                { value: '7d', label: '7 天' },
+                { value: 'month', label: '本月' },
+              ]}
+            />
+                )}
+                {panel === 'dest' && (
+            <Segmented
+              size="sm"
+              ariaLabel="去向分类"
+              value={destTab}
+              onChange={setDestTab}
+              options={[
+                { value: 'domain', label: '域名' },
+                { value: 'policy', label: '策略' },
+              ]}
+            />
+                )}
+              </div>
+            </>
+          }
+        >
+          <Swap id={panelView} order={PANELS.indexOf(panel) * 10 + PANEL_VIEWS.indexOf(panelView)}>
+            {panel === 'rate' && (
+            <div className="speed-chart-box">
           <SpeedChart
             samples={history}
             windowMs={windowMs}
@@ -338,26 +403,10 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
             withSec={range === '5m'}
             density={range === '5m' ? 'relaxed' : 'default'}
           />
-        </div>
-      </Card>
-
-      {/* Row 1 Right (Span 6): Traffic Usage */}
-      <Card
-        className="ov-usage"
-        title="流量用量"
-        extra={
-          <Segmented
-            size="sm"
-            value={usageRange}
-            onChange={setUsageRange}
-            options={[
-              { value: 'today', label: '今天' },
-              { value: '7d', label: '7 天' },
-              { value: 'month', label: '本月' },
-            ]}
-          />
-        }
-      >
+            </div>
+            )}
+            {panel === 'usage' && (
+            <>
         <div className="usage-overview">
           <div className="usage-top-row num">
             <div className="usage-big-total">
@@ -379,24 +428,10 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
         </div>
 
         <WeekBars data={usageBars} mode={usageRange} />
-      </Card>
-
-      {/* Row 2 Left (Span 6): Traffic Destination (Domain / Policy) */}
-      <Card
-        className="ov-dest"
-        title="流量去向"
-        extra={
-          <Segmented
-            size="sm"
-            value={destTab}
-            onChange={setDestTab}
-            options={[
-              { value: 'domain', label: '域名' },
-              { value: 'policy', label: '策略' },
-            ]}
-          />
-        }
-      >
+            </>
+            )}
+            {panel === 'dest' && (
+            <>
         {destTab === 'policy' ? (
           <TrafficDistribution items={distribution} running={!!running} />
         ) : (
@@ -414,83 +449,24 @@ export function Dashboard({ c, onConnections }: { c: Client; onConnections: (tab
             </>
           ) : (
             <>
-              <span>{rangeLabel}</span>
-              <span>
-                <b>{t ? countStr(totalDomainCount) : '—'}</b> 个域名
-              </span>
+              <span>{useRuntimeDomainFallback ? '本次运行' : `${rangeLabel} · 每天最多保留前 12 名`}</span>
+              <span>已记录域名<b>{t ? countStr(domainRankList.length) : '—'}</b></span>
             </>
           )}
         </footer>
-      </Card>
-
-      {/* Row 3 Left (Span 6 — Compact Side-by-Side): Active Connections */}
-      <Card
-        className="ov-live"
-        title="活跃连接"
-        extra={
-          <button type="button" className="ac-extra-link" onClick={() => onConnections('active')}>
-            {running ? (
-              <>
-                全部 <Icon name="chevRight" size={13} />
-              </>
-            ) : (
-              '未运行'
+            </>
             )}
-          </button>
-        }
-      >
-        <div className="ac-list" ref={acRef} style={{ "--ac-row-h": `${acRowH}px` } as Record<string, string>}>
-          {topRows.map((x) => {
-            const chain = x.chain ?? [];
-            const rawExit = chain.at(-1);
-            const exit = chain.length ? (rawExit === 'direct' ? 'direct' : c.label(rawExit)) : null;
-            const target = x.dest_host || x.host || x.target;
-            const parsedRule = parseConnectionRule(x.rule);
-            const hoverDetail = [
-              x.process_name,
-              x.network ? x.network.toUpperCase() : '',
-              parsedRule ? `${parsedRule.type}${parsedRule.payload ? ' ' + parsedRule.payload : ''}` : x.rule,
-              chain.map(c.label).join(' → '),
-            ]
-              .filter(Boolean)
-              .join(' · ');
-            const spd = c.connectionSpeeds[x.id];
-            const spdText = spd == null ? '—' : spd === 0 ? '0 B/s' : showRate(spd);
-            return (
-              <button
-                key={x.id}
-                type="button"
-                className="ac-row"
-                aria-label={`${target || '无目标'}，${hoverDetail}，打开连接详情`}
-                onClick={() => onConnections('active', x.id)}
-                {...tip(hoverDetail)}
-              >
-                <span className="ac-main-cell">
-                  <DomainIcon domain={target} ip={x.dest_ip} rule={x.rule} size="sm" />
-                  <span className="ac-target">{target || '—'}</span>
-                </span>
-                <span className="ac-exit">{exit || '—'}</span>
-                <span className={'ac-rate num' + (!spd ? ' is-zero' : '')}>{spdText}</span>
-              </button>
-            );
-          })}
-          {(!running || !topRows.length) && <Empty icon="link" title="暂无活跃连接" hint="产生新连接后，这里实时展示速率最高的前 5 条" />}
-        </div>
-        <footer className="analytics-foot num">
-          <span>
-            TCP<b>{countStr(tcp)}</b> · UDP<b>{countStr(udp)}</b>
-          </span>
-          <span>
-            累计<b>{countStr(all)}</b> 条
-          </span>
-        </footer>
-      </Card>
-
-      {/* Row 3 Right (Span 6 — Paired Bottom Row): Network Diagnostics */}
-      <NetworkDiagnostics c={c} />
+            {panel === 'check' && <NetworkDiagnostics c={c} tools={toolSlot} state={diagnostics} />}
+          </Swap>
+        </Card>
+      </div>
     </div>
   );
 }
+
+const PANELS = ['rate', 'usage', 'dest', 'check'];
+/** Left-to-right position of each view inside its panel. */
+const PANEL_VIEWS = ['5m', '1h', '12h', 'today', '7d', 'month', 'domain', 'policy', 'check'];
 
 function RateValue({ value }: { value: string }) {
   const split = value.lastIndexOf(' ');

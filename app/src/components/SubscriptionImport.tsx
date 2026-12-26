@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmModal } from './Confirm';
 import { Modal, Field, LocalError, Secret } from './Editors';
 import { Segmented, Select } from './ui';
 import { host } from '../client/ipc';
-import { intervalLabel, routeLabel, subscriptionFieldErrors } from '../client/subscription';
+import { intervalLabel, routeLabel, subscriptionFieldErrors, type SubscriptionReview } from '../client/subscription';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
-import type { ImportedDocument, SubscriptionPreview } from '../client/types';
+import { parseDocument } from '../client/document';
+import type { ImportedDocument } from '../client/types';
 
 export function SubscriptionImport({
   c,
@@ -15,6 +16,7 @@ export function SubscriptionImport({
   id,
   refresh = false,
   initialMode,
+  initialReview,
 }: {
   c: Client;
   close: () => void;
@@ -22,21 +24,34 @@ export function SubscriptionImport({
   id?: string;
   refresh?: boolean;
   initialMode?: 'remote' | 'local';
+  initialReview?: SubscriptionReview;
 }) {
   const old = c.source?.subscriptions?.find((s) => s.id === id);
+  const [review, setReview] = useState<SubscriptionReview | undefined>(initialReview ?? (id ? c.subscriptionReviews[id] : undefined));
+  const request = review?.params;
   const [mode, setMode] = useState<'remote' | 'local'>(
-    initialMode ?? (old ? (old.url ? 'remote' : 'local') : initialText && !/^https:\/\//i.test(initialText.trim()) ? 'local' : 'remote'),
+    typeof request?.text === 'string' ? 'local' : initialMode ?? (old ? (old.url ? 'remote' : 'local') : initialText && !/^https:\/\//i.test(initialText.trim()) ? 'local' : 'remote'),
   );
-  const [text, setText] = useState(initialText || old?.url || '');
-  const [name, setName] = useState(old?.name ?? '');
+  const [text, setText] = useState(String(request?.text ?? request?.url ?? (initialText || old?.url || '')));
+  const [name, setName] = useState(String(request?.name ?? old?.name ?? ''));
   const [interval, setInterval] = useState(
-    old?.auto_update === false ? '0' : old?.follow_interval ? 'follow' : String(old?.interval ?? 86400),
+    (request?.auto_update ?? old?.auto_update) === false ? '0' : (request?.follow_interval ?? old?.follow_interval) ? 'follow' : String(request?.interval ?? old?.interval ?? 86400),
   );
-  const [downloadMode, setDownloadMode] = useState<'auto' | 'direct' | 'proxy'>(old?.download_mode ?? 'auto');
-  const [error, setError] = useState(
-    refresh && !c.subscriptionReviews[id ?? 'new'] ? c.subscriptionNotices[id ?? ''] ?? '' : '',
+  const [downloadMode, setDownloadMode] = useState<'auto' | 'direct' | 'proxy'>(
+    request?.download_mode === 'direct' || request?.download_mode === 'proxy' || request?.download_mode === 'auto'
+      ? request.download_mode : old?.download_mode ?? 'auto',
   );
-  const [review, setReview] = useState<SubscriptionPreview | null>(c.subscriptionReviews[id ?? 'new']?.preview ?? null);
+  const [error, setError] = useState(refresh && id && !review ? c.subscriptionNotices[id] ?? '' : '');
+  const [showURL, setShowURL] = useState(false);
+  // The server may derive the name, reuse an existing URL, or adopt the
+  // server-provided interval. Show the result, not the form's fallback values.
+  const candidate = useMemo(() => {
+    if (!review) return;
+    const p = review.preview;
+    try {
+      return parseDocument(p.text!, p.format).subscriptions?.find(s => s.id === (p.id ?? review.params.id));
+    } catch { return undefined; }
+  }, [review]);
   const alive = useRef(true);
   const key = id ?? 'new';
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -52,10 +67,11 @@ export function SubscriptionImport({
   }, []);
 
   const invalidate = () => {
-    setReview(null);
+    setReview(undefined);
+    setShowURL(false);
     setError('');
     setFields({});
-    c.clearSubscriptionReview(key);
+    if (review) c.clearSubscriptionReview(key, review);
   };
   const change = (value: string) => {
     invalidate();
@@ -102,11 +118,14 @@ export function SubscriptionImport({
 
   const importNow = async () => {
     setError('');
-    const errors = subscriptionFieldErrors({ mode, text, name, interval });
-    setFields(errors);
-    if (Object.keys(errors).length) return;
+    if (review && !candidate) return;
+    if (!review) {
+      const errors = subscriptionFieldErrors({ mode, text, name, interval });
+      setFields(errors);
+      if (Object.keys(errors).length) return;
+    }
     const result = await c.startSubscription(
-      {
+      review?.params ?? {
         ...(mode === 'remote' ? { url: text.trim() } : { text }),
         ...(id ? { id } : {}),
         ...(name ? { name } : {}),
@@ -128,13 +147,18 @@ export function SubscriptionImport({
         setError(message);
         return true;
       },
-      !!review,
+      review,
     );
-    if (!alive.current) return;
-    if (result?.confirmation) {
-      setReview(result.confirmation.preview);
+    if (!alive.current) {
+      if (!id && result?.confirmation) c.clearSubscriptionReview(key, result.confirmation);
       return;
     }
+    if (result?.confirmation) {
+      setShowURL(false);
+      setReview(result.confirmation);
+      return;
+    }
+    if (result?.error) setReview(undefined);
     if (result?.done) close();
   };
 
@@ -170,11 +194,12 @@ export function SubscriptionImport({
       className="subscription-modal"
       title={id ? '编辑订阅' : '导入订阅'}
       close={() => {
-        c.clearSubscriptionReview(key);
+        if (review) c.clearSubscriptionReview(key, review);
         close();
       }}
       closeWhileBusy
       save={() => void importNow()}
+      saveDisabled={!!review && !candidate}
       saveLabel={review ? '确认变化并' + (id ? '更新' : '导入') : id ? '保存并更新' : '导入'}
       busy={busy}
       footerLeft={
@@ -185,126 +210,157 @@ export function SubscriptionImport({
         )
       }
       footerExtra={
-        old && mode === 'remote' && !review ? (
+        review ? (
+          <button type="button" className="btn" disabled={busy} onClick={invalidate}>返回修改</button>
+        ) : old && mode === 'remote' ? (
           <button type="button" className="btn" disabled={busy} onClick={() => void saveSettingsOnly()}>
             仅保存设置
           </button>
         ) : undefined
       }
     >
-      <Segmented
-        value={mode}
-        options={[
-          { value: 'remote', label: '订阅链接' },
-          { value: 'local', label: '本地文件 / 原文' },
-        ]}
-        onChange={(v) => {
-          setMode(v);
-          change(v === 'remote' ? (old?.url ?? '') : '');
-        }}
-      />
-
-      {mode === 'remote' ? (
-        <Secret
-          label="订阅链接"
-          placeholder="https://…"
-          defaultVisible={!old?.url}
-          value={text}
-          onChange={change}
-          invalid={!!fields.url}
-          errorText={fields.url}
-          errorId="subscription-url-error"
-          onCopyError={() => setError('复制失败')}
-        />
-      ) : (
-        <div className="editor-field">
-          <div className="sub-content-label">
-            <span>配置内容</span>
-            <button className="btn sm" type="button" disabled={busy} onClick={() => void readFile()}>
-              选择文件…
-            </button>
+      {review ? (
+        <>
+          {candidate ? (
+            <>
+              {typeof review.params.text === 'string' && (
+                <Field label="配置内容">
+                  <textarea className="inp" readOnly rows={4} spellCheck={false} value={review.params.text} />
+                </Field>
+              )}
+              {candidate.url && (
+                <div className="editor-field">
+                  <div className="sub-content-label">
+                    <label htmlFor="subscription-review-url">订阅链接</label>
+                    <button className="btn sm" type="button" onClick={() => setShowURL(v => !v)}>{showURL ? '隐藏链接' : '显示链接'}</button>
+                  </div>
+                  <input className="inp" id="subscription-review-url" type={showURL ? 'text' : 'password'} autoComplete="off" readOnly value={candidate.url} />
+                </div>
+              )}
+              <div className="form-grid">
+                <Field label="名称"><input className="inp" readOnly value={candidate.name} /></Field>
+                <Field label="自动更新">
+                  <input className="inp" readOnly value={!candidate.url || candidate.auto_update === false ? '关闭' :
+                    (candidate.follow_interval ? '跟随订阅 · ' : '') + intervalLabel(candidate.interval)} />
+                </Field>
+              </div>
+              <p className="sub-help">
+                下载方式：{candidate.download_mode === 'proxy' ? '仅代理' : candidate.download_mode === 'direct' ? '仅直连' : '自动'}
+                {' · '}{candidate.active === false ? '不启用' : '启用'}
+              </p>
+            </>
+          ) : <LocalError text="无法核对订阅参数，请返回修改后重新预览" />}
+          <div className="sub-review" role="status">
+            <b>订阅变化需要确认</b>
+            <ul>{review.preview.changes.map((change, i) => <li key={i}>{change}</li>)}</ul>
           </div>
-          <textarea
-            className="inp"
-            aria-label="配置内容"
-            rows={6}
-            placeholder="粘贴完整 Clash YAML"
-            spellCheck={false}
-            value={text}
-            onChange={(e) => change(e.target.value)}
-          />
-          {fields.text && <small className="subscription-field-error">{fields.text}</small>}
-        </div>
-      )}
-
-      <div className="form-grid">
-        <Field label="名称">
-          <input
-            className={'inp' + (fields.name ? ' field-invalid' : '')}
-            aria-invalid={!!fields.name}
-            placeholder="留空自动识别"
-            value={name}
-            onChange={(e) => {
-              invalidate();
-              setName(e.target.value);
+        </>
+      ) : (
+        <>
+          <Segmented
+            value={mode}
+            options={[
+              { value: 'remote', label: '订阅链接' },
+              { value: 'local', label: '本地文件 / 原文' },
+            ]}
+            onChange={(v) => {
+              setMode(v);
+              change(v === 'remote' ? (old?.url ?? '') : '');
             }}
           />
-          {fields.name && <small className="subscription-field-error">{fields.name}</small>}
-        </Field>
-        {mode === 'remote' && (
-          <Field label="自动更新">
-            <Select
-              className="inp"
-              value={interval}
+
+          {mode === 'remote' ? (
+            <Secret
+              label="订阅链接"
+              placeholder="https://…"
+              defaultVisible={!old?.url}
+              value={text}
+              onChange={change}
+              invalid={!!fields.url}
+              errorText={fields.url}
+              errorId="subscription-url-error"
+              onCopyError={() => setError('复制失败')}
+            />
+          ) : (
+            <div className="editor-field">
+              <div className="sub-content-label">
+                <span>配置内容</span>
+                <button className="btn sm" type="button" disabled={busy} onClick={() => void readFile()}>
+                  选择文件…
+                </button>
+              </div>
+              <textarea
+                className="inp"
+                aria-label="配置内容"
+                rows={6}
+                placeholder="粘贴完整 Clash YAML"
+                spellCheck={false}
+                value={text}
+                onChange={(e) => change(e.target.value)}
+              />
+              {fields.text && <small className="subscription-field-error">{fields.text}</small>}
+            </div>
+          )}
+
+          <div className="form-grid">
+            <Field label="名称">
+              <input
+                className={'inp' + (fields.name ? ' field-invalid' : '')}
+                aria-invalid={!!fields.name}
+                placeholder="留空自动识别"
+                value={name}
+                onChange={(e) => {
+                  invalidate();
+                  setName(e.target.value);
+                }}
+              />
+              {fields.name && <small className="subscription-field-error">{fields.name}</small>}
+            </Field>
+            {mode === 'remote' && (
+              <Field label="自动更新">
+                <Select
+                  className="inp"
+                  value={interval}
+                  onChange={(v) => {
+                    invalidate();
+                    setInterval(v);
+                  }}
+                  options={[
+                    { value: 'follow', label: '跟随订阅' },
+                    { value: '0', label: '关闭' },
+                    ...presets.map((n) => ({ value: String(n), label: intervalLabel(n) })),
+                    ...(custom ? [{ value: interval, label: intervalLabel(Number(interval)) }] : []),
+                  ]}
+                />
+              </Field>
+            )}
+          </div>
+
+          <div className="editor-field">
+            <span>下载方式</span>
+            <Segmented
+              value={downloadMode}
+              options={[
+                { value: 'auto', label: '自动（推荐）' },
+                { value: 'direct', label: '仅直连' },
+                { value: 'proxy', label: '仅代理' },
+              ]}
               onChange={(v) => {
                 invalidate();
-                setInterval(v);
+                setDownloadMode(v);
               }}
-              options={[
-                { value: 'follow', label: '跟随订阅' },
-                { value: '0', label: '关闭' },
-                ...presets.map((n) => ({ value: String(n), label: intervalLabel(n) })),
-                ...(custom ? [{ value: interval, label: intervalLabel(Number(interval)) }] : []),
-              ]}
             />
-          </Field>
-        )}
-      </div>
-
-      <div className="editor-field">
-        <span>下载方式</span>
-        <Segmented
-          value={downloadMode}
-          options={[
-            { value: 'auto', label: '自动（推荐）' },
-            { value: 'direct', label: '仅直连' },
-            { value: 'proxy', label: '仅代理' },
-          ]}
-          onChange={(v) => {
-            invalidate();
-            setDownloadMode(v);
-          }}
-        />
-        <p className="sub-help">
-          {downloadMode === 'auto'
-            ? '按上次成功路线、直连、Kat 内核、第三方系统代理自动尝试；总预算 60 秒'
-            : downloadMode === 'proxy'
-              ? '仅使用 Kat 内核或受支持的第三方系统代理；不支持 PAC 或认证代理'
-              : '只使用受控直连，不切换至代理路线'}
-        </p>
-        <p className="sub-help subscription-preserve-note">失败不会改动现有配置</p>
-        {old?.last_route && <p className="sub-help">最后成功路线：{routeLabel(old.last_route)}</p>}
-      </div>
-
-      {review && (
-        <div className="sub-review">
-          <b>订阅变化需要确认</b>
-          <ul>
-            {(review.changes ?? []).map((s, i) => (
-              <li key={i}>{s}</li>
-            ))}
-          </ul>
-        </div>
+            <p className="sub-help">
+              {downloadMode === 'auto'
+                ? '按上次成功路线、直连、Kat 内核、第三方系统代理自动尝试；总预算 60 秒'
+                : downloadMode === 'proxy'
+                  ? '仅使用 Kat 内核或受支持的第三方系统代理；不支持 PAC 或认证代理'
+                  : '只使用受控直连，不切换至代理路线'}
+            </p>
+            <p className="sub-help subscription-preserve-note">预览失败不会改动现有配置</p>
+            {old?.last_route && <p className="sub-help">最后成功路线：{routeLabel(old.last_route)}</p>}
+          </div>
+        </>
       )}
       <LocalError text={error} />
     </Modal>

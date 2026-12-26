@@ -127,7 +127,7 @@ func groupDiff(remote, current json.RawMessage) map[string]json.RawMessage {
 	}
 	return diff
 }
-func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMessage, manualRules []json.RawMessage) {
+func captureSubscriptionSettings(s *fullSubscription, kernel map[string]json.RawMessage) {
 	if s.Overlay.Groups == nil {
 		s.Overlay.Groups = map[string]map[string]json.RawMessage{}
 	}
@@ -160,6 +160,18 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		}
 	}
 	routing := rawObject(kernel["routing"])
+	var final string
+	_ = json.Unmarshal(routing["final"], &final)
+	if final != s.Snapshot.Final && s.Snapshot.Final != "" {
+		s.Overlay.Final = &final
+	} else {
+		s.Overlay.Final = nil
+	}
+}
+
+func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMessage, manualRules []json.RawMessage) {
+	captureSubscriptionSettings(s, kernel)
+	routing := rawObject(kernel["routing"])
 	current := rawArray(routing, "rules")
 	s.RulePositions = nil
 	manualQuota := make(map[string]int, len(manualRules))
@@ -184,6 +196,13 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		curValid = append(curValid, ok)
 	}
 	current = filteredCurrent
+	// Manual edits elsewhere must not turn an existing patch (including a
+	// disabled local addition) back into a diff inferred from visible rows.
+	if s.Model == 2 && len(s.Overlay.Rules) > 0 {
+		if effective := effectiveSubscription(s, kernel); sameSnapshotRules(effective.Rules, current) {
+			return
+		}
+	}
 	curByKey := make(map[string][]int, len(current))
 	for j := range current {
 		if curValid[j] {
@@ -257,27 +276,19 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		}
 	}
 	for i, old := range s.Overlay.Rules {
-		if old.Disabled && len(old.Original) > 0 {
-			if k, ok := canonicalJSONKey(old.Original); ok {
-				for _, j := range deletedByOrig[k] {
-					if patches[j].Deleted {
-						patches[j] = old
-					}
-				}
-			}
-		}
-		if invalidSet[fmt.Sprintf("rule:%d", i)] {
+		if invalidSet[fmt.Sprintf("rule:%d", i)] || old.Disabled && len(old.Original) == 0 {
 			patches = append(patches, old)
+			continue
+		}
+		if old.Disabled {
+			if k, ok := canonicalJSONKey(old.Original); ok && len(deletedByOrig[k]) > 0 {
+				list := deletedByOrig[k]
+				patches[list[0]] = old
+				deletedByOrig[k] = list[1:]
+			}
 		}
 	}
 	s.Overlay.Rules = patches
-	var final string
-	_ = json.Unmarshal(routing["final"], &final)
-	if final != s.Snapshot.Final && s.Snapshot.Final != "" {
-		s.Overlay.Final = &final
-	} else {
-		s.Overlay.Final = nil
-	}
 }
 func validOverlayRefs(raw json.RawMessage, names, sets map[string]bool) bool {
 	m := rawObject(raw)
@@ -320,6 +331,60 @@ func validOverlayRefs(raw json.RawMessage, names, sets map[string]bool) bool {
 	_ = json.Unmarshal(m["rule_set"], &set)
 	return set == "" || sets[set]
 }
+
+// Bind patches to distinct occurrences of the immutable remote rules. Reserve
+// exact positions first so a moved rule cannot steal a later duplicate's slot.
+// Never match against local values inserted by another patch.
+func subscriptionRuleOrigins(s *fullSubscription) []int {
+	rules := s.Snapshot.Rules
+	origins := make([]int, len(s.Overlay.Rules))
+	used := make([]bool, len(rules))
+	needFallback := false
+	for i, p := range s.Overlay.Rules {
+		origins[i] = -1
+		if len(p.Original) == 0 {
+			continue
+		}
+		if n := p.Position; n >= 0 && n < len(rules) && !used[n] && sameJSON(p.Original, rules[n]) {
+			origins[i], used[n] = n, true
+		} else {
+			needFallback = true
+		}
+	}
+	if !needFallback {
+		return origins
+	}
+	remaining := map[string][]int{}
+	for n, rule := range rules {
+		if used[n] {
+			continue
+		}
+		if k, ok := canonicalJSONKey(rule); ok {
+			remaining[k] = append(remaining[k], n)
+		}
+	}
+	for i, p := range s.Overlay.Rules {
+		if origins[i] >= 0 || len(p.Original) == 0 {
+			continue
+		}
+		if k, ok := canonicalJSONKey(p.Original); ok && len(remaining[k]) > 0 {
+			origins[i], remaining[k] = remaining[k][0], remaining[k][1:]
+		}
+	}
+	return origins
+}
+
+func remoteRulePatch(s *fullSubscription, n int) *subscriptionRulePatch {
+	for i, origin := range subscriptionRuleOrigins(s) {
+		if origin == n {
+			return &s.Overlay.Rules[i]
+		}
+	}
+	r := s.Snapshot.Rules[n]
+	s.Overlay.Rules = append(s.Overlay.Rules, subscriptionRulePatch{Original: r, Value: r, Position: n})
+	return &s.Overlay.Rules[len(s.Overlay.Rules)-1]
+}
+
 func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessage) fullSnapshot {
 	snap := s.Snapshot
 	snap.Positions = s.RulePositions
@@ -503,45 +568,21 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			removed         bool
 		}
 		placedRules := make([]placed, 0, len(snap.Rules)+len(s.Overlay.Rules))
-		byKey := make(map[string][]int, len(snap.Rules))
 		for i, r := range snap.Rules {
 			placedRules = append(placedRules, placed{rule: r, position: i, order: i})
-			if k, ok := canonicalJSONKey(r); ok {
-				byKey[k] = append(byKey[k], i)
-			}
 		}
+		origins := subscriptionRuleOrigins(s)
 		for i, p := range s.Overlay.Rules {
-			idx := -1
-			var origKey string
-			if len(p.Original) > 0 {
-				if k, ok := canonicalJSONKey(p.Original); ok {
-					origKey = k
-					for _, cand := range byKey[k] {
-						if !placedRules[cand].removed {
-							idx = cand
-							break
-						}
-					}
-				}
-				if idx < 0 {
-					s.Overlay.Invalid = append(s.Overlay.Invalid, fmt.Sprintf("rule:%d", i))
-					continue
-				}
-			}
-			if !p.Deleted && !p.Disabled && !validOverlayRefs(p.Value, names, sets) {
+			idx := origins[i]
+			if len(p.Original) > 0 && idx < 0 || !p.Deleted && !p.Disabled && !validOverlayRefs(p.Value, names, sets) {
 				s.Overlay.Invalid = append(s.Overlay.Invalid, fmt.Sprintf("rule:%d", i))
 				continue
 			}
 			if idx >= 0 {
 				placedRules[idx].removed = true
-				_ = origKey
 			}
 			if !p.Deleted && !p.Disabled {
-				newIdx := len(placedRules)
 				placedRules = append(placedRules, placed{rule: p.Value, position: p.Position, order: i - len(s.Overlay.Rules)})
-				if k, ok := canonicalJSONKey(p.Value); ok {
-					byKey[k] = append(byKey[k], newIdx)
-				}
 			}
 		}
 		active := make([]placed, 0, len(placedRules))
@@ -768,6 +809,45 @@ func prepareSubscriptionModel(root map[string]json.RawMessage, subs []fullSubscr
 	}
 	return subs, nil
 }
+
+// Older clients allowed editing owned entries without changing the subscription
+// snapshot. An unrelated save may keep that exact value or restore the remote
+// value, never introduce new drift. Refresh/detach still use strict removeOwned.
+func validateOwnedEdits(previous, next, owned []json.RawMessage) error {
+	if len(owned) == 0 {
+		return nil
+	}
+	values := make(map[string]json.RawMessage, len(next))
+	for _, item := range next {
+		name := rawName(item)
+		if _, exists := values[name]; exists {
+			return fmt.Errorf("duplicate value name")
+		}
+		values[name] = item
+	}
+	var prior map[string]json.RawMessage
+	for _, remote := range owned {
+		name := rawName(remote)
+		value, exists := values[name]
+		if !exists {
+			return fmt.Errorf("owned value missing")
+		}
+		if sameJSON(value, remote) {
+			continue
+		}
+		if prior == nil {
+			prior = make(map[string]json.RawMessage, len(previous))
+			for _, item := range previous {
+				prior[rawName(item)] = item
+			}
+		}
+		if !sameJSON(value, prior[name]) {
+			return fmt.Errorf("owned value changed")
+		}
+	}
+	return nil
+}
+
 func recordSubscriptionEdits(before, after document) (string, error) {
 	a, e := sourceJSON(before)
 	if e != nil {
@@ -785,6 +865,9 @@ func recordSubscriptionEdits(before, after document) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	if len(subs) == 0 && len(old) == 0 && string(b["subscriptions"]) != "null" {
+		return after.text, nil
+	}
 	kernel := rawObject(b["kernel"])
 	previous := rawObject(a["kernel"])
 	for i := range subs {
@@ -795,6 +878,19 @@ func recordSubscriptionEdits(before, after document) (string, error) {
 		for _, o := range old {
 			if o.ID != s.ID {
 				continue
+			}
+			// Model 2 supports local rule/group patches, not changes to owned
+			// nodes or rule sets. Compare against the accepted snapshot, even
+			// when a stale draft also carries different overlay metadata.
+			if o.Model == 2 && s.Model == 2 && subActive(o) {
+				for _, section := range []struct {
+					name  string
+					owned []json.RawMessage
+				}{{"outbounds", o.Snapshot.Outbounds}, {"rule_sets", o.Snapshot.RuleSets}} {
+					if err := validateOwnedEdits(rawArray(previous, section.name), rawArray(kernel, section.name), section.owned); err != nil {
+						return "", err
+					}
+				}
 			}
 			if !sameJSON(rawJSON(o.Overlay), rawJSON(s.Overlay)) {
 				continue
@@ -819,9 +915,6 @@ func recordSubscriptionEdits(before, after document) (string, error) {
 		return "", e
 	}
 	b["subscriptions"] = rawJSON(subs)
-	if len(subs) == 0 && len(old) == 0 {
-		return after.text, nil
-	}
 	return renderSubscriptionSource(after, b)
 }
 func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
@@ -870,6 +963,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	position := len(rawArray(rawObject(kernel["routing"]), "rules"))
 	target := p.ID
 	if p.EditOnly || p.DeleteID != "" {
+		target = "" // No active profile is a valid state, not an implicit selection.
 		for _, s := range subs {
 			if subActive(s) {
 				target = s.ID
@@ -887,34 +981,60 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	} else if p.RulePosition != "" {
 		return nil, fail("invalid_params", "rule_position", "Position requires add_rule")
 	}
-	for i := range subs {
-		h.hydrateSubscription(&subs[i])
+	// Resolve at most one rule operation per IPC call. Combining an indexed
+	// action with an insertion or deletion could retarget the same index.
+	ruleOps := 0
+	for _, requested := range []bool{p.RestoreRules, p.RestoreRule != nil, p.ToggleRule != nil, p.EditLocalRule != nil, p.EditRule != nil, p.DisableRemoteRule != nil, len(p.AddRule) > 0, strings.HasPrefix(p.RemoveInvalid, "rule:")} {
+		if requested {
+			ruleOps++
+		}
 	}
+	if ruleOps > 1 {
+		return nil, fail("invalid_params", "rules", "Expected one subscription rule operation")
+	}
+	var activation *fullSubscription
 	found := target == ""
+	for i := range subs {
+		s := &subs[i]
+		if s.ID == target && !subActive(*s) {
+			original := *s
+			activation = &original
+			if err := h.prepareSubscriptionActivation(s, base.config); err != nil {
+				return nil, err
+			}
+		} else if s.ID == p.ID || subActive(*s) {
+			h.hydrateSubscription(s)
+		}
+	}
 	for i := range subs {
 		s := &subs[i]
 		if subActive(*s) {
 			snap := effectiveSubscription(s, kernel)
-			manual := manualSubscriptionRules(kernel, snap)
+			// The IPC indices refer to the accepted overlay, not to a diff
+			// reconstructed from the visible rules. Keep that array intact and
+			// detach the old projection before rendering the requested change.
+			captureSubscriptionSettings(s, kernel)
 			if s.ID == p.ID && len(p.AddRule) > 0 {
-				// Generated connection rules explicitly belong to the active local overlay.
-				// Normal "new rule" remains manual. Capture with the PRE-insertion manual
-				// set so global top/before-MATCH positions survive subscription refresh.
-				routing := rawObject(kernel["routing"])
-				rules := rawArray(routing, "rules")
-				at := 0
-				if p.RulePosition == "end" {
-					at = len(rules)
+				rules := rawArray(rawObject(kernel["routing"]), "rules")
+				positions, err := ownedRulePositions(rules, snap.Rules)
+				if err != nil {
+					return nil, subscriptionOwnershipFailure(err)
 				}
-				rules = append(rules, nil)
-				copy(rules[at+1:], rules[at:])
-				rules[at] = p.AddRule
-				routing["rules"] = rawJSON(rules)
-				kernel["routing"] = rawJSON(routing)
-				captureSubscriptionLocal(s, kernel, manual)
-				snap = effectiveSubscription(s, kernel)
-			} else {
-				captureSubscriptionLocal(s, kernel, manual)
+				patch := subscriptionRulePatch{Value: p.AddRule}
+				if p.RulePosition == "top" {
+					for j := range positions {
+						positions[j]++
+					}
+					s.RulePositions = append([]int{0}, positions...)
+					s.Overlay.Rules = append([]subscriptionRulePatch{patch}, s.Overlay.Rules...)
+				} else {
+					patch.Position = len(s.Snapshot.Rules)
+					for _, row := range s.Overlay.Rules {
+						patch.Position = max(patch.Position, row.Position+1)
+					}
+					s.RulePositions = append(positions, len(rules))
+					s.Overlay.Rules = append(s.Overlay.Rules, patch)
+				}
 			}
 			var err error
 			position, err = detachSubscription(kernel, snap, s.PriorFinal)
@@ -991,20 +1111,8 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 					if n < 0 || n >= len(s.Snapshot.Rules) {
 						return nil, fail("invalid_params", "edit_rule", "Unknown remote rule")
 					}
-					original := s.Snapshot.Rules[n]
-					found := false
-					for i := range s.Overlay.Rules {
-						if sameJSON(s.Overlay.Rules[i].Original, original) {
-							s.Overlay.Rules[i].Value = p.RuleValue
-							s.Overlay.Rules[i].Deleted = false
-							s.Overlay.Rules[i].Disabled = p.DisableEdited
-							found = true
-							break
-						}
-					}
-					if !found {
-						s.Overlay.Rules = append(s.Overlay.Rules, subscriptionRulePatch{Original: original, Value: p.RuleValue, Disabled: p.DisableEdited, Position: n})
-					}
+					patch := remoteRulePatch(s, n)
+					patch.Value, patch.Deleted, patch.Disabled = p.RuleValue, false, p.DisableEdited
 				}
 			}
 			if p.RestoreRule != nil {
@@ -1026,18 +1134,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 				if n < 0 || n >= len(s.Snapshot.Rules) {
 					return nil, fail("invalid_params", "disable_remote_rule", "Unknown remote rule")
 				}
-				original := s.Snapshot.Rules[n]
-				found := false
-				for i := range s.Overlay.Rules {
-					if sameJSON(s.Overlay.Rules[i].Original, original) {
-						s.Overlay.Rules[i].Disabled = true
-						found = true
-						break
-					}
-				}
-				if !found {
-					s.Overlay.Rules = append(s.Overlay.Rules, subscriptionRulePatch{Original: original, Value: original, Disabled: true, Position: n})
-				}
+				remoteRulePatch(s, n).Disabled = true
 			}
 			if p.RemoveInvalid != "" {
 				if len(p.RemoveInvalid) > 6 && p.RemoveInvalid[:6] == "group:" {
@@ -1054,7 +1151,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 		}
 		if subActive(*s) {
 			attachSubscription(kernel, effectiveSubscription(s, kernel), position)
-		} else {
+		} else if !snapshotIsEmpty(s.Snapshot) {
 			_ = effectiveSubscription(s, kernel)
 		}
 	}
@@ -1176,7 +1273,10 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	if h.fullCandidates == nil {
 		h.fullCandidates = map[string]*subscriptionPending{}
 	}
-	pending := &subscriptionPending{Token: token, Base: base.text, Text: text, ID: p.ID, Format: base.format, Created: time.Now()}
+	pending := &subscriptionPending{Token: token, Base: base.text, Text: text, ID: p.ID, Format: base.format, Created: time.Now(), activation: activation}
+	if prior := h.fullCandidates["select"]; prior != nil {
+		h.expireFullPendingLocked(prior)
+	}
 	h.fullCandidates["select"] = pending
 	h.fullPending = pending
 	return subscriptionPreview{Kind: "full", Token: token, Text: text, Format: base.format, ID: p.ID, Counts: map[string]int{}, Changes: []string{}, Issues: []string{}}, nil

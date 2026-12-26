@@ -5,14 +5,14 @@
 /* ---------- Cards ---------- */
 .card {
   position: relative;
-  background: var(--card);
-  border: var(--card-border);
-  border-radius: var(--r-card);
-  box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background: var(--card);
+  backdrop-filter: var(--blur-card);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-card);
   overflow: hidden;
 }
 
@@ -21,7 +21,7 @@
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 6px 12px 6px 16px;
+  padding: 6px 12px 4px 16px;
   flex: none;
 }
 
@@ -29,7 +29,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: var(--fs-section);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -52,8 +52,7 @@
 
 /* ---------- Push buttons and shared control surfaces ---------- */
 .btn,
-.kat-select,
-.global-group-pill {
+.kat-select {
   background-color: var(--btn-bg);
   box-shadow: var(--btn-shadow);
 }
@@ -87,7 +86,7 @@
 .btn.sm {
   height: var(--h-ctl-sm);
   padding: 0 10px;
-  font-size: var(--fs-data);
+  font-size: var(--fs-meta);
   border-radius: var(--r-ctl);
 }
 
@@ -103,18 +102,19 @@
 }
 
 .btn.primary {
-  background: var(--energy);
+  background: var(--primary);
   color: var(--on-accent);
-  box-shadow: var(--energy-glow);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 6px 16px -8px rgba(10, 96, 240, 0.75);
 }
 
 /* Like every other button, hover/press only change the surface, never the text. */
 .btn.primary:hover:not(:disabled) {
-  background: var(--lift), var(--energy);
+  background: var(--primary-hover);
 }
 
 .btn.primary:active:not(:disabled) {
-  background: var(--sink), var(--energy);
+  background: var(--accent-hover);
+  filter: brightness(0.9);
 }
 
 .btn.danger {
@@ -216,6 +216,27 @@
   flex-wrap: wrap;
 }
 
+/* Secondary row actions: the row keeps one resident action at its right edge,
+   the rest appear in reserved space on hover or keyboard focus (no layout shift). */
+.row-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+:is(.conn-proc-group-row):hover .row-more,
+:root:not([data-input="pointer"]) :is(.conn-proc-group-row):focus-within .row-more {
+  opacity: 1;
+}
+
+@media (hover: none), (forced-colors: active) {
+  .row-more {
+    opacity: 1;
+  }
+}
+
 /* ---------- Inputs, Selects & Search (Precision Surface) ---------- */
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
@@ -258,7 +279,7 @@ input[type="number"]::-webkit-outer-spin-button {
 .inp.sm {
   height: var(--h-ctl-sm);
   padding: 0 9px;
-  font-size: var(--fs-data);
+  font-size: var(--fs-meta);
   border-radius: var(--r-ctl);
 }
 
@@ -318,23 +339,6 @@ textarea.inp {
   text-overflow: ellipsis;
 }
 
-.kat-select.display-sort {
-  width: 118px;
-  min-width: 118px;
-}
-
-
-.kat-select.sm.rule-type-select {
-  width: 164px;
-  min-width: 164px;
-}
-
-.kat-select.sm.conn-proc-select {
-  width: 184px;
-  min-width: 148px;
-  max-width: 196px;
-}
-
 /* Search: elastic, never truncated. Grows into free toolbar space,
    shrinks before any button does, floor keeps the word “搜索” whole. */
 .search {
@@ -363,10 +367,6 @@ textarea.inp {
 
 :root:not([data-input="pointer"]) .search:focus-within {
   box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-:root[data-theme="light"] :is(.inp:not(.kat-select), .search):not(:focus):not(:focus-within) {
-  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 .search svg {
@@ -426,6 +426,7 @@ textarea.inp {
 
 /* ---------- Single unified Segmented control (pages, toolbars, modals, sidebar & tray) ---------- */
 .seg {
+  touch-action: pan-y;
   position: relative;
   isolation: isolate;
   display: inline-flex;
@@ -433,7 +434,7 @@ textarea.inp {
   flex: none;
   max-width: 100%;
   height: var(--h-ctl-sm);
-  padding: 2px;
+  padding: 3px;
   gap: 0;
   border-radius: var(--r-ctl);
   background: var(--recess-bg);
@@ -442,6 +443,9 @@ textarea.inp {
 
 .seg.seg-sm {
   height: 26px;
+  background: none;
+  box-shadow: none;
+  padding: 0;
 }
 
 .seg.seg-block {
@@ -449,21 +453,78 @@ textarea.inp {
   width: 100%;
 }
 
-.seg > .seg-thumb {
+/* The thumb is a clip over a second, recoloured copy of the labels. */
+.seg > .seg-ink {
   position: absolute;
-  z-index: -1;
-  border-radius: var(--r-inner);
+  inset: 0;
+  pointer-events: none;
   background: var(--seg-thumb);
-  box-shadow: var(--seg-thumb-shadow);
-  transition: left 200ms var(--ease), width 200ms var(--ease), top 200ms var(--ease), height 200ms var(--ease);
+  color: var(--seg-on);
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
 }
 
-.seg.seg-sm > .seg-thumb {
-  border-radius: var(--r-chip);
+.seg-ink[hidden],
+.glide-thumb[hidden] {
+  display: none;
 }
 
-.seg > .seg-thumb.instant {
-  transition: none;
+.seg > .seg-ink > span {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+/* Inside a panel the same control speaks more quietly. */
+.seg.seg-sm > .seg-ink {
+  background: var(--seg-thumb-soft);
+  color: var(--text);
+}
+
+/* ---------- Motion follows structure ----------
+   Siblings (tabs, pages) slide past each other in their order; contents unfold from the row that owns them;
+   floating layers unroll or slide from the control that opened them, always at full size. The surface that holds a change never moves. */
+.swap-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+}
+
+.swap-old {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.swap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Selection that travels between rows, tiles and navigation items ---------- */
+.glide-thumb {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: var(--r-row);
+  background: var(--accent-soft);
+  box-shadow: var(--sel-edge);
+}
+
+.glide-thumb.is-solid {
+  background: var(--selection-blue);
 }
 
 .seg > button {
@@ -473,19 +534,15 @@ textarea.inp {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: calc(var(--h-ctl-sm) - 4px);
-  padding: 0 12px;
-  border-radius: var(--r-inner);
-  font-size: var(--fs-data);
+  height: calc(var(--h-ctl-sm) - 6px);
+  padding: 0 14px;
+  border-radius: var(--r-thumb);
+  font-size: var(--fs-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
   white-space: nowrap;
   transition: color var(--t-fast) var(--ease);
-}
-
-.seg[role="radiogroup"]:not(.seg-block) > button {
-  padding: 0 10px;
 }
 
 .seg.seg-block > button {
@@ -496,10 +553,10 @@ textarea.inp {
 }
 
 .seg.seg-sm > button {
-  height: 22px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 11px;
   font-size: var(--fs-meta);
-  border-radius: var(--r-chip);
+  border-radius: var(--r-thumb);
 }
 
 .seg > button:hover:not(.on):not(:disabled) {
@@ -507,23 +564,11 @@ textarea.inp {
 }
 
 .seg > button.on {
-  color: var(--accent-text);
+  /* Covered by the ink; only seen while the thumb is dragged away. */
+  color: var(--text-3);
 }
 
-.seg > button.on.t-ok {
-  color: var(--ok);
-}
-
-.seg > button.on.t-warn {
-  color: var(--warn);
-}
-
-.seg > button.on.t-bad {
-  color: var(--bad);
-}
-
-:root:not([data-input="pointer"]) .seg > button:focus-visible,
-:root:not([data-input="pointer"]) .table-toolbar > button:focus-visible {
+:root:not([data-input="pointer"]) .seg > button:focus-visible {
   outline-offset: -2px;
 }
 
@@ -551,38 +596,38 @@ textarea.inp {
   overflow: hidden;
 }
 
-/* ---------- Unified Switch (32x18 across sidebar, settings & tray) ---------- */
+/* ---------- Unified Switch (40x24 across sidebar, settings & tray) ---------- */
 .sw {
   position: relative;
   display: inline-block;
-  width: 32px;
-  height: 18px;
+  width: 40px;
+  height: 24px;
   border-radius: var(--r-pill);
   background: var(--switch-off);
   flex: none;
   contain: layout paint;
   isolation: isolate;
   transform: translateZ(0);
-  transition: background-color var(--t-fast) var(--ease);
+  transition: background-color 240ms var(--ease);
 }
 
 .sw i {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--on-accent);
-  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22);
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-pill);
+  background: #FFFFFF;
+  box-shadow: 0 2px 5px rgba(0, 10, 30, 0.26);
   will-change: transform;
   backface-visibility: hidden;
   transform: translate3d(0, 0, 0);
-  transition: transform 200ms var(--ease), width 120ms var(--ease);
+  transition: transform 380ms var(--spring), width 200ms var(--ease);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw i {
-  width: 17px;
+  width: 25px;
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):active:not(:disabled):not([aria-disabled="true"]) .sw.on i {
@@ -594,7 +639,7 @@ textarea.inp {
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
-  background: var(--lift), var(--energy);
+  background: var(--accent-hover);
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw i {
@@ -602,11 +647,11 @@ textarea.inp {
 }
 
 .sw.on {
-  background: var(--energy);
+  background: var(--accent);
 }
 
 .sw.on i {
-  transform: translate3d(14px, 0, 0);
+  transform: translate3d(16px, 0, 0);
 }
 
 .pref-toggle {
@@ -642,11 +687,6 @@ textarea.inp {
 }
 
 /* Compact 17px sub-row / metadata badge (shared by sniffed, DNS source, and 2-line flow row) */
-.ktag.ktag-xs {
-  height: 17px;
-  padding: 0 5px;
-  font-size: 10.5px;
-}
 
 .ktag.is-neutral {
   background: var(--card-2);
@@ -654,17 +694,12 @@ textarea.inp {
 }
 
 /* debug is the quietest level: outline only, no fill */
-.ktag.log-level.is-debug {
-  background: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text-3) 35%, transparent);
-}
 
 .network-tag {
   width: 44px;
   padding: 0;
   justify-self: center;
 }
-
 
 .tag {
   font-family: var(--font);
@@ -682,7 +717,7 @@ textarea.inp {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: var(--fs-body);
+  font-size: var(--fs-meta);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -720,8 +755,6 @@ textarea.inp {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-
 
 .conn-rule {
   display: inline-flex;
@@ -762,10 +795,8 @@ textarea.inp {
   width: 36px;
   height: 36px;
   margin-bottom: 3px;
-  border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--card-2);
   color: var(--text-3);
 }
 
@@ -781,12 +812,16 @@ textarea.inp {
 
 .form-error {
   padding: 9px 12px;
-  border: 1px solid color-mix(in srgb, var(--bad) 22%, transparent);
   border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--bad) 8%, var(--card));
   color: var(--bad);
   font-size: var(--fs-meta);
   line-height: 1.5;
+}
+
+/* Directly in a card it keeps the card's own inset. */
+.card > .form-error {
+  margin: 4px 16px 8px;
 }
 
 .form-error.is-inset {
@@ -842,11 +877,8 @@ textarea.inp {
   z-index: 1100;
 }
 
-/* Dialogs are as translucent as cards. Tertiary text (counts, footers,
-   placeholders, codes) is lifted inside them to stay >= 4.5:1 over any
-   desktop; the panel material itself is unchanged. */
+/* Dialogs are as translucent as cards and share the same text levels. */
 .modal {
-  --text-3: #838BA0;
   width: min(var(--w-modal), calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   background: var(--modal-bg);
@@ -857,20 +889,11 @@ textarea.inp {
   flex-direction: column;
   overflow: hidden;
   outline: none;
-  animation: kat-modal-in 180ms var(--ease);
-}
-
-:root[data-theme="light"] .modal {
-  --text-3: #5F6884;
-}
-
-.modal.modal-sm {
-  width: min(var(--w-modal-sm), calc(100vw - 48px));
-  min-height: 164px;
+  animation: kat-modal-in 300ms var(--ease);
 }
 
 .modal.wide {
-  width: min(var(--w-modal-lg), calc(100vw - 48px));
+  width: min(var(--w-modal), calc(100vw - 48px));
 }
 
 .modal > header {
@@ -886,7 +909,7 @@ textarea.inp {
 }
 
 .modal > header h3 {
-  font-size: var(--fs-modal);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
   flex: 1;
@@ -936,8 +959,6 @@ textarea.inp {
   text-align: start;
   text-align-last: start;
 }
-
-
 
 .modal :is(.form-set, .editor-field) > .seg:not(.seg-sm) {
   display: flex;
@@ -1079,7 +1100,7 @@ input[type="checkbox"]:disabled {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: var(--fs-data);
+  font-size: var(--fs-meta);
   color: var(--text-2);
   align-self: end;
   min-height: 34px;
@@ -1211,18 +1232,18 @@ input[type="checkbox"]:disabled {
 @keyframes kat-pop-in {
   from {
     opacity: 0;
-    transform: translateY(-4px);
+    clip-path: inset(-48px -48px 100% -48px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    clip-path: inset(-48px);
   }
 }
 
 .kat-pop {
   position: fixed;
   z-index: 1200;
-  padding: 5px;
+  padding: 4px;
   border-radius: var(--r-pop);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
@@ -1230,21 +1251,31 @@ input[type="checkbox"]:disabled {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  animation: kat-pop-in 130ms var(--ease);
+  gap: 2px;
+  animation: kat-pop-in 220ms var(--ease);
+}
+
+/* Unrolls from the edge of its control: downwards, or upwards when it opens above. */
+.kat-pop.up {
+  animation-name: kat-pop-in-up;
+}
+
+@keyframes kat-pop-in-up {
+  from { opacity: 0; clip-path: inset(100% -48px -48px -48px); }
+  to { opacity: 1; clip-path: inset(-48px); }
 }
 
 .kat-opt {
   min-height: 32px;
   padding: 0 10px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--fs-data);
+  font-size: var(--fs-meta);
   font-weight: 500;
   color: var(--text-2);
   text-align: left;
@@ -1297,7 +1328,7 @@ input[type="checkbox"]:disabled {
   z-index: 1300;
   max-width: 320px;
   padding: 5px 10px;
-  border-radius: var(--r-tray);
+  border-radius: var(--r-ctl);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
@@ -1315,7 +1346,7 @@ input[type="checkbox"]:disabled {
   position: absolute;
   z-index: 30;
   padding: 8px 11px;
-  border-radius: var(--r-tray);
+  border-radius: var(--r-ctl);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
@@ -1373,6 +1404,9 @@ input[type="checkbox"]:disabled {
 /* ---------- Exit transitions (visual ghosts, see lib/exitGhost.ts) ----------
    Individual translate/scale properties compose with each element's own
    positioning transform instead of replacing it. */
+@keyframes kat-fade-in {
+  from { opacity: 0; }
+}
 @keyframes kat-fade-out {
   to { opacity: 0; }
 }
@@ -1381,10 +1415,10 @@ input[type="checkbox"]:disabled {
   to { background-color: transparent; }
 }
 @keyframes kat-modal-out {
-  to { opacity: 0; translate: 0 4px; }
+  to { opacity: 0; transform: translate(var(--from-x, 0px), var(--from-y, 8px)); }
 }
 @keyframes kat-pop-out {
-  to { opacity: 0; translate: 0 -3px; }
+  to { opacity: 0; clip-path: inset(-48px -48px 100% -48px); }
 }
 @keyframes kat-toast-out {
   to { opacity: 0; translate: 0 -6px; }
@@ -1393,14 +1427,15 @@ input[type="checkbox"]:disabled {
   pointer-events: none !important;
 }
 .modal-mask.kat-leaving::before {
-  animation: kat-mask-out 150ms var(--ease) forwards;
+  animation: kat-mask-out 220ms var(--ease) forwards;
 }
 .modal-mask.kat-leaving > .modal {
-  animation: kat-modal-out 150ms var(--ease) forwards;
+  animation: kat-modal-out 220ms var(--ease) forwards;
 }
 .kat-pop.kat-leaving,
+.filter-pop.kat-leaving,
 .rule-judge-pop.kat-leaving {
-  animation: kat-pop-out 120ms var(--ease) forwards;
+  animation: kat-pop-out 160ms var(--ease) forwards;
 }
 .toast.kat-leaving {
   animation: kat-toast-out 170ms var(--ease) forwards;
@@ -1417,13 +1452,12 @@ input[type="checkbox"]:disabled {
   align-items: center;
   gap: 10px;
   padding: 9px 12px 9px 14px;
-  border: 1px solid var(--line);
   border-radius: var(--r-pop);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   color: var(--text);
-  font-size: var(--fs-data);
+  font-size: var(--fs-meta);
   line-height: 1.4;
   pointer-events: none;
   animation: kat-pop-in 150ms var(--ease);
@@ -1451,17 +1485,17 @@ input[type="checkbox"]:disabled {
 .page-fault-mark {
   width: 30px;
   height: 30px;
-  border-radius: 50%;
+  border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
   background: var(--warn-soft);
   color: var(--warn);
   font-weight: 700;
-  font-size: 15px;
+  font-size: var(--fs-title);
   margin-bottom: 4px;
 }
 .page-fault h2 {
-  font-size: var(--fs-section);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
 }
@@ -1525,9 +1559,7 @@ input[type="checkbox"]:disabled {
   /* High contrast suppresses gradients and shadows. Keep a system-color cue
      on the current control without replacing its keyboard focus outline. */
   :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn.is-open,
-      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open],
-      .ntile.sel, .check-chip.on, .vsec.is-active, .conn-item-row.is-selected,
-      .conn-log-row.is-selected, .live-rule-row.is-hit) {
+      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open], .check-chip.on, .vsec.is-active) {
     border: 1px solid Highlight;
   }
   .sw {
@@ -1556,4 +1588,32 @@ input[type="checkbox"]:disabled {
   .kat-opt.cur em {
     color: HighlightText;
   }
+}
+
+/* ---------- Icons ---------- */
+.ic { flex: none; }
+.ic-solid > :is(path, rect, circle) { fill: currentColor; fill-opacity: 0.18; }
+.ic-blue { color: var(--ic-blue); }
+.ic-green { color: var(--ic-green); }
+.ic-orange { color: var(--ic-orange); }
+.ic-purple { color: var(--ic-purple); }
+.ic-teal { color: var(--ic-teal); }
+.ic-cyan { color: var(--ic-cyan); }
+.ic-coral { color: var(--ic-coral); }
+.ic-yellow { color: var(--ic-yellow); }
+.ic-indigo { color: var(--ic-indigo); }
+.ic-red { color: var(--ic-red); }
+.ic-gray { color: var(--ic-gray); }
+.btn.primary .ic { color: inherit; }
+
+/* ---------- Dialog heights: long 512, medium 440, short 380 ---------- */
+.subscription-modal {
+  --h-modal: 440px;
+}
+
+.rule-editor-modal,
+.overlay-list-modal,
+.url-add-modal,
+.operation-error {
+  --h-modal: 380px;
 }

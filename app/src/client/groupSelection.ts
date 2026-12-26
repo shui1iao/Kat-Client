@@ -6,7 +6,12 @@ export function smartHeaderMember(runtime: GroupStatus | undefined, cfg?: Group)
   const site = cfg
     ? cfg.type === 'smart' && (runtime?.selection_mode ?? cfg.smart?.scope ?? 'site') === 'site'
     : runtime?.selection_mode === 'site';
-  return site ? runtime?.most_used_member || runtime?.current : runtime?.current;
+  const valid = (name?: string | null) => name && runtime?.members?.some(m => m.name === name) ? name : null;
+  if (!runtime) return undefined;
+  if (site && !runtime.fixed && !cfg?.fixed) {
+    return valid(runtime.most_used_member) ?? valid(runtime.default_member) ?? valid(runtime.current);
+  }
+  return valid(runtime.current);
 }
 
 export function durationNumber(v:string|number|undefined,unit:'ms'|'s'):number|''{

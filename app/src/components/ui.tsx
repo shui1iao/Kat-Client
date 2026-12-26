@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { Component, createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { measureDropdown, useDismissablePopup } from '../lib/floating';
 import { Icon, type IconName } from './Icon';
 import type { DisplaySort } from '../client/settings';
 import { tip } from './Tooltip';
 import { useClipboardCopy } from '../lib/clipboard';
+import { pan, reducedMotion, snapshot } from '../lib/continuity';
+import { sameBox, stretch, STRETCH, type Box } from '../lib/stretch';
 
 export function Switch({ on }: { on: boolean }) {
   return <span className={'sw' + (on ? ' on' : '')} aria-hidden="true"><i /></span>;
@@ -154,34 +156,70 @@ export function SearchInput({
   );
 }
 
-/** Sliding accent thumb behind the selected button of a segmented control.
- *  Measures `:scope > button.on` (x/y/size, so vertical stacks work too);
- *  first placement is instant, later moves glide. */
-function useThumb<T extends HTMLElement>(selected: unknown) {
-  const ref = useRef<T>(null);
-  const [pos, setPos] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
-  const [animate, setAnimate] = useState(false);
+const boxOf = (el: HTMLElement): Box => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+
+/** Selection that glides between items of a positioned container; the selected item carries `data-picked`. */
+export function GlideThumb({ dep, className = '', calm = false }: {
+  dep: unknown;
+  className?: string;
+  /** Slides over briefly instead of stretching. */
+  calm?: boolean;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const last = useRef<{ dep: unknown; box: Box } | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const measure = () => {
-      const on = el.querySelector<HTMLElement>(':scope > button.on');
-      const next = on ? { x: on.offsetLeft, y: on.offsetTop, w: on.offsetWidth, h: on.offsetHeight } : null;
-      setPos((old) => (old && next && old.x === next.x && old.y === next.y && old.w === next.w && old.h === next.h) || old === next ? old : next);
+    const thumb = ref.current;
+    const host = thumb?.parentElement;
+    if (!thumb || !host) return;
+    const css = (b: Box) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+    const place = () => {
+      const on = host.querySelector<HTMLElement>('[data-picked]');
+      thumb.hidden = !on;
+      if (!on) {
+        last.current = null;
+        return;
+      }
+      const box = boxOf(on);
+      const old = last.current;
+      if (old && old.dep === dep && sameBox(old.box, box)) return;
+      const from = boxOf(thumb);
+      thumb.getAnimations().forEach((a) => a.cancel());
+      Object.assign(thumb.style, css(box));
+      // Only a new choice travels; a resized window just re-places it.
+      if (old && old.dep !== dep && !reducedMotion()) {
+        if (calm) thumb.animate([css(from), css(box)], { duration: 140, easing: 'ease-out' });
+        else thumb.animate(stretch(from, box, css), STRETCH);
+      }
+      last.current = { dep, box };
     };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    el.querySelectorAll(':scope > button').forEach((b) => ro.observe(b));
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(host);
     return () => ro.disconnect();
-  }, [selected]);
-  useEffect(() => {
-    if (!pos || animate) return;
-    const id = requestAnimationFrame(() => setAnimate(true));
-    return () => cancelAnimationFrame(id);
-  }, [pos, animate]);
-  const thumb = pos ? <span className={'seg-thumb' + (animate ? '' : ' instant')} style={{ width: pos.w, height: pos.h, left: pos.x, top: pos.y }} aria-hidden="true" /> : null;
-  return [ref, thumb] as const;
+  });
+  return <span ref={ref} className={'glide-thumb ' + className} aria-hidden="true" hidden />;
+}
+
+/** The changing content of a surface that stays: the old view and the new one pan past as one strip, in the
+ *  order of their tabs. The live view is never remounted. */
+export class Swap extends Component<{ id: string; order: number; children: ReactNode }> {
+  private view = createRef<HTMLDivElement>();
+
+  getSnapshotBeforeUpdate(old: { id: string }) {
+    return old.id === this.props.id ? null : snapshot(this.view.current);
+  }
+
+  componentDidUpdate(old: { order: number }, _: unknown, copy: HTMLElement | null) {
+    if (copy && this.view.current) pan(this.view.current, copy, this.props.order < old.order ? -1 : 1);
+  }
+
+  render() {
+    return (
+      <div className="swap-stage">
+        <div className="swap" ref={this.view}>{this.props.children}</div>
+      </div>
+    );
+  }
 }
 
 interface SegmentedOption<T extends string> {
@@ -193,7 +231,8 @@ interface SegmentedOption<T extends string> {
   itemProps?: ButtonHTMLAttributes<HTMLButtonElement> & Record<string, unknown>;
 }
 
-/** Single unified segmented / filter pill control across pages, modals, sidebar and tray menu. */
+/** Single unified segmented control. A second copy of the labels, already in the selected colour, is clipped to
+ *  the thumb, so text turns exactly where the thumb's edge passes. The thumb can also be dragged. */
 export function Segmented<T extends string>({
   value,
   options,
@@ -219,7 +258,118 @@ export function Segmented<T extends string>({
   disabled?: boolean;
   className?: string;
 }) {
-  const [ref, thumb] = useThumb<HTMLDivElement>(value);
+  const ref = useRef<HTMLDivElement>(null);
+  const ink = useRef<HTMLSpanElement>(null);
+  const placed = useRef<{ value: unknown; box: Box } | null>(null);
+  const grab = useRef<{ id: number; x: number; box: Box; at: Box; moved: boolean } | null>(null);
+  const [slots, setSlots] = useState<Box[]>([]);
+
+  const clip = (b: Box) => {
+    const el = ref.current!;
+    const r = Math.max(0, el.clientWidth - b.x - b.w);
+    const bottom = Math.max(0, el.clientHeight - b.y - b.h);
+    return { clipPath: `inset(${b.y}px ${r}px ${bottom}px ${b.x}px round var(--r-thumb))` };
+  };
+  const buttons = () => [...ref.current!.querySelectorAll<HTMLElement>(':scope > button')];
+  const shown = (): Box | null => {
+    const m = ink.current && /inset\(([^)]*?) round/.exec(getComputedStyle(ink.current).clipPath);
+    if (!m) return null;
+    const [t, r = t, b = t, l = r] = m[1].split(' ').map(parseFloat);
+    return { x: l, y: t, w: ref.current!.clientWidth - l - r, h: ref.current!.clientHeight - t - b };
+  };
+  const settle = (from: Box | null, to: Box) => {
+    const el = ink.current!;
+    el.getAnimations().forEach((a) => a.cancel());
+    Object.assign(el.style, clip(to));
+    if (from && !sameBox(from, to) && !reducedMotion()) el.animate(stretch(from, to, clip), STRETCH);
+  };
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const all = buttons();
+      const next = all.map(boxOf);
+      setSlots((old) => (old.length === next.length && old.every((b, i) => sameBox(b, next[i])) ? old : next));
+      const on = all.findIndex((b) => b.classList.contains('on'));
+      ink.current!.hidden = on < 0;
+      if (on < 0) {
+        placed.current = null;
+        return;
+      }
+      const old = placed.current;
+      if (old && old.value === value && sameBox(old.box, next[on])) return;
+      settle(old && old.value !== value ? shown() : null, next[on]);
+      placed.current = { value, box: next[on] };
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    buttons().forEach((b) => ro.observe(b));
+    return () => ro.disconnect();
+  }, [value, options.length]);
+
+  const cancelDrag = () => {
+    const g = grab.current;
+    if (!g) return;
+    grab.current = null;
+    const host = ref.current;
+    if (host?.hasPointerCapture(g.id)) host.releasePointerCapture(g.id);
+    if (g.moved && ink.current && placed.current) settle(g.at, placed.current.box);
+  };
+  useLayoutEffect(() => {
+    cancelDrag();
+    window.addEventListener('blur', cancelDrag);
+    return () => window.removeEventListener('blur', cancelDrag);
+  }, [value, disabled, busy, slots]);
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const on = placed.current?.box;
+    if (!e.isPrimary || e.button !== 0 || grab.current || disabled || busy || !on || !slots.length) return;
+    if (!(e.target instanceof Element) || !e.target.closest('button.on:not(:disabled)')) return;
+    // Capture before the drag threshold: a vertical exit must not lose pointerup.
+    e.currentTarget.setPointerCapture(e.pointerId);
+    grab.current = { id: e.pointerId, x: e.clientX, box: on, at: on, moved: false };
+  };
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const g = grab.current;
+    if (!g || g.id !== e.pointerId) return;
+    if (!(e.buttons & 1)) return cancelDrag();
+    const dx = e.clientX - g.x;
+    if (!g.moved) {
+      if (Math.abs(dx) < 4) return;
+      g.moved = true;
+      ink.current!.getAnimations().forEach((a) => a.cancel());
+    }
+    const last = slots.at(-1)!;
+    const x = Math.max(slots[0].x, Math.min(last.x + last.w - g.box.w, g.box.x + dx));
+    g.at = { ...g.box, x };
+    Object.assign(ink.current!.style, clip(g.at));
+  };
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+    const g = grab.current;
+    if (!g || g.id !== e.pointerId) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    if (disabled || busy || e.button !== 0 || e.clientY < r.top || e.clientY > r.bottom) return cancelDrag();
+    grab.current = null;
+    if (!g.moved) {
+      // Capturing on the strip retargets the native click away from the active button.
+      if (e.clientX >= r.left + g.box.x && e.clientX <= r.left + g.box.x + g.box.w) buttons().find(b => b.classList.contains('on'))?.click();
+      return;
+    }
+    const mid = g.at.x + g.at.w / 2;
+    const i = slots.findIndex((b) => mid <= b.x + b.w);
+    const target = options[i < 0 ? options.length - 1 : i];
+    if (!target || target.disabled || target.value === value) return settle(g.at, g.box);
+    onChange(target.value);
+    // A rejected/ignored change may never render. Never leave the thumb at an unconfirmed value.
+    requestAnimationFrame(() => {
+      const confirmed = placed.current;
+      if (ink.current && !grab.current && confirmed && confirmed.value === value) settle(g.at, confirmed.box);
+    });
+  };
+  const onAbort = (e: PointerEvent<HTMLDivElement>) => {
+    if (grab.current?.id === e.pointerId) cancelDrag();
+  };
   const btnRole = itemRole ?? (role === 'radiogroup' ? 'radio' : 'tab');
   const cls = [
     'seg',
@@ -229,8 +379,18 @@ export function Segmented<T extends string>({
   ].filter(Boolean).join(' ');
 
   return (
-    <div ref={ref} className={cls} role={role} aria-label={ariaLabel} aria-busy={busy || undefined}>
-      {thumb}
+    <div
+      ref={ref}
+      className={cls}
+      role={role}
+      aria-label={ariaLabel}
+      aria-busy={busy || undefined}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onAbort}
+      onLostPointerCapture={onAbort}
+    >
       {options.map((o) => {
         const isOn = o.value === value;
         const ariaState = btnRole === 'tab'
@@ -256,6 +416,13 @@ export function Segmented<T extends string>({
           </button>
         );
       })}
+      <span ref={ink} className="seg-ink" aria-hidden="true" hidden>
+        {options.map((o, i) => (
+          <span key={o.value} style={slots[i] && { left: slots[i].x, top: slots[i].y, width: slots[i].w, height: slots[i].h }}>
+            {o.label}
+          </span>
+        ))}
+      </span>
     </div>
   );
 }
@@ -280,7 +447,7 @@ export function CopyButton({
   label = '复制',
   copiedLabel = '已复制',
   variant = 'btn',
-  icon = 'copy',
+  icon,
   iconSize = 14,
   disabled = false,
   className = '',
@@ -314,7 +481,7 @@ export function CopyButton({
         disabled={disabled || !text}
         onClick={() => void handleCopy()}
       >
-        <Icon name={state === 'ok' ? 'check' : icon} size={iconSize} />
+        <Icon name={state === 'ok' ? 'check' : icon ?? 'copy'} size={iconSize} />
       </button>
     );
   }
@@ -322,7 +489,8 @@ export function CopyButton({
   const cur = state === 'ok' ? copiedLabel : state === 'fail' ? '复制失败' : label;
   const cls = variant === 'link' ? ['link-btn', className].filter(Boolean).join(' ') : ['btn sm', className].filter(Boolean).join(' ');
   return (
-    <button type="button" className={cls} disabled={disabled || !text} onClick={() => void handleCopy()}>
+    <button type="button" className={cls} data-keep-menu-open="" disabled={disabled || !text} onClick={() => void handleCopy()}>
+      {icon && <Icon name={state === 'ok' ? 'check' : icon} size={iconSize} />}
       <StableText current={cur} items={[label, copiedLabel, '复制失败']} />
     </button>
   );
@@ -348,7 +516,7 @@ export function Empty({
     <div className={cls}>
       {icon && (
         <span className="empty-mark" aria-hidden="true">
-          <Icon name={icon} size={18} />
+          <Icon name={icon} size={24} />
         </span>
       )}
       {rich ? (
@@ -640,40 +808,11 @@ export function DisplaySortSelect({
 }) {
   return (
     <Select
-      className="inp sm display-sort"
       ariaLabel={ariaLabel}
       value={value}
       onChange={onChange}
       options={DISPLAY_SORT_OPTIONS}
     />
-  );
-}
-
-/** Unified live-stream pause/resume & clear buttons shared across Connections, DNS and Logs toolbars. */
-export function StreamControls({
-  paused,
-  onTogglePause,
-  pauseDisabled = false,
-  onClear,
-  clearDisabled = false,
-}: {
-  paused: boolean;
-  onTogglePause: () => void;
-  pauseDisabled?: boolean;
-  onClear?: () => void;
-  clearDisabled?: boolean;
-}) {
-  return (
-    <>
-      <button type="button" className="btn sm stream-pause-btn" disabled={pauseDisabled} aria-pressed={paused} onClick={onTogglePause}>
-        <StableText current={paused ? '继续' : '暂停'} items={['暂停', '继续']} />
-      </button>
-      {onClear && (
-        <button type="button" className="btn sm btn-fixed-xs" disabled={clearDisabled} onClick={onClear}>
-          清空
-        </button>
-      )}
-    </>
   );
 }
 

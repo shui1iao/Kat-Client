@@ -40,7 +40,7 @@ test('DNS cache clear button is enabled when running and not busy even with empt
 
  const dnsPage=readFileSync(new URL('../src/pages/Dns.tsx',import.meta.url),'utf8');
  assert.ok(!dnsPage.includes('!items.length'));
- assert.equal((dnsPage.match(/disabled=\{!canClearDnsCache\(running, c\.busy\)\}/g)??[]).length,2);
+ assert.equal((dnsPage.match(/disabled=\{!canClearDnsCache\(running, c\.busy\)\}/g)??[]).length,1); // one button in the shared action slot, both tabs
 
  const browserScript=readFileSync(new URL('./dns-cache-browser.mjs',import.meta.url),'utf8');
  assert.ok(!browserScript.includes('仅系统 DNS 缓存须为 0'));

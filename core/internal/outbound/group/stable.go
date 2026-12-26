@@ -118,6 +118,7 @@ func (g *autoGroup) addProbeLocked(i int, r ProbeSample) bool {
 	g.hardDirty = true
 	s.observationEpoch++
 	s.probed, s.probeOK, s.probeAt, s.probeLat = true, r.Err == nil, r.At, 0
+	s.lastProbeFailed = r.Err != nil
 	s.healthAt = r.At
 	wasDown := s.recovery.down
 	if r.Err != nil && g.cfg.kind == TypeSmart {
@@ -191,6 +192,7 @@ func (g *autoGroup) acceptSamplesLocked(results []ProbeSample) {
 			// broken. Keep existing usable health; freeze performance promotion.
 			if allFailed && s.probeOK {
 				s.probeAt = r.At
+				s.lastProbeFailed = true
 				accepted[i] = true
 				break
 			}

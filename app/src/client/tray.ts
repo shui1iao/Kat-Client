@@ -1,5 +1,5 @@
 import { pinnable, validateGraph } from './operations';
-import { policyMemberProbe } from './policyProbe';
+import { scopedMemberProbe } from './policyProbe';
 import type { DocumentSource, CoreStatus, NetworkStatus, Mode } from './types';
 
 export function selectGroupMember(d: DocumentSource, group: string, member: string, unpin: boolean, nodes: string[]) {
@@ -19,6 +19,14 @@ function validPort(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 65535 ? v : undefined;
 }
 
+// Keep both toggles and the native hotkey on the same target. A live TUN
+// always needs an OFF action, even if the intent in an older reply was lost.
+export function tunControl(tun?: NetworkStatus['tun']) {
+  const on = !!(tun?.intent || tun?.enabled);
+  const cleaning = tun?.state === 'cleanup_pending' || (!!tun?.cleanup_pending && tun.state !== 'error');
+  return { on, cleaning };
+}
+
 export function traySnapshot(
   d: DocumentSource | null,
   s: CoreStatus | null,
@@ -27,6 +35,7 @@ export function traySnapshot(
   label: (name: string) => string,
 ) {
   const running = s?.runtime.state === 'running';
+  const tun = tunControl(n?.tun);
   const docGroups = Array.isArray(d?.kernel.groups) ? d.kernel.groups : [];
   const statusGroups = Array.isArray(s?.groups) ? s.groups : [];
   const httpPort = validPort(s?.local?.http?.port) ?? validPort(d?.client.http_port);
@@ -37,16 +46,16 @@ export function traySnapshot(
     busy,
     mode: s?.mode ?? d?.client.mode ?? '',
     system_proxy: !!n?.system_proxy.enabled,
-    tun: !!(n?.tun.intent ?? n?.tun.enabled),
+    tun: tun.on,
     proxy_ready: !!n && (!!n.system_proxy.enabled || !!n.system_proxy.error || !!(running && s?.local?.http.ready)),
-    tun_ready: !!n && (!!n.tun.intent || !!n.tun.enabled || !!n.tun.error || !!(running && s?.local?.socks.ready && n.service.installed)),
+    tun_ready: !!n && !tun.cleaning && (tun.on || !!n.tun.error || !!(running && s?.local?.socks.ready && n.service.installed)),
     ...(httpPort !== undefined ? { http_port: httpPort } : {}),
     ...(socksPort !== undefined ? { socks_port: socksPort } : {}),
     ...(mixedPort !== undefined ? { mixed_port: mixedPort } : {}),
     groups: docGroups.map((g) => {
       const runtime = statusGroups.find((x) => x.name === g.name);
       const runtimeMembers = Array.isArray(runtime?.members) ? runtime.members : [];
-      const members = runtimeMembers.length
+      const members = runtime
         ? runtimeMembers.map((x) => x.name)
         : Array.isArray(g.members)
           ? g.members
@@ -55,10 +64,10 @@ export function traySnapshot(
         name: g.name,
         label: label(g.name),
         kind: g.type,
-        fixed: g.fixed ?? null,
-        current: runtime?.current ?? g.selected ?? null,
+        fixed: runtime?.fixed ?? g.fixed ?? null,
+        current: running && runtime?.current && members.includes(runtime.current) ? runtime.current : null,
         members: members.map((name) => {
-          const probe = policyMemberProbe(s, g.name, name);
+          const probe = scopedMemberProbe(s, g.name, name);
           const ms = probe?.probe_ms != null && Number.isFinite(probe.probe_ms) && probe.probe_ms >= 0 ? Math.round(probe.probe_ms) : null;
           return {
             name,

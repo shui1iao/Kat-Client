@@ -80,8 +80,8 @@ export function DomainIcon({
   }
 
   return (
-    <span className={cls + ' is-placeholder'} aria-hidden="true">
-      <Icon name={isIpLiteral(clean) ? 'target' : 'nodes'} size={size === 'sm' ? 15 : 17} stroke={1.65} />
+    <span className={cls} aria-hidden="true">
+      <Icon name={isIpLiteral(clean) ? 'target' : 'nodes'} size={size === 'sm' ? 15 : 22} stroke={1.65} />
     </span>
   );
 }
@@ -156,8 +156,8 @@ export function ProcessIcon({
   }
 
   return (
-    <span className={cls + ' is-placeholder'} aria-hidden="true">
-      <Icon name="monitor" size={size === 'sm' ? 11 : 15} stroke={1.65} />
+    <span className={cls} aria-hidden="true">
+      <Icon name="monitor" size={size === 'sm' ? 14 : 20} stroke={1.65} />
     </span>
   );
 }

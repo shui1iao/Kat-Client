@@ -137,26 +137,15 @@ fn spawn_helper_uac(action: &str, id: &str, report: &std::path::Path) -> Result<
     Ok(process)
 }
 
-const MAX_HELPER_WAIT_ROUNDS: usize = 5;
-
 fn finish_helper_process(process: Handle, report: &std::path::Path) -> Result<()> {
-    // Bounded wait (max 5 * 120s = 10 min) prevents hung helper processes from leaking threads forever.
-    let mut finished = false;
-    for _ in 0..MAX_HELPER_WAIT_ROUNDS {
+    // Only a signalled process is a completion. The GUI reports a slow wait
+    // separately; elapsed time cannot release the per-SID gate or re-arm UAC.
+    loop {
         match unsafe { WaitForSingleObject(process.0, 120_000) } {
-            WAIT_OBJECT_0 => {
-                finished = true;
-                break;
-            }
+            WAIT_OBJECT_0 => break,
             WAIT_TIMEOUT => continue,
             _ => return Err(bad()),
         }
-    }
-    if !finished {
-        return Err(Error::new(
-            "INSTALL_TIMEOUT",
-            "更新辅助进程等待超时（超过 10 分钟），恢复材料已保留，请勿并发重试",
-        ));
     }
     crate::safe_log::component(
         "host.startup",
@@ -298,24 +287,43 @@ pub fn dispatch() -> Option<i32> {
             kind,
             offer,
         )?;
-        // Release single_instance before spawning replacement GUI while still holding Gate.
+        let reopen_gui = outcome.should_reopen(true);
+        // A replacement waits at most 120s for this parent to exit. Never put a
+        // blocking error dialog between committing that child and process exit.
+        if reopen_gui {
+            if let Err(e) = &outcome.result {
+                installed_handoff::message(&e.message);
+            }
+        }
         drop(outcome.instance.take());
-        let opened = if outcome.should_reopen(true) {
-            reopen()
-        } else {
-            Ok(())
-        };
-        outcome.result?;
-        opened
+        if reopen_gui {
+            reopen()?;
+            return Ok(if outcome.result.is_ok() { 0 } else { 1 });
+        }
+        outcome.result.map(|()| 0)
     })();
     match result {
-        Ok(()) => Some(0),
+        Ok(code) => Some(code),
         Err(e) => {
-            if e.code != "UPDATE_UAC_CANCELLED" && e.code != "UPDATE_CANCELLED" {
+            if e.code == "UPDATE_UAC_CANCELLED" {
+                return Some(ERROR_CANCELLED as i32);
+            }
+            if e.code != "UPDATE_CANCELLED" {
                 installed_handoff::message(&e.message);
             }
             Some(1)
         }
+    }
+}
+
+fn wait_rollback(mut child: std::process::Child) -> Result<()> {
+    let status = child.wait().map_err(|_| bad())?;
+    if status.success() {
+        Ok(())
+    } else if status.code() == Some(ERROR_CANCELLED as i32) {
+        Err(Error::new("UPDATE_UAC_CANCELLED", "已取消回滚授权，恢复材料已保留，可重试确认"))
+    } else {
+        Err(Error::new("UPDATE_BRIDGE", "回滚交接未完成，恢复材料已保留，请检查安装提示后重试"))
     }
 }
 
@@ -325,15 +333,15 @@ pub fn request_rollback(tx: &str) -> Result<()> {
     }
     let root = identity::install_root()?;
     let status = super::update_install::pending_update()?.ok_or_else(bad)?;
-    if status.tx != tx {
+    if status.tx != tx || status.phase != "awaiting_health" {
         return Err(bad());
     }
     if status.kind == "core" {
-        std::process::Command::new(root.join("kat-desktop.exe"))
+        let child = std::process::Command::new(root.join("kat-desktop.exe"))
             .args(["--update-rollback-bridge", tx])
             .spawn()
             .map_err(|_| bad())?;
-        return Ok(());
+        return wait_rollback(child);
     }
     let r = super::install_location::read()?.ok_or_else(bad)?;
     let store = update_handoff::cache(&format!("rollback-{tx}"))?;
@@ -365,9 +373,10 @@ pub fn request_rollback(tx: &str) -> Result<()> {
         &crate::user_store::read_selected(&p, 128 * 1024 * 1024)?,
         128 * 1024 * 1024,
     )?;
-    std::process::Command::new(store.path().join("kat-desktop.exe"))
+    let child = std::process::Command::new(store.path().join("kat-desktop.exe"))
         .args(["--update-rollback-bridge", tx])
         .spawn()
         .map_err(|_| bad())?;
-    Ok(())
+    drop(_guard);
+    wait_rollback(child)
 }

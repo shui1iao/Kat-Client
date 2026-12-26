@@ -133,8 +133,11 @@ test('previewGroupSource and parseDocument safely guard null replies and explici
   const res = await previewGroupSource(async () => null as any, { name: 'G', type: 'select', filter: 'hk' } as any, null);
   assert.deepEqual(res, { names: [], errors: {} });
 
+  const legacy = { schema_version: 1, client: { mode: 'rule' }, subscriptions: null, kernel: {} };
+  assert.deepEqual(parseDocument(JSON.stringify(legacy), 'json').subscriptions, []);
   for (const invalidNullDoc of [
-    { schema_version: 1, client: { mode: 'rule' }, subscriptions: null, kernel: {} },
+    { ...legacy, subscriptions: [null] },
+    { ...legacy, subscriptions: {} },
     { schema_version: 1, client: { mode: 'rule' }, kernel: { groups: [{ name: 'G', type: 'select', members: null }] } },
     { schema_version: 1, client: { mode: 'rule' }, kernel: { dns: { servers: null } } },
     { schema_version: 1, client: { mode: 'rule' }, kernel: { routing: { rules: null } } },

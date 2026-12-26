@@ -130,9 +130,19 @@ func TestFullSubscriptionCancelStaleAndManualConflict(t *testing.T) {
 	if changed == h.doc.text {
 		t.Fatal("fixture edit did not apply")
 	}
-	if _, e := h.Apply(changed); e != nil {
-		t.Fatal(e)
+	accepted := h.doc.text
+	if _, e := h.Apply(changed); e == nil || e.Code != "subscription_conflict" || h.doc.text != accepted {
+		t.Fatal("owned node drift must be rejected before commit")
 	}
+	// An already inconsistent workspace produced by an older version must
+	// still be protected against silent overwrite during a refresh.
+	drifted, de := parseDocument(changed, h.workspace, h.doc.format)
+	if de != nil {
+		t.Fatal(de)
+	}
+	h.mu.Lock()
+	h.doc = drifted
+	h.mu.Unlock()
 	_, e := h.previewSubscription(context.Background(), rawJSON(map[string]any{"text": fullFixture, "id": p.ID}))
 	if e == nil || e.Code != "subscription_conflict" {
 		t.Fatal("refresh erased manual edit")

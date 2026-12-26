@@ -147,8 +147,11 @@ test("captureCloseTargets freezes connection_instance and deduplicated member_id
   assert.equal(captureCloseTargets(reply, [{ member_ids: undefined }]), null);
   assert.equal(captureCloseTargets(reply, [{ member_ids: [] }]), null);
 
-  const connSrc = fs.readFileSync("src/pages/Connections.tsx", "utf8");
-  assert.match(connSrc, /connections\.close.*connection_instance:\s*target\.connection_instance/);
+  // A later refresh or an added member cannot widen a captured close operation.
+  reply.active[0].member_ids!.push(13);
+  reply.connection_instance = 'other-instance';
+  assert.deepEqual(frozen, { connection_instance: 'inst-42', ids: [10, 11, 12] });
+  // geometry-gate.mjs also checks the actual request at the mock IPC boundary.
 });
 
 test("nextMemoryDisplay keeps memory_bytes on an independent ~2s cadence without delaying probe/status updates", () => {

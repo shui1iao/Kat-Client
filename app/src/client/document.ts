@@ -102,6 +102,9 @@ export function parseDocument(text: string, format: DocumentFormat = 'json'): Do
   if (!d || Array.isArray(d) || d.schema_version !== 1 || !d.client || !d.kernel || !['rule', 'global', 'direct'].includes(d.client.mode)) throw new Error('需要 schema_version:1、client、kernel');
   const object=(v:any)=>!!v&&typeof v==='object'&&!Array.isArray(v);
   if(!object(d.client)||!object(d.kernel))throw new Error('client、kernel 须为对象');
+  // Older native imports serialized an empty Go slice as null. No other
+  // malformed value (or null element) is a valid subscription collection.
+  if (d.subscriptions === null) d.subscriptions = [];
   if(d.subscriptions!==undefined&&(!Array.isArray(d.subscriptions)||d.subscriptions.some((s:any)=>!object(s))))throw new Error('subscriptions 格式无效');
   if(d.client.sniff!==undefined&&(!object(d.client.sniff)||(d.client.sniff.skip_domain!==undefined&&(!Array.isArray(d.client.sniff.skip_domain)||d.client.sniff.skip_domain.some((x:any)=>typeof x!=='string')))))throw new Error('client.sniff 格式无效');
   for(const key of ['outbounds','groups','providers']) { const entries=d.kernel[key]; if(entries!==undefined&&(!Array.isArray(entries)||entries.some((v:any)=>!object(v)||typeof v.name!=='string'||typeof v.type!=='string')))throw new Error('kernel.'+key+' 格式无效'); }
@@ -155,6 +158,13 @@ function spans(text: string): Span {
     return { start, end: p, value, children, keyStarts, entries };
   };
   return read();
+}
+// Structural read for the projected editor. Unlike parseDocument this also
+// accepts a repairable client/kernel; spans retain every original number token.
+export function jsonTree(text: string) {
+  documentBudget(text);
+  try { JSON.parse(text); } catch (e) { throw new Error('JSON 语法错误 · ' + (e as Error).message); }
+  return spans(text);
 }
 const same = (a: any, b: any) => JSON.stringify(a) === JSON.stringify(b);
 function renderFreshJson(value: any, depth: number): string {

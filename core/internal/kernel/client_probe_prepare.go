@@ -109,11 +109,32 @@ func (s *Server) prepareProbeDependencies(ctx context.Context, rt *routingRuntim
 			if !ok || node == nil {
 				return errors.New("probe dependency unavailable")
 			}
-			members := g.Members
-			if g.Type == group.TypeSelect {
-				members = []string{node.(group.Group).Current()}
-			} else if g.Fixed != "" {
-				members = []string{g.Fixed}
+			// A relay wraps the final outbound; it is not a selectable group.
+			// Its chain is fixed for this routing generation, but the first hop
+			// may itself be a live group or depend on one through via.
+			if g.Type == group.TypeRelay {
+				if len(g.Members) == 0 {
+					return errors.New("probe group empty")
+				}
+				return p.each(ctx, g.Members, visit)
+			}
+			live, ok := node.(group.Group)
+			if !ok {
+				return errors.New("probe group unavailable")
+			}
+			members := live.Members()
+			if len(members) == 0 {
+				return errors.New("probe group empty")
+			}
+			// A hot pin/unpin does not replace p.groups. Never prepare a
+			// removed preference, or the pin instead of its current standby.
+			pin, automatic := live.(interface{ HasFixed() bool })
+			if g.Type == group.TypeSelect || (automatic && pin.HasFixed()) {
+				current := live.Current()
+				if current == "" || !contains(members, current) {
+					return errors.New("probe member unavailable")
+				}
+				members = []string{current}
 			}
 			if e := p.each(ctx, members, visit); e != nil {
 				return e

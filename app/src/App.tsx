@@ -4,9 +4,12 @@ import { Modal } from './components/Editors';
 import { useEffect, useState } from 'react';
 import { TitleBar, useWindowDrag } from './components/TitleBar';
 import { Sidebar, PAGE_IDS, PAGE_LABEL, type PageId } from './components/Sidebar';
-import { SideControls } from './components/SideControls';
+import { ModeControl, NetToggles } from './components/SideControls';
+import { Orbit } from './components/Orbit';
+import { useMotion } from './lib/motion';
 import { SideStatus } from './components/SideStatus';
 import { Dashboard, type ConnTab } from './pages/Dashboard';
+import { useNetworkDiagnostics } from './components/NetworkDiagnostics';
 import { Policies } from './pages/Policies';
 import { Rules } from './pages/Rules';
 import { Config } from './pages/Config';
@@ -21,13 +24,11 @@ import { useSidebar } from './lib/sidebar';
 import { TooltipHost } from './components/Tooltip';
 import { installInputModality } from './lib/inputModality';
 import { installExitGhosts } from './lib/exitGhost';
+import { trackPress } from './lib/continuity';
 import { installScrollFade } from './lib/scrollFade';
 import { EditorSessionContext } from './components/Editors';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CoreFaultBanner } from './components/CoreFault';
-
-// Pages whose content is centred at max-width 1120px; the page title follows that column.
-const CAPPED_PAGES: PageId[] = ['overview', 'policies', 'nodes', 'settings'];
 
 function parseRouteHash(): {
   page: PageId;
@@ -57,6 +58,7 @@ function parseRouteHash(): {
 export default function App() {
   useEffect(installInputModality, []);
   useEffect(installExitGhosts, []);
+  useEffect(trackPress, []);
   useEffect(installScrollFade, []);
   const initial = parseRouteHash();
   const [page, setPage] = useState<PageId>(initial.page);
@@ -69,7 +71,9 @@ export default function App() {
   const [selectedGroupName, setSelectedGroupName] = useState<string | null>(null);
 
   const [theme, setTheme] = useTheme();
-  const c = useClient();
+  const [motion, setMotion] = useMotion();
+  const c = useClient(page === 'connections');
+  const diagnostics = useNetworkDiagnostics();
   const sidebar = useSidebar();
 
   useEffect(() => {
@@ -87,14 +91,14 @@ export default function App() {
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (c.doc.dirty) {
+      if (c.doc.dirty || c.doc.draftFilename || c.doc.editing || c.doc.saving) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [c.doc.dirty]);
+  }, [c.doc]);
 
   const drag = useWindowDrag(c);
   const updates = useSoftwareUpdates(c);
@@ -114,6 +118,12 @@ export default function App() {
     <EditorSessionContext.Provider value={c.doc}>
       <div className="app" inert={c.doc.installing || c.appRestarting || c.quitCleanupPending || c.errorQueue.length > 0}>
         <div inert={!!updates.data?.preparing} className={'body ' + (sidebar.collapsed ? 'sidebar-collapsed' : 'sidebar-expanded')}>
+          <Orbit
+            c={c}
+            open={page === 'overview'}
+            animated={motion}
+            collapsed={sidebar.collapsed}
+          />
           <Sidebar
             collapsed={sidebar.collapsed}
             onToggle={sidebar.toggle}
@@ -126,22 +136,19 @@ export default function App() {
             activeConnections={running ? activeCount : null}
             configDirty={c.doc.dirty}
             hasUpdate={(updates.data?.rows ?? []).some((r) => Boolean(r && r.offer && r.latest && r.latest !== r.current))}
-            controls={
-              <SideControls
+            controls={<NetToggles c={c} collapsed={sidebar.collapsed} />}
+            footer={<SideStatus c={c} />}
+          />
+          <div className="workspace">
+            <TitleBar c={c} title={PAGE_LABEL[page]}>
+              <ModeControl
                 c={c}
-                collapsed={sidebar.collapsed}
                 onOpenGlobalGroup={(groupName) => {
                   if (groupName) setSelectedGroupName(groupName);
                   go('policies');
                 }}
               />
-            }
-            footer={
-              <SideStatus c={c} />
-            }
-          />
-          <div className={'workspace' + (CAPPED_PAGES.includes(page) ? ' is-capped' + (page === 'overview' ? ' is-flush' : '') : '')}>
-            <TitleBar c={c} title={PAGE_LABEL[page]} />
+            </TitleBar>
             <main className="main">
               <div className={'content page-' + page}>
                 <CoreFaultBanner c={c} />
@@ -149,6 +156,7 @@ export default function App() {
                 {page === 'overview' && (
                   <Dashboard
                     c={c}
+                    diagnostics={diagnostics}
                     onConnections={(tab, connId) => {
                       setConnTab(tab);
                       if (connId !== undefined) setSelectedConnId(connId);
@@ -179,6 +187,8 @@ export default function App() {
                     updates={updates}
                     theme={theme}
                     onTheme={setTheme}
+                    motion={motion}
+                    onMotion={setMotion}
                     section={settingsSection}
                     onSection={setSettingsSection}
                   />
@@ -204,7 +214,7 @@ export default function App() {
           <p>正在完成网络清理…</p>
         </Modal>
       )}
-      {c.doc.installing && (
+      {c.doc.installing && !updates.data?.preparing && (
         <Modal title="安装 / 更新网络服务" size="sm" closable={false}>
           <p>正在安装，请完成 Windows 授权。</p>
         </Modal>

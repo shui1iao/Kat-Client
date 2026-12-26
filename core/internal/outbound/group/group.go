@@ -293,6 +293,7 @@ type MemberSnapshot struct {
 	// Last probe round result (url-test / fallback / smart).
 	Probed       bool
 	ProbeOK      bool
+	ProbeFailed  bool `json:"-"` // most recent actual probe; ProbeOK is retained health
 	ProbeLatency time.Duration
 	ProbeAt      time.Time
 	// Failures: url-test = real failures in the last 60s; fallback/smart =

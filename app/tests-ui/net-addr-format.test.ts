@@ -58,7 +58,10 @@ test('format & display handle <1024 B, PB tier, NaN/Infinity/negative inputs and
   }
 
   assert.equal(latencyTone(80), 'ok');
-  assert.equal(latencyTone(550), 'mid');
+  assert.equal(latencyTone(199), 'ok');
+  assert.equal(latencyTone(200), 'mid');
+  assert.equal(latencyTone(499), 'mid');
+  assert.equal(latencyTone(500), 'bad');
   assert.equal(latencyTone(1500), 'bad');
   assert.equal(clockMsStr(''), '—');
   assert.equal(clockMsStr(null), '—');

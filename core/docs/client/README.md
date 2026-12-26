@@ -62,6 +62,28 @@ with at most 31 recorded days. `traffic.groups` is the current core registry's
 **cumulative** per-policy-group `{name,up,down}` byte counts, not today's history;
 unknown is `[]`. Nested groups may count the same flow at each policy-group hop.
 
+Traffic accounting runs on its own clock and at shutdown. Status projects
+outstanding bytes without committing them. Dirty daily counters are saved at
+most once per ten seconds during sampling and flushed at stop. A clock rollback
+reuses the local date row rather than deleting later dates. Before rewriting
+legacy duplicate or unordered dates, the private original is retained as
+`traffic-history.json.before-repair-<digest>.bak`. An unreadable or unrecognized
+history is left untouched; only safely decoded counters are shown, and new
+traffic stays in memory for that session.
+Daily domain details retain at most twelve names per day and may be trimmed for
+storage, so their union is not a complete count of unique domains.
+
+`status.traffic.rate_sample` is the most recently completed 2-second-clock
+sample from this running instance, exactly as in `traffic.speed_history.fine`.
+It is `null` before the first measured interval, after a reset or while stopped;
+a missing field denotes an older core. `up_rate`/`down_rate` remain the legacy
+smoothed rates, not chart points. `traffic.speed_history {since?:number}`
+returns `{schema:1,fine:[],coarse:[]}` with `at > since` (default 0). Samples
+are `{from?,at,down,up}`: actual start and end in Unix milliseconds, rates in
+bytes/second. Coarse samples cover only measured parts of 30-second buckets;
+a partial bucket can change on the next read. Never infer an interval for a
+legacy sample without `from`, or interpolate across offline gaps.
+
 ## Trusted native host / Windows egress
 
 The public WebView bridge rejects private `network.egress.*`, `network.tun.*`
@@ -308,7 +330,7 @@ No default drain budget is enlarged by this change.
 ## 新版界面后端接口（协议仍为 1）
 
 - `status.connections.total`：本次启动的逻辑 TCP/UDP 流总数（不是入站传输 socket/握手次数），停止为 null。`traffic.rules` 保留内核快照标签/顺序，`rules_since` 为该内存累计起点；客户端不跨重启累计规则计数。
-- `connections.list {closed_limit?:1..500=200}`：`{active,closed,total,connection_instance}`。运行时 `connection_instance` 是本次内核启动的非空字符串，停止时为空串；每个活跃行的 `member_ids` 是生成该行时的全部成员 ID（单例也包含自身），`id` 仅是展示代表。closed 500 条内存环形缓冲，最新在前，增加 end；停止/重启清空。source 保持 ConnInfo 的前缀截断，host 在能取得嗅探域名时提供。
+- `connections.list {closed_limit?:1..500=200}`：`{active,closed,total,connection_instance,sampled_at?}`。`sampled_at` 是内核快照取完、聚合前的 Unix 毫秒时间，旧版本可缺省。运行时 `connection_instance` 是本次内核启动的非空字符串，停止时为空串；每个活跃行的 `member_ids` 是生成该行时的全部成员 ID（单例也包含自身），`id` 仅是展示代表。closed 500 条内存环形缓冲，最新在前，增加 end；停止/重启清空。source 保持 ConnInfo 的前缀截断，host 在能取得嗅探域名时提供。
 - `logs.connections {after?:seq,limit?:1..500=200}`：`{entries,next_seq,dropped}`。独立 2000 条内存缓冲，游标同 logs.get，停止可保留；进程退出清空，不写磁盘且不参与诊断导出。TCP 建立完成/失败记录结果；UDP 每个新目标路由决定记录，建立失败另记错误。现有 logs.get 完全不变。
 - `dns.query {name,type?:A|AAAA|both}`：走当前内核同一 DNS 链和缓存；type 仅过滤已有双栈解析的返回视图，不改变查询/缓存/TTL，不绕过缓存。返回实际回答上游（缓存命中为缓存原始上游）、耗时及 cached；系统答案不进内核缓存。失败码 invalid_params、invalid_name、core_not_running、dns_failed。
 - 可选 `client.sniff: {enabled:boolean,override_destination:boolean,tcp_ports?:string,udp_ports?:string,timeout?:string}`（两个布尔字段仍必填，旧的两字段文档完全兼容），缺省关闭。仅给生成的 kat-client SOCKS 入站传递内核已有嗅探选项；系统代理与 TUN 均经此入站。TCP 缺省/空串为 `80,443,8080,8443`，UDP 为 `443`；端口串与内核同规则（逗号或 `/` 分隔、`8000-8100` 范围、`none` 关闭该网络）。timeout 为 Go duration 字符串，1ms–2s；缺省或零时仍为 300ms。校验失败返回 `client.sniff.<字段>`，即使 disabled 也验证而不丢配置；未知字段/错误类型拒绝。设置页毫秒输入只在失焦/回车后保存。支持 TLS SNI / HTTP Host / QUIC SNI，不增加逐协议开关或其它路由机制。原始 JSON/YAML 字节、未知大整数、get/apply 与格式互转保留可选字段，不实体化默认值。

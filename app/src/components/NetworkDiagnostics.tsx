@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ServiceIcon } from './ServiceIcon';
-import { Card, Empty, Segmented, StableText } from './ui';
+import { Empty, Segmented, Swap } from './ui';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import { KState } from './labels';
+import { FlowExitCell } from './FlowCells';
+import { latencyTone } from '../lib/format';
 import { hmStr } from '../client/display';
 import { tip } from './Tooltip';
 import { Field, Modal, LocalError } from './Editors';
@@ -33,10 +36,25 @@ function ipBreak(ip?: string) {
     : '—';
 }
 
-export function NetworkDiagnostics({ c }: { c: Client }) {
+const KINDS = ['unlock', 'connectivity', 'exit'];
+
+/** The window owns the request and the result. The panel only owns its transient form. */
+export function useNetworkDiagnostics() {
   const [kind, setKind] = useState<DiagnosticKind>('unlock');
   const [cache, setCache] = useState<Partial<Record<DiagnosticKind, NetworkDiagnosticReply | null>>>({});
   const [busy, setBusy] = useState<DiagnosticKind | null>(null);
+  const generation = useRef({ unlock: 0, connectivity: 0, exit: 0 });
+  const pending = useRef<DiagnosticKind | null>(null);
+  return { kind, setKind, cache, setCache, busy, setBusy, generation, pending };
+}
+
+/** `tools` is the header slot of the panel this view sits in. */
+export function NetworkDiagnostics({ c, tools, state }: {
+  c: Client;
+  tools: HTMLElement | null;
+  state: ReturnType<typeof useNetworkDiagnostics>;
+}) {
+  const { kind, setKind, cache, setCache, busy, setBusy, generation, pending } = state;
   const [adding, setAdding] = useState(false);
   const [url, setURL] = useState('');
   const [error, setError] = useState('');
@@ -48,9 +66,12 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
     let alive = true;
     if (c.hasHost) {
       for (const k of ['unlock', 'connectivity', 'exit'] as const) {
+        if (pending.current === k) continue;
+        const token = generation.current[k];
         void core<NetworkDiagnosticReply | null>('diagnostics.network', { kind: k, run: false })
           .then((r) => {
-            if (alive) setCache((old) => ({ ...old, [k]: k === 'unlock' ? visibleUnlockCache(r) : r }));
+            if (!alive || token !== generation.current[k]) return;
+            setCache((old) => ({ ...old, [k]: k === 'unlock' ? visibleUnlockCache(r) : r }));
           })
           .catch(() => {});
       }
@@ -58,24 +79,30 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
     return () => {
       alive = false;
     };
-  }, [c.hasHost]);
+  }, [c.hasHost, generation, pending, setCache]);
 
   async function detect(k: DiagnosticKind) {
-    if (busy) return;
+    if (pending.current || c.busy.has('diagnostics')) return;
+    pending.current = k;
+    generation.current[k]++;
     setBusy(k);
-    await c.run(
-      'diagnostics',
-      async () => {
-        const r = await core<NetworkDiagnosticReply>('diagnostics.network', {
-          kind: k,
-          run: true,
-          ...(k === 'connectivity' ? { urls } : {}),
-        });
-        setCache((old) => ({ ...old, [k]: r }));
-      },
-      c.reportOperationError,
-    );
-    setBusy(null);
+    try {
+      await c.run(
+        'diagnostics',
+        async () => {
+          const r = await core<NetworkDiagnosticReply>('diagnostics.network', {
+            kind: k,
+            run: true,
+            ...(k === 'connectivity' ? { urls } : {}),
+          });
+          setCache((old) => ({ ...old, [k]: r }));
+        },
+        c.reportOperationError,
+      );
+    } finally {
+      pending.current = null;
+      setBusy(null);
+    }
   }
 
   async function add() {
@@ -106,61 +133,56 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
 
   return (
     <>
-      <Card
-        className="diagnostic-card ov-diag"
-        title="网络检测"
-        extra={
-          <>
-            <Segmented
-              size="sm"
-              value={kind}
-              onChange={setKind}
-              options={[
-                { value: 'unlock', label: '解锁' },
-                { value: 'connectivity', label: '连通性' },
-                { value: 'exit', label: '出口 IP' },
-              ]}
-            />
-            <div className="diagnostic-foot-actions">
+      {tools &&
+        createPortal(
+            <div className="diag-tools">
+              {kind === 'connectivity' && (
+                <button
+                  type="button"
+                  className="ib"
+                  aria-label="添加网址"
+                  disabled={urls.length >= 16 || c.busy.has('preferences')}
+                  onClick={() => setAdding(true)}
+                  {...tip('添加网址')}
+                >
+                  <Icon name="plus" size={14} />
+                </button>
+              )}
               <button
                 type="button"
-                className={'btn xs ghost diag-add-btn' + (kind !== 'connectivity' ? ' is-placeholder' : '')}
-                aria-hidden={kind !== 'connectivity' || undefined}
-                tabIndex={kind !== 'connectivity' ? -1 : undefined}
-                disabled={kind !== 'connectivity' || urls.length >= 16 || c.busy.has('preferences')}
-                onClick={() => setAdding(true)}
-              >
-                <Icon name="plus" size={12} />
-                添加网址
-              </button>
-              <span className="diagnostic-last num">
-                <StableText current={lastAt} items={['尚未检测', '上次检测 23:59']} />
-              </span>
-              <button
-                type="button"
-                className={'btn xs diag-run-btn' + (busy === kind ? ' spin' : '')}
-                disabled={!running || !!busy}
+                className={'ib' + (busy === kind ? ' spin' : '')}
+                aria-label="检测"
+                disabled={!running || !!busy || c.busy.has('diagnostics')}
                 onClick={() => void detect(kind)}
+                {...tip(`开始检测 · ${lastAt}`)}
               >
-                <Icon name="refresh" size={12} />
-                <StableText current={kind === 'exit' ? '刷新' : '检测'} items={['检测', '刷新']} />
+                <Icon name="refresh" size={14} />
               </button>
-            </div>
-          </>
-        }
-      >
+              <Segmented
+                size="sm"
+                ariaLabel="检测项目"
+                value={kind}
+                onChange={setKind}
+                options={[
+                  { value: 'unlock', label: '解锁' },
+                  { value: 'connectivity', label: '连通性' },
+                  { value: 'exit', label: '出口 IP' },
+                ]}
+              />
+            </div>,
+          tools,
+        )}
+      <Swap id={kind} order={KINDS.indexOf(kind)}>
         <div className="diag-body">
           {kind === 'unlock' && (
-            <div className="diag-list diag-grid-2" role="list" aria-label="服务解锁结果">
+            <div className="diag-list" role="list" aria-label="服务解锁结果">
               {services.map(({ name, row: x }) => (
                 <div className="unlock-row" role="listitem" key={name}>
                   <span className="service-cell">
                     <ServiceIcon name={name} size={16} />
                     <span className="service-name">{name}</span>
                   </span>
-                  <span className="unlock-node" {...tip((x?.chain ?? []).map(c.label).join(' → '), true)}>
-                    {x?.chain?.length ? x.chain.map(c.label).join(' → ') : x?.node ? c.label(x.node) : '—'}
-                  </span>
+                  <FlowExitCell chain={(x?.chain?.length ? x.chain : x?.node ? [x.node] : []).map(c.label)} />
                   <span className="unlock-region">{regionLabel(x?.region)}</span>
                   {x ? (
                     <span className="diagnostic-result">
@@ -171,7 +193,7 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
                       />
                     </span>
                   ) : (
-                    <span className="diagnostic-pending">
+                    <span className="diagnostic-result">
                       <KState tone="muted" label="未检测" />
                     </span>
                   )}
@@ -182,9 +204,9 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
 
           {kind === 'connectivity' &&
             (!r ? (
-              <Empty>点击右上角「检测」查看连通性</Empty>
+              <Empty>点上方刷新图标开始检测</Empty>
             ) : (
-              <div className="diag-list diag-grid-2" role="list" aria-label="连通性检测结果">
+              <div className="diag-list" role="list" aria-label="连通性检测结果">
                 {connectivityItems?.map((x) => (
                   <div className="conn-diag-row" role="listitem" key={x.name}>
                     <div className="diagnostic-target">
@@ -200,10 +222,8 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
                         </button>
                       )}
                     </div>
-                    <span className="diagnostic-chain" {...tip((x.chain ?? []).map(c.label).join(' → '), true)}>
-                      {(x.chain ?? []).map(c.label).join(' → ') || '—'}
-                    </span>
-                    <span className={'diagnostic-result num' + (x.result === 'failed' ? '' : ' ok')}>
+                    <FlowExitCell chain={(x.chain ?? []).map(c.label)} />
+                    <span className={'diagnostic-result num' + (x.result === 'failed' ? '' : ' lat-' + latencyTone(x.duration_ms))}>
                       {x.result === 'failed' ? (
                         <KState tone="bad" label={x.reason || '失败'} title={x.reason || undefined} />
                       ) : (
@@ -217,17 +237,14 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
 
           {kind === 'exit' &&
             (!cache.exit ? (
-              <Empty>点击右上角「刷新」查看出口 IP</Empty>
+              <Empty>点上方刷新图标查看出口 IP</Empty>
             ) : (cache.exit.items ?? []).length ? (
-              <div className="diag-list diag-grid-2" role="list" aria-label="出口 IP">
+              <div className="diag-list" role="list" aria-label="出口 IP">
                 {(cache.exit.items ?? []).map((x) => {
                   const failed = x.result === 'failed';
                   return (
                     <div className="exit-row" role="listitem" key={x.name}>
-                      <div className="exit-route" {...tip(x.node ? `${c.label(x.name)} → ${c.label(x.node)}` : c.label(x.name), true)}>
-                        <span className="exit-group">{c.label(x.name)}</span>
-                        {x.node && <span className="exit-node">→ {c.label(x.node)}</span>}
-                      </div>
+                      <FlowExitCell chain={(x.node ? [x.name, x.node] : [x.name]).map(c.label)} />
                       <span
                         className="exit-address num"
                         {...tip(failed ? x.reason || '检测失败' : x.ip, true)}
@@ -243,7 +260,7 @@ export function NetworkDiagnostics({ c }: { c: Client }) {
               <Empty>规则未使用策略组</Empty>
             ))}
         </div>
-      </Card>
+      </Swap>
 
       {adding && (
         <Modal className="url-add-modal" title="添加连通性网址" close={() => setAdding(false)} save={() => void add()} busy={c.busy.has('preferences')}>

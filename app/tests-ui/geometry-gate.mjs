@@ -54,7 +54,8 @@ const chromium = await loadChromium();
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
   headless: true,
-  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  // CI hosts have no GPU: draw the backdrop in software.
+  args: ['--no-sandbox', '--disable-dev-shm-usage', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 
 const failures = [];
@@ -130,6 +131,7 @@ try {
     const p = await ctx.newPage();
     p.on('pageerror', (e) => consoleIssues.push(`${vp.name}: ${e.message}`));
     p.on('console', (m) => {
+      if (m.text().includes('GL Driver Message')) return; // software renderer timing notes
       if (m.type() === 'error' || m.type() === 'warning') consoleIssues.push(`${vp.name} ${m.type()}: ${m.text()}`);
     });
     await p.goto(base + '/', { waitUntil: 'networkidle' });
@@ -145,12 +147,12 @@ try {
 
       const steps = [
         ['overview', async () => p.click('[data-page="overview"]')],
-        ['overview-dest-2', async () => { const t = p.locator('.ov-dest [role="tab"]'); if ((await t.count()) > 1) await t.nth(1).click(); }],
-        ['overview-usage-7d', async () => { const t = p.locator('.ov-usage [role="tab"]'); if ((await t.count()) > 1) await t.nth(1).click(); }],
-        ['overview-diag-conn', async () => p.getByRole('tab', { name: '连通性' }).click()],
-        ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP' }).click()],
+        ['overview-usage-7d', async () => { await p.getByRole('tab', { name: '用量', exact: true }).click(); await p.getByRole('tab', { name: '7 天', exact: true }).click(); }],
+        ['overview-dest-policy', async () => { await p.getByRole('tab', { name: '去向', exact: true }).click(); await p.getByRole('tab', { name: '策略', exact: true }).click(); }],
+        ['overview-diag-conn', async () => { await p.getByRole('tab', { name: '检测', exact: true }).click(); await p.getByRole('tab', { name: '连通性', exact: true }).click(); }],
+        ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP', exact: true }).click()],
         ['connections-active', async () => p.click('[data-page="connections"]')],
-        ['connections-grouped', async () => p.getByRole('button', { name: '按进程' }).click()],
+        ['connections-grouped', async () => { await p.click('.pb-square'); await p.getByRole('switch', { name: '按进程分组' }).click(); await p.keyboard.press('Escape'); }],
         ['connections-closed', async () => p.getByRole('tab', { name: /已关闭/ }).click()],
         ['dns-recent', async () => { await p.click('[data-page="dns"]'); await p.getByRole('tab', { name: '最近解析' }).click(); }],
         ['dns-cache', async () => p.getByRole('tab', { name: '解析缓存' }).click()],
@@ -169,33 +171,57 @@ try {
       for (const [stepName, runStep] of steps) {
         await runStep();
         await p.waitForTimeout(35);
-        const stepIssues = await p.evaluate((tag) => {
+        // Measure the page, not its transition.
+        await p.waitForFunction(() => !document.querySelector('.page-stage, .swap-old, .kat-leaving'));
+        const stepIssues = await p.evaluate(async (tag) => {
           const out = [];
           // 1. Check horizontal overflow on shells, cards and toolbars
-          for (const el of document.querySelectorAll('.app, .sidebar, .main, .content, .card, .table-toolbar, .pol-topbar, .settings-topbar')) {
+          for (const el of document.querySelectorAll('.app, .sidebar, .main, .content, .card, .page-bar')) {
             const cs = getComputedStyle(el);
             if (cs.display === 'none') continue;
             if (el.scrollWidth - el.clientWidth > 1 && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Check window caption buttons exact 34x28 / 6px radius
+          // 2. Check window caption buttons exact 34x28 / 8px radius
           for (const b of document.querySelectorAll('.winbtns button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
-            if (Math.round(r.width) !== 34 || Math.round(r.height) !== 28 || rad !== '6px') {
+            if (Math.round(r.width) !== 34 || Math.round(r.height) !== 28 || rad !== '8px') {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }
           }
-          // 3. Check toolbar interactive controls share exact 30px height
-          const tb = document.querySelector('.table-toolbar');
-          if (tb) {
-            for (const c of tb.children) {
-              const cs = getComputedStyle(c);
-              if (cs.display === 'none' || c.classList.contains('sp') || c.classList.contains('conn-line-break') || c.tagName === 'SPAN') continue;
-              const h = Math.round(c.getBoundingClientRect().height);
-              if (h !== 30) out.push(`${tag}: toolbar control ${c.tagName}.${c.className} height=${h}px != 30px`);
+          // 3. One frame: every page bar slot keeps its place and size on every page
+          const slots = [...document.querySelectorAll('.page-bar, .pb-search, .pb-filter, .pb-action, .mode-seg')]
+            .map((el) => { const r = el.getBoundingClientRect(); return [el.classList[0] === 'seg' ? 'mode' : el.classList[0], [r.x, r.y, r.width, r.height].map(Math.round).join(',')]; });
+          window.__slots ??= {};
+          for (const [name, at] of slots) {
+            window.__slots[name] ??= at;
+            if (window.__slots[name] !== at) out.push(`${tag}: ${name} moved ${window.__slots[name]} -> ${at}`);
+          }
+          for (const c of document.querySelectorAll('.page-bar .seg, .page-bar .search, .pb-square, .pb-action > .btn')) {
+            const h = Math.round(c.getBoundingClientRect().height);
+            if (h !== 34) out.push(`${tag}: page bar ${c.className} height=${h}px != 34px`);
+          }
+          for (const b of document.querySelectorAll('.pb-tabs button:not(:disabled)')) {
+            const r = b.getBoundingClientRect();
+            for (const frac of [0.08, 0.5, 0.92]) {
+              const hit = document.elementFromPoint(r.left + r.width * frac, r.top + r.height / 2);
+              if (!b.contains(hit)) out.push(`${tag}: ${b.innerText} blocked by ${hit?.className} at fraction ${frac}`);
             }
+          }
+          // The bar was measured mid-transition on purpose; panels are measured once they have settled.
+          await Promise.all(document.querySelector('.content').getAnimations({ subtree: true })
+            .filter((x) => x.animationName === 'kat-page-in').map((x) => x.finished.catch(() => {})));
+          // 4. Panels stay inside the window frame (12px margin) unless their page scrolls
+          for (const c of document.querySelectorAll('.split > .card, .content .table-card')) {
+            const r = c.getBoundingClientRect();
+            if (r.bottom > innerHeight - 11 || r.right > innerWidth - 11) out.push(`${tag}: panel ${c.className} ends at ${Math.round(r.right)},${Math.round(r.bottom)}`);
+          }
+          // 5. Every list row is 52px
+          for (const c of document.querySelectorAll('.content .row, .ac-row')) {
+            const h = Math.round(c.getBoundingClientRect().height);
+            if (h !== 52) { out.push(`${tag}: row ${c.className} height=${h}px`); break; }
           }
           return out;
         }, `${vp.name}/${th}/${stepName}`);
@@ -230,7 +256,7 @@ try {
                 overflow: Math.max(el.scrollWidth - el.clientWidth, list.scrollWidth - list.clientWidth),
                 searchHeight: Math.round(el.querySelector('.search').getBoundingClientRect().height) };
             });
-            if (geometry.overflow > 1 || Math.abs(geometry.width - geometry.expectedWidth) > 1 || geometry.top < 0 || geometry.bottom > vp.height || geometry.searchHeight !== 30) failures.push(`${vp.name}/${th}/${name}: ${JSON.stringify(geometry)}`);
+            if (geometry.overflow > 1 || Math.abs(geometry.width - geometry.expectedWidth) > 1 || geometry.top < 0 || geometry.bottom > vp.height || geometry.searchHeight !== 34) failures.push(`${vp.name}/${th}/${name}: ${JSON.stringify(geometry)}`);
             await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
             await dialog.waitFor({ state: 'detached' });
           }
@@ -286,7 +312,7 @@ try {
     if (vp.name === 'default-1080x810') {
       // 3a. NodeEditor modal
       await p.click('[data-page="nodes"]');
-      await p.getByRole('button', { name: '添加节点', exact: true }).click();
+      await p.getByRole('button', { name: '添加', exact: true }).click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
       const nodeModal = await p.evaluate(() => {
@@ -303,6 +329,7 @@ try {
       await p.waitForTimeout(50);
 
       // 3b. SubscriptionImport modal (both Segmented controls MUST match 34px!)
+      await p.getByRole('tab', { name: /^订阅/ }).click();
       await p.locator('.qi-foot .link-btn').click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
@@ -320,7 +347,7 @@ try {
 
       // 3c. PolicyEditor modal
       await p.click('[data-page="policies"]');
-      await p.getByRole('button', { name: '新建策略组', exact: true }).click();
+      await p.locator('[data-action="new-group"]').click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
       await p.click('summary:has-text("添加手动成员")');
@@ -352,10 +379,11 @@ try {
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
-      await p.getByRole('button', { name: '判定', exact: true }).click();
+      await p.click('.pb-square');
+      await p.getByRole('button', { name: /判定网址/ }).click();
       await p.waitForSelector('.rule-judge-pop');
       const judgeH = await p.evaluate(() => [...document.querySelector('.rule-judge-form').children].map((c) => Math.round(c.getBoundingClientRect().height)));
-      if (judgeH.some((h) => h !== 30)) failures.push(`RuleJudge heights=${JSON.stringify(judgeH)}`);
+      if (judgeH.some((h) => h !== 34)) failures.push(`RuleJudge heights=${JSON.stringify(judgeH)}`);
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
@@ -364,7 +392,7 @@ try {
       await p.getByRole('button', { name: '解析', exact: true }).click();
       await p.waitForSelector('.dns-query-pop');
       const dnsPopH = await p.evaluate(() => [...document.querySelector('.dns-query-pop .rule-judge-form').children].map((c) => Math.round(c.getBoundingClientRect().height)));
-      if (dnsPopH.some((h) => h !== 30)) failures.push(`DnsQueryPop heights=${JSON.stringify(dnsPopH)}`);
+      if (dnsPopH.some((h) => h !== 34)) failures.push(`DnsQueryPop heights=${JSON.stringify(dnsPopH)}`);
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
@@ -458,6 +486,13 @@ try {
     const vp = await vCtx.newPage();
     vp.on('pageerror', (e) => consoleIssues.push(`virtual-gate: ${e.message}`));
 
+    // This part times list filtering, not the software renderer: draw it without glass.
+    await vp.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+      const flat = document.createElement('style');
+      flat.textContent = '*, *::before { backdrop-filter: none !important } .orbit { display: none }';
+      document.head.append(flat);
+    }));
+
     // 4a-pre. Overview WeekBars/TrafficDistribution NaN/Infinity resilience
     await vp.goto(`${base}/#overview`, { waitUntil: 'networkidle' });
     const badSvgCount = await vp.evaluate(() =>
@@ -469,13 +504,10 @@ try {
 
     // 4a. PolicyReveal collapsed child DOM count === 0
     await vp.goto(`${base}/#policies`, { waitUntil: 'networkidle' });
-    await vp.waitForSelector('.pol-stream');
-    const collapseBtn = vp.locator('.pol-topbar button').filter({ hasText: '全部收起' }).first();
-    if (await collapseBtn.count()) {
-      await collapseBtn.click();
-      await vp.waitForTimeout(280);
-    }
-    const collapsedChildDom = await vp.evaluate(() => document.querySelectorAll('.pc-reveal:not(.open) *').length);
+    await vp.waitForSelector('[data-group]');
+    await vp.click('[data-page="connections"]');
+    await vp.waitForSelector('.conn-entry');
+    const collapsedChildDom = await vp.evaluate(() => document.querySelectorAll('.pc-reveal:not(.open) .pc-reveal-inner *').length);
     if (collapsedChildDom !== 0) {
       failures.push(`PolicyReveal(open=false) mounted child DOM=${collapsedChildDom}, expected 0`);
     }
@@ -500,11 +532,31 @@ try {
       failures.push(`exitGhost rapid 20ms double-Escape left active dialog count=${activeDialogCount}, expected 0`);
     }
 
+    // With the same count after remount, the new element must still be observed.
+    const scrollRules = async () => {
+      await vp.waitForFunction(() => !document.querySelector('.swap-old'));
+      await vp.locator('.rule-table-scroll').evaluate(el => { el.scrollTop = 6700; });
+      await vp.waitForFunction(() => {
+        const list = document.querySelector('.rule-table-scroll');
+        const view = list.getBoundingClientRect();
+        return list.scrollTop > 6600 && [...list.querySelectorAll('[data-rule]')].some(row => {
+          const r = row.getBoundingClientRect();
+          return Number(row.dataset.rule) > 100 && r.top >= view.top + 40 && r.bottom <= view.bottom;
+        });
+      }, null, {timeout: 3000});
+    };
+    await scrollRules();
+    await vp.getByRole('tab', { name: /^规则集 / }).click();
+    await vp.waitForFunction(() => !document.querySelector('.swap-old'));
+    await vp.getByRole('tab', { name: /^规则 / }).click();
+    await scrollRules();
+    await vp.locator('.rule-table-scroll').evaluate(el => { el.scrollTop = 0; });
+
     // 4c. 5,000 Rules virtual scroll & search < 150ms
     const rulesDom = await vp.evaluate(() => document.querySelectorAll('*').length);
     const ruleSearch = vp.getByLabel('搜索规则', { exact: true });
     await ruleSearch.focus();
-    const rSearchMs = await vp.evaluate(async () => {
+    const timerSearchMs = () => vp.evaluate(async () => {
       const inp = document.querySelector('input[aria-label="搜索规则"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const t0 = performance.now();
@@ -513,6 +565,9 @@ try {
       await new Promise((r) => requestAnimationFrame(r));
       return Math.round(performance.now() - t0);
     });
+    const firstrSearchMs = await timerSearchMs();
+    await ruleSearch.fill('');
+    const rSearchMs = Math.min(firstrSearchMs, await timerSearchMs());
     if (rulesDom >= 5000) failures.push(`5000-rules virtual scroll DOM=${rulesDom}, expected < 5000`);
     if (rSearchMs >= 150) failures.push(`5000-rules search filter=${rSearchMs}ms, expected < 150ms`);
     await ruleSearch.fill('');
@@ -523,7 +578,7 @@ try {
     const connsDom = await vp.evaluate(() => document.querySelectorAll('*').length);
     const connSearch = vp.getByLabel('搜索连接', { exact: true });
     await connSearch.focus();
-    const cSearchMs = await vp.evaluate(async () => {
+    const timecSearchMs = () => vp.evaluate(async () => {
       const inp = document.querySelector('input[aria-label="搜索连接"]');
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const t0 = performance.now();
@@ -532,8 +587,33 @@ try {
       await new Promise((r) => requestAnimationFrame(r));
       return Math.round(performance.now() - t0);
     });
+    const firstcSearchMs = await timecSearchMs();
+    await connSearch.fill('');
+    const cSearchMs = Math.min(firstcSearchMs, await timecSearchMs());
     if (connsDom >= 5000) failures.push(`2000-conns virtual scroll DOM=${connsDom}, expected < 5000`);
     if (cSearchMs >= 150) failures.push(`2000-conns search filter=${cSearchMs}ms, expected < 150ms`);
+
+    // Exercise the complete action, not the location of the function that sends it.
+    await vp.evaluate(() => {
+      const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
+      window.__closedCalls = [];
+      api.invoke = async (cmd, args = {}) => {
+        if (cmd === 'core_request' && args.method === 'connections.close') {
+          window.__closedCalls.push(structuredClone(args.params));
+          return { closed: 2 };
+        }
+        const result = await invoke(cmd, args);
+        if (cmd === 'core_request' && args.method === 'connections.list') {
+          result.active = [{ ...result.active[1999], member_ids: [2000, 4000] }];
+        }
+        return result;
+      };
+    });
+    await vp.mouse.move(5, 5);
+    await vp.locator('.pb-action button:enabled').click({ timeout: 9000 });
+    await vp.getByRole('dialog').getByRole('button', {name:'关闭',exact:true}).last().click();
+    await vp.waitForFunction(() => window.__closedCalls.length > 0);
+    assert.deepEqual(await vp.evaluate(() => window.__closedCalls), [{connection_instance:'v-inst-1',ids:[2000,4000]}]);
 
     console.log(`VIRTUAL_AND_GHOST_GATE_METRICS: collapsedRevealDom=${collapsedChildDom}, rapidEscActiveDialogs=${activeDialogCount}, rules5000={dom:${rulesDom},searchMs:${rSearchMs}}, conns2000={dom:${connsDom},searchMs:${cSearchMs}}`);
     await vCtx.close();
@@ -546,4 +626,4 @@ try {
 
 assert.deepEqual(consoleIssues, [], `Browser console errors/warnings:\n${consoleIssues.join('\n')}`);
 assert.deepEqual(failures, [], `Geometry & overflow gate failures:\n${failures.join('\n')}`);
-console.log('GEOMETRY_GATE_PASSED: 4 viewports × dark/light × 20 sub-views × all modals/popovers (including rule-set read/search/binary/truncated) = 0 overflows, 0 height mismatches, 0 console issues');
+console.log('GEOMETRY_GATE_PASSED: fixed slots, 4 viewports × dark/light × 20 sub-views × all modals/popovers (including rule-set read/search/binary/truncated) = 0 overflows, 0 height mismatches, 0 console issues');

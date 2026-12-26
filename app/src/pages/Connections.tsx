@@ -1,5 +1,4 @@
 import { useVirtualRows } from '../lib/virtualRows';
-import { createEpochGuard } from '../lib/epochGuard';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
 import { RuleEditor } from './Rules';
@@ -10,16 +9,16 @@ import { PolicyReveal } from '../components/PolicyReveal';
 import { Icon } from '../components/Icon';
 import { DomainIcon, ProcessIcon } from '../components/EntityIcons';
 import { LocalError, Modal } from '../components/Editors';
-import { Empty, SearchInput, Segmented, Select, StableText, StreamControls } from '../components/ui';
-import { core } from '../client/ipc';
-import { captureCloseTargets, normalizeConnections } from '../client/normalize';
+import { MenuField, PageBar } from '../components/PageBar';
+import { Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
+import { captureCloseTargets } from '../client/normalize';
+import { confirmedClosures } from '../client/presentation';
 import { errorText } from '../lib/errors';
 import { clockStr, showBytes, showRate } from '../client/display';
 import type { ClosedConnection, ConnectionInfo, ConnectionsReply } from '../client/types';
-import { useWindowPoll, type Client } from '../client/useClient';
+import type { Client } from '../client/useClient';
 import type { ConnTab } from './Dashboard';
 
-const POLL_MS = 1000;
 type ConnSort = 'newest' | 'rate' | 'traffic';
 
 interface ProcessBucket {
@@ -28,15 +27,16 @@ interface ProcessBucket {
   path?: string;
   sampleHost?: string;
   items: (ConnectionInfo | ClosedConnection)[];
-  totalRate: number;
+  totalRate: number | null;
   totalBytes: number;
   latestAt: number;
 }
 
 interface FrozenSnapshot {
-  items: ConnectionInfo[];
+  paused: boolean;
+  awaitingClosed: boolean;
   rates: Record<number, number | null>;
-  data: ConnectionsReply | null;
+  data: ConnectionsReply;
 }
 
 export function Connections({
@@ -53,10 +53,10 @@ export function Connections({
   onSelectId?: (id: number | null) => void;
 }) {
   const running = c.status?.runtime.state === 'running';
-  const [data, setData] = useState<ConnectionsReply | null>(null);
-  const [localRates, setLocalRates] = useState<Record<number, number | null>>({});
-  const prevSnap = useRef<{ at: number; map: Map<number, ConnectionInfo> } | null>(null);
-  const [error, setError] = useState('');
+  const live = running || c.coreUnreachable ? c.connectionSnapshot ?? null : null;
+  const error = running || live ? c.connectionError ?? '' : '';
+  const readOnly = !running || !!error || c.checkingConnections;
+  const [readBack, setReadBack] = useState<{ connection_instance: string; ids: number[] } | null>(null);
   const [q, setQ] = useState('');
   const [process, setProcess] = useState('*');
   const [sortBy, setSortBy] = useState<ConnSort>('rate');
@@ -64,18 +64,63 @@ export function Connections({
   const [openProcs, setOpenProcs] = useState<Set<string>>(() => new Set());
   const [localSelectedId, setLocalSelectedId] = useState<number | null>(null);
   const [ruleFlow, setRuleFlow] = useState<FlowRuleSource | null>(null);
-  const [paused, setPaused] = useState(false);
   const [closing, setClosing] = useState(false);
   const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
   const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; rowCount: number; label?: string; matched: boolean } | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
 
-  const canHoverFreeze = running && tab === 'active' && !paused;
-  const hoverFrozen = canHoverFreeze && frozenSnap !== null;
+  // Freeze the list, its measured rates and the exact close capability as
+  // one snapshot. A different kernel instance invalidates all three.
+  const instance = live?.connection_instance;
+  const frozen = live && frozenSnap?.data.connection_instance === instance ? frozenSnap : null;
+  const paused = !!frozen?.paused;
+  const hoverFrozen = !paused && tab === 'active' && !!frozen;
+  const data = (paused || hoverFrozen) && frozen ? frozen.data : live;
+  const active = data?.active ?? [];
+  const loadingClosed = running && (c.closedReady === false || !!frozen?.awaitingClosed);
+  const closed = loadingClosed ? [] : data?.closed ?? [];
+  const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
+  const closeReply = readOnly ? null : data;
+  const rates = (paused || hoverFrozen) && frozen ? frozen.rates : c.connectionSpeeds;
+  const rateOf = (id: number) => rates?.[id] ?? null;
 
   useEffect(() => {
-    if (!canHoverFreeze) setFrozenSnap(null);
-  }, [canHoverFreeze]);
+    if (!live || !frozen || (!paused && tab !== 'active')) setFrozenSnap(null);
+    if (readOnly || !live || confirmation?.connection_instance !== instance) setConfirmation(null);
+  }, [!!live, instance, tab, frozen, paused, confirmation, readOnly]);
+
+  useEffect(() => {
+    if (!readBack || readOnly) return;
+    if (live && live.connection_instance === readBack.connection_instance) {
+      setFrozenSnap(prev => {
+        if (!prev) return prev;
+        const data = confirmedClosures(prev.data, live, readBack.ids);
+        return data.active.length || prev.paused ? { ...prev, data } : null;
+      });
+    }
+    setReadBack(null);
+  }, [readBack, live, readOnly]);
+
+  // A freeze taken just after navigation may only have the one-row overview.
+  // Fill the closed tab once without changing any captured active flows.
+  useEffect(() => {
+    if (!live || !c.closedReady || !frozen?.awaitingClosed) return;
+    setFrozenSnap(prev => !prev || prev !== frozen ? prev : {
+      ...prev, data: { ...prev.data, closed: live.closed }, awaitingClosed: false,
+    });
+  }, [live, frozen, c.closedReady]);
+
+  const setPaused = (next: boolean) => {
+    setFrozenSnap(next && data ? { data, rates, paused: true, awaitingClosed: loadingClosed } : null);
+  };
+  const handleTableMouseEnter = () => {
+    if (tab === 'active' && !frozen && live?.active?.length) {
+      setFrozenSnap({ data: live, rates: c.connectionSpeeds, paused: false, awaitingClosed: loadingClosed });
+    }
+  };
+  const handleTableMouseLeave = () => {
+    if (!paused) setFrozenSnap(null);
+  };
 
   const activeSelectedId = selectedId !== undefined ? selectedId : localSelectedId;
   const toggleConn = (id: number) => {
@@ -93,36 +138,12 @@ export function Connections({
     });
   };
 
-  const pollEpoch = useRef(createEpochGuard());
-
   async function closeCaptured(target: { connection_instance: string; ids: number[] } | null) {
-    if (!target || !target.connection_instance || !target.ids.length) return;
-    pollEpoch.current.bump();
+    if (readOnly || closing || !target || !target.connection_instance || !target.ids.length || target.connection_instance !== instance) return;
     setClosing(true);
     try {
-      await core('connections.close', { connection_instance: target.connection_instance, ids: target.ids });
-      const myEpoch = pollEpoch.current.bump();
-      const r = normalizeConnections(await core<unknown>('connections.list', { closed_limit: 500 }));
-      if (pollEpoch.current.isCurrent(myEpoch)) {
-        prevSnap.current = { at: Date.now(), map: new Map(r.active.map((x) => [x.id, x])) };
-        setData(r);
-        setError('');
-        const closedIds = new Set(target.ids);
-        setFrozenSnap((prev) => {
-          if (!prev) return null;
-          const liveById = new Map(r.active.map((x) => [x.id, x]));
-          const nextItems = prev.items
-            .filter((item) => {
-              if (closedIds.has(item.id)) return false;
-              const mids = Array.isArray(item.member_ids) ? item.member_ids : [];
-              if (mids.some((mid) => closedIds.has(mid))) return false;
-              return true;
-            })
-            .map((item) => liveById.get(item.id) ?? item);
-          if (nextItems.length === 0) return null;
-          return { ...prev, items: nextItems, data: r };
-        });
-      }
+      await c.closeConnections(target);
+      setReadBack(target);
       setConfirmation(null);
     } catch (e) {
       c.setError(errorText(e));
@@ -130,66 +151,6 @@ export function Connections({
       setClosing(false);
     }
   }
-
-  useEffect(() => {
-    if (!running) {
-      pollEpoch.current.bump();
-      setData(null);
-      setLocalRates({});
-      setFrozenSnap(null);
-      prevSnap.current = null;
-      setError('');
-    }
-  }, [running]);
-
-  useWindowPoll(c.hasHost && running && !paused, POLL_MS, async () => {
-    const myEpoch = pollEpoch.current.capture();
-    try {
-      const r = normalizeConnections(await core<unknown>('connections.list', { closed_limit: 500 }));
-      if (!pollEpoch.current.isCurrent(myEpoch)) return;
-      const now = Date.now();
-      const prev = prevSnap.current;
-      const dt = prev ? (now - prev.at) / 1000 : 0;
-      if (prev && dt >= 0.4) {
-        const nextRates: Record<number, number | null> = {};
-        for (const item of r.active) {
-          const old = prev.map.get(item.id);
-          nextRates[item.id] =
-            old && old.start === item.start && item.down >= old.down ? (item.down - old.down) / dt : null;
-        }
-        setLocalRates(nextRates);
-      }
-      prevSnap.current = { at: now, map: new Map(r.active.map((x) => [x.id, x])) };
-      setData(r);
-      setError('');
-    } catch (e) {
-      if (!pollEpoch.current.isCurrent(myEpoch)) return;
-      setError(errorText(e));
-    }
-  });
-
-  const liveActive = running ? (Array.isArray(data?.active) ? data.active : Array.isArray(c.status?.connections?.items) ? c.status.connections.items : []) : [];
-  const active = hoverFrozen ? frozenSnap.items : liveActive;
-  const closed = running && Array.isArray(data?.closed) ? data.closed : [];
-  const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
-  const closeReply = hoverFrozen ? (frozenSnap.data ?? data) : data;
-
-  const rateOf = (id: number): number | null => {
-    if (hoverFrozen) return frozenSnap.rates[id] ?? null;
-    if (localRates[id] != null) return localRates[id]!;
-    if (c.connectionSpeeds[id] != null) return c.connectionSpeeds[id]!;
-    return null;
-  };
-
-  const handleTableMouseEnter = () => {
-    if (!canHoverFreeze || frozenSnap !== null || !liveActive.length) return;
-    const mergedRates: Record<number, number | null> = { ...c.connectionSpeeds, ...localRates };
-    setFrozenSnap({ items: liveActive, rates: mergedRates, data });
-  };
-
-  const handleTableMouseLeave = () => {
-    if (frozenSnap !== null) setFrozenSnap(null);
-  };
 
   const needle = q.trim().toLowerCase();
   const byProcess = list.filter((x) => process === '*' || (x.process_name || '') === process);
@@ -238,7 +199,7 @@ export function Connections({
           path: x.process_path,
           sampleHost: x.dest_host || x.host,
           items: [],
-          totalRate: 0,
+          totalRate: null,
           totalBytes: 0,
           latestAt: 0,
         };
@@ -248,7 +209,8 @@ export function Connections({
       if (!b.sampleHost && (x.dest_host || x.host)) b.sampleHost = x.dest_host || x.host;
       b.items.push(x);
       const r = tab === 'active' ? rateOf(x.id) : null;
-      if (r && r > 0) b.totalRate += r;
+      if (b.items.length === 1) b.totalRate = r;
+      else b.totalRate = b.totalRate == null || r == null ? null : b.totalRate + r;
       b.totalBytes += x.up + x.down;
       const ts = Date.parse(tab === 'closed' ? (x as ClosedConnection).end : x.start) || 0;
       if (ts > b.latestAt) b.latestAt = ts;
@@ -256,7 +218,7 @@ export function Connections({
     procBuckets.push(...map.values());
     procBuckets.sort((a, b) => {
       if (sortBy === 'rate' && tab === 'active' && b.totalRate !== a.totalRate) {
-        return b.totalRate - a.totalRate;
+        return (b.totalRate ?? -1) - (a.totalRate ?? -1);
       }
       if ((sortBy === 'traffic' || (sortBy === 'rate' && tab === 'closed')) && b.totalBytes !== a.totalBytes) {
         return b.totalBytes - a.totalBytes;
@@ -312,7 +274,7 @@ export function Connections({
       }
       return;
     }
-    sc.scrollTop = Math.max(0, idx * 54 - Math.max(0, (sc.clientHeight - 54) / 2));
+    sc.scrollTop = Math.max(0, idx * 52 - Math.max(0, (sc.clientHeight - 52) / 2));
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         const mounted = tableRef.current?.querySelector<HTMLElement>(selector);
@@ -341,9 +303,7 @@ export function Connections({
       <div className={'conn-entry' + (isSel ? ' is-open' : '')} key={x.id + (tab === 'closed' ? 'c' : 'a')}>
         <div
           className={
-            (omitProcessCol ? 'conn-sub-row ' : 'conn-grid-row ') +
-            'conn-item-row' +
-            (isSel ? ' is-selected' : '')
+            'row flow-row' + (omitProcessCol ? ' is-nested' : '') + (isSel ? ' on' : '')
           }
           role="row"
           data-conn-id={x.id}
@@ -415,67 +375,78 @@ export function Connections({
 
   return (
     <div className="conn-single">
-      <section className="card table-card conn-card">
-        <header className="table-toolbar">
-          <Segmented
-            value={tab}
-            onChange={onTab}
-            options={[
-              {
-                value: 'active',
-                label: <StableText current={`活跃 ${active.length}`} items={['活跃 999']} />,
-              },
-              {
-                value: 'closed',
-                label: <StableText current={`已关闭 ${closed.length}`} items={['已关闭 999']} />,
-              },
-            ]}
-          />
-          <SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />
-          <Select
-            className="inp sm conn-proc-select"
-            ariaLabel="进程筛选"
-            value={groupByProc ? '*' : process}
-            disabled={groupByProc}
-            onChange={(v) => setProcess(v)}
-            options={[
-              { value: '*', label: '全部进程' },
-              ...processCounts(list).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
-            ]}
-          />
-          <Select
-            className="inp sm"
-            ariaLabel="连接排序"
-            value={sortBy}
-            onChange={(v) => setSortBy(v as ConnSort)}
-            options={[
-              { value: 'newest', label: '按最新' },
-              ...(tab === 'active' ? [{ value: 'rate', label: '按速率' }] : []),
-              { value: 'traffic', label: '按流量' },
-            ]}
-          />
+      <PageBar
+        resume={paused ? () => setPaused(false) : undefined}
+        tabs={
+          <>
+            <Segmented
+              value={tab}
+              onChange={onTab}
+              options={[
+                {
+                  value: 'active',
+                  label: <StableText current={`活跃 ${data ? active.length : '—'}`}  items={['活跃 999']} />,
+                },
+                {
+                  value: 'closed',
+                  label: <StableText current={`已关闭 ${loadingClosed ? '—' : closed.length}`} items={['已关闭 999']} />,
+                },
+              ]}
+            />
+            {!paused && (
+              <span className={'conn-freeze-hint' + (hoverFrozen ? ' is-on' : '')} aria-live="polite">
+                悬停已冻结
+              </span>
+            )}
+          </>
+        }
+        search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />}
+        filtered={process !== '*' || groupByProc || paused}
+        menu={
+          <>
+            <MenuField label="进程">
+              <Select
+                ariaLabel="进程筛选"
+                value={groupByProc ? '*' : process}
+                disabled={groupByProc}
+                onChange={(v) => setProcess(v)}
+                options={[
+                  { value: '*', label: '全部进程' },
+                  ...processCounts(list).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
+                ]}
+              />
+            </MenuField>
+            <MenuField label="排序">
+              <Select
+                ariaLabel="连接排序"
+                value={sortBy}
+                onChange={(v) => setSortBy(v as ConnSort)}
+                options={[
+                  { value: 'newest', label: '按最新' },
+                  ...(tab === 'active' ? [{ value: 'rate', label: '按速率' }] : []),
+                  { value: 'traffic', label: '按流量' },
+                ]}
+              />
+            </MenuField>
+            <MenuField label="按进程分组">
+              <SettingSwitch
+                ariaLabel="按进程分组"
+                on={groupByProc}
+                onToggle={(next) => {
+                  setGroupByProc(next);
+                  if (next) setProcess('*');
+                }}
+              />
+            </MenuField>
+            <MenuField label="暂停刷新">
+              <SettingSwitch ariaLabel="暂停刷新" on={paused} locked={!data} onToggle={setPaused} />
+            </MenuField>
+          </>
+        }
+        action={
           <button
             type="button"
-            className={'btn sm conn-group-toggle' + (groupByProc ? ' is-on' : '')}
-            aria-pressed={groupByProc}
-            onClick={() => {
-              setGroupByProc((v) => {
-                const next = !v;
-                if (next && process !== '*') setProcess('*');
-                return next;
-              });
-            }}
-          >
-            <Icon name="layers" size={13} />
-            按进程
-          </button>
-          <span className="sp" />
-          <span className={'conn-freeze-hint' + (hoverFrozen ? ' is-on' : '')} aria-live="polite">
-            悬停已冻结
-          </span>
-          <button
-            type="button"
-            className="btn sm danger conn-close-btn"
+            className="btn"
             disabled={tab !== 'active' || !running || closing || !captureCloseTargets(closeReply, sorted)}
             onClick={() => {
               const captured = captureCloseTargets(closeReply, sorted);
@@ -487,15 +458,14 @@ export function Connections({
               });
             }}
           >
-            <StableText
-              current={tab === 'active' && (needle || process !== '*') ? `关闭匹配 ${sorted.length}` : '关闭全部'}
-              items={['关闭全部', '关闭匹配 999']}
-            />
+            {tab === 'active' && (needle || process !== '*') ? `关闭 ${sorted.length} 个` : '关闭全部'}
           </button>
-          <StreamControls paused={paused} pauseDisabled={!running} onTogglePause={() => setPaused((p) => !p)} />
-        </header>
+        }
+      />
+      <section className="card table-card conn-card">
+        <Swap id={tab} order={tab === 'active' ? 0 : 1}>
 
-        <LocalError text={error} inset />
+        <LocalError text={error} inset raw />
 
         <div
           ref={tableRef}
@@ -512,7 +482,7 @@ export function Connections({
               <div className={'conn-proc-group-grid conn-grid-head' + (tab === 'active' ? ' has-action' : '')} role="row">
                 <span>进程 ({procBuckets.length})</span>
                 <span>连接目标概览</span>
-                <span className="r">{tab === 'active' ? '↓ 总速率' : '最近结束'}</span>
+                <span className="r">{tab === 'active' ? '总速率' : '最近结束'}</span>
                 <span className="r">总流量</span>
                 {tab === 'active' && <span />}
               </div>
@@ -552,7 +522,7 @@ export function Connections({
                       <span className="conn-proc-summary ell">{summaryText || '—'}</span>
                       {tab === 'active' ? (
                         <span className={'conn-rate-cell num' + (!b.totalRate ? ' is-zero' : '')}>
-                          {b.totalRate > 0 ? showRate(b.totalRate) : '0 B/s'}
+                          {b.totalRate == null ? '—' : b.totalRate > 0 ? showRate(b.totalRate) : '0 B/s'}
                         </span>
                       ) : (
                         <span className="r num dim">
@@ -564,7 +534,7 @@ export function Connections({
                         <span className="conn-proc-right">
                           <button
                             type="button"
-                            className="ib ib-xs danger conn-proc-kill"
+                            className="ib ib-xs danger row-more"
                             aria-label={`断开 ${b.name} 的全部连接`}
                             disabled={closing || !captureCloseTargets(closeReply, b.items)}
                             {...tip(`断开 ${b.name} (${b.items.length})`)}
@@ -588,7 +558,7 @@ export function Connections({
 
                     <PolicyReveal open={isOpen}>
                       <div className="conn-proc-children">
-                        <div className="conn-sub-row conn-sub-head" role="row">
+                        <div className="flow-head is-nested" role="row">
                           <span />
                           <span>目标 · 规则</span>
                           <span>落地节点 · 策略</span>
@@ -605,8 +575,9 @@ export function Connections({
 
           {!sorted.length && (
             <Empty>
-              {!running
+              {c.coreUnreachable ? '内核未响应' : !running
                 ? '内核未运行'
+                : error ? '无法读取连接' : !data || (tab === 'closed' && loadingClosed) ? '正在读取连接…'
                 : needle || process !== '*'
                   ? '没有匹配的连接'
                   : tab === 'active'
@@ -615,10 +586,11 @@ export function Connections({
             </Empty>
           )}
         </div>
+        </Swap>
       </section>
 
       {ruleFlow && <RuleEditor c={c} draft={flowRuleDraft(ruleFlow, c.source)} close={() => setRuleFlow(null)} />}
-      {confirmation && (
+      {confirmation && !readOnly && (
         <Modal
           readOnly
           size="sm"
@@ -653,11 +625,11 @@ function FlatConnRows<T>({
   tab: 'active' | 'closed';
   renderConnRow: (x: T, compact: boolean) => React.ReactNode;
 }) {
-  const vRows = useVirtualRows(tableRef, sorted.length, 54);
+  const vRows = useVirtualRows(tableRef, sorted.length, 52);
   const slice = vRows.virtual ? sorted.slice(vRows.start, vRows.end) : sorted;
   return (
     <>
-      <div className="conn-grid-row conn-grid-head" role="row">
+      <div className="flow-head" role="row">
         <span />
         <span>目标 · 进程 · 规则</span>
         <span>落地节点 · 策略</span>

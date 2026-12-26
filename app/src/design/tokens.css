@@ -1,8 +1,7 @@
 /* ==========================================================================
-   Kat Desktop — Windows-first soft material design tokens
-   One seamless window material (Mica/Acrylic when available), crisp cards,
-   a single accent, one radius ladder (card 12 / pop 10 / control 8 /
-   inner 6 / chip 5), one control-height ladder and one motion scale.
+   Kat Desktop — Orbit design tokens
+   A planet behind clear glass. One accent, one radius ladder (dialog and card 16 / popup 14 /
+   every control, row and tile 10 / thumb 7: each step is the outer one minus its inset), one control height and one type scale.
    Hard-coded values elsewhere should resolve to these tokens.
    ========================================================================== */
 
@@ -14,73 +13,78 @@
   unicode-range: U+1F1E6-1F1FF, U+1F3F4, U+E0062-E007F;
 }
 
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: block;
+}
+
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  /* Night Signal: blue-ink window lit by a faint aurora field, solid tinted-glass
-     cards with a light top rim. Energized (on / primary / current) states share
-     one blue energy gradient; everything else stays calm. */
-  --canvas: #0C0F18;
-  --window-material: var(--canvas);
-  --aurora:
-    radial-gradient(1100px 620px at -8% -14%, rgba(64, 108, 255, 0.26), transparent 62%),
-    radial-gradient(760px 560px at 108% -6%, rgba(132, 86, 255, 0.18), transparent 60%),
-    radial-gradient(900px 700px at 70% 125%, rgba(40, 190, 255, 0.08), transparent 60%);
-  --card: rgba(21, 26, 39, 0.78);
-  --card-solid: #151A27;
-  /* Interaction overlays shared by tinted and gradient surfaces (no filters, text untouched). */
-  --lift: linear-gradient(rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.07));
-  --sink: linear-gradient(rgba(0, 0, 0, 0.10), rgba(0, 0, 0, 0.10));
-  --card-2: rgba(255, 255, 255, 0.05);
-  --expand-lv1: rgba(0, 0, 0, 0.14);
-  --expand-lv2: rgba(0, 0, 0, 0.10);
-  --switch-off: rgba(255, 255, 255, 0.16);
-  --switch-off-hover: rgba(255, 255, 255, 0.22);
+  /* Orbit, night side: ink-blue space, clear glass, white type. */
+  --canvas: #04070E;
+  --card: rgba(118, 148, 198, 0.155);
+  --card-solid: #121A2B;
+  --card-2: rgba(255, 255, 255, 0.06);
+  --switch-off: rgba(255, 255, 255, 0.18);
+  --switch-off-hover: rgba(255, 255, 255, 0.20);
   --btn-bg: rgba(255, 255, 255, 0.07);
-  --btn-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.22);
-  --seg-thumb: #2A3149;
-  --seg-thumb-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09), 0 2px 8px -2px rgba(0, 0, 0, 0.55);
-  --pop: rgba(20, 27, 44, 0.90);
-  --modal-bg: rgba(20, 27, 44, 0.78);
-  --pop-solid: #171C2A;
-  --hover: rgba(150, 170, 255, 0.075);
-  --press: rgba(150, 170, 255, 0.12);
-  --accent: #4F7CFF;
-  --accent-hover: #6A8FFF;
-  --accent-text: #93ADFF;
-  --accent-soft: rgba(79, 124, 255, 0.26);
-  --accent-soft-hover: rgba(79, 124, 255, 0.34);
-  --accent-line: rgba(79, 124, 255, 0.55);
-  --accent-2: #3A55E8;
-  /* Both ends keep white text >= 4.5:1, including under the hover --lift. */
-  --energy: linear-gradient(135deg, #1A66DA 0%, var(--accent-2) 100%);
+  --btn-shadow: none;
+  --seg-thumb: #F3F7FF;
+  --seg-thumb-soft: rgba(178, 208, 255, 0.18);
+  --pop: rgba(24, 33, 54, 0.88);
+  --modal-bg: rgba(24, 33, 54, 0.88);
+  --pop-solid: #182136;
+  --hover: rgba(255, 255, 255, 0.06);
+  --press: rgba(255, 255, 255, 0.10);
+  --accent: #0A84FF;
+  --selection-blue: #005CCB;
+  --accent-hover: #3399FF;
+  --accent-text: var(--text);
+  --accent-soft: rgba(72, 142, 255, 0.20);
+  --accent-soft-hover: rgba(72, 142, 255, 0.27);
+  --accent-line: rgba(143, 203, 255, 0.45);
   --bad-solid: #D12F2F;
-  --energy-glow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(10, 30, 90, 0.45);
   --on-accent: #FFFFFF;
-  --line: rgba(160, 175, 255, 0.075);
-  --line-2: rgba(160, 175, 255, 0.12);
-  --line-3: rgba(160, 175, 255, 0.20);
-  --text: #EEF1FA;
-  --text-2: #A7B0C7;
-  --text-3: #6F7891;
-  --down: #3CC8FF;
-  --up: #FFAE3C;
+  --line: rgba(255, 255, 255, 0.075);
+  --line-2: rgba(255, 255, 255, 0.12);
+  --line-3: rgba(255, 255, 255, 0.20);
+  --text: #F4F7FD;
+  --text-2: rgba(228, 236, 250, 0.74);
+  --text-3: rgba(214, 226, 246, 0.56);
+  --down: #8FCBFF;
+  --up: #FFC585;
   --proxy: #4F7BFF;
   --direct: #9CC3FF;
-  --ok: #3DDC84;
-  --ok-soft: rgba(61, 220, 132, 0.14);
-  --warn: #FFC53D;
+  --ok: #83E6B7;
+  --warn: #FFCF7A;
   --warn-soft: rgba(255, 197, 61, 0.14);
-  --bad: #FF5D5D;
+  --bad: #FF9A94;
   --bad-soft: rgba(255, 93, 93, 0.14);
   --track: rgba(255, 255, 255, 0.07);
-  --recess-bg: rgba(4, 6, 14, 0.38);
-  --recess-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.25);
-  --card-border: 0;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 1px rgba(0, 0, 0, 0.35), 0 14px 34px -16px rgba(0, 0, 0, 0.70);
+  --recess-bg: rgba(150, 180, 230, 0.10);
+  --recess-shadow: none;
+  --shadow-card: none;
   --shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.55);
   --shadow-modal: 0 30px 80px rgba(0, 0, 0, 0.62);
-  --mask: rgba(4, 6, 14, 0.50);
+  --sel-edge: none;
+  --ic-blue: #409CFF;
+  --ic-green: #30D158;
+  --ic-orange: #FF9F0A;
+  --ic-purple: #BF5AF2;
+  --ic-teal: #40C8E0;
+  --ic-cyan: #64D2FF;
+  --ic-coral: #FF7A59;
+  --ic-yellow: #FFD60A;
+  --ic-indigo: #7D7AFF;
+  --ic-red: #FF6961;
+  --ic-gray: #A2AABD;
+  --seg-on: #0B1426;
+  --primary: linear-gradient(180deg, #2F8CFF, #0A6AEE);
+  --primary-hover: linear-gradient(180deg, #4399FF, #1A76F6);
+  --mask: rgba(2, 5, 12, 0.50);
   --scroll: rgba(255, 255, 255, 0.14);
   --scroll-hover: rgba(255, 255, 255, 0.26);
   --tk-k: #7EB2FF;
@@ -89,72 +93,73 @@
   --tk-b: #FF8B82;
   --code: #E8ECF5;
   --gutter: #6A7390;
-  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%236F7891' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%238A93AA' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  /* Daylight Signal: cool porcelain window with the same faint aurora field,
-     crisp white cards, deeper ink text and the shared energy gradient. */
-  --canvas: #ECEFF6;
-  --window-material: var(--canvas);
-  --aurora:
-    radial-gradient(1100px 620px at -8% -14%, rgba(70, 112, 255, 0.16), transparent 62%),
-    radial-gradient(760px 560px at 108% -6%, rgba(140, 96, 255, 0.12), transparent 60%),
-    radial-gradient(900px 700px at 70% 125%, rgba(30, 170, 255, 0.08), transparent 60%);
-  --card: rgba(255, 255, 255, 0.72);
+  /* Orbit, day side: porcelain planet, milk glass, ink type. */
+  --canvas: #E9F0F9;
+  --card: rgba(255, 255, 255, 0.66);
   --card-solid: #FFFFFF;
-  --lift: linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08));
-  --sink: linear-gradient(rgba(0, 0, 0, 0.08), rgba(0, 0, 0, 0.08));
-  --card-2: rgba(24, 36, 92, 0.045);
-  --expand-lv1: rgba(24, 36, 92, 0.022);
-  --expand-lv2: rgba(24, 36, 92, 0.018);
-  --switch-off: rgba(120, 125, 136, 0.26);
+  --card-2: rgba(30, 70, 150, 0.06);
+  --switch-off: rgba(92, 108, 138, 0.28);
   --switch-off-hover: rgba(120, 125, 136, 0.34);
-  --btn-bg: #FCFDFF;
-  --btn-shadow: inset 0 0 0 1px rgba(24, 36, 92, 0.09), 0 1px 2px rgba(20, 30, 80, 0.06);
+  --btn-bg: rgba(30, 70, 150, 0.065);
+  --btn-shadow: none;
   --seg-thumb: #FFFFFF;
-  --seg-thumb-shadow: inset 0 0 0 1px rgba(24, 36, 92, 0.07), 0 1px 2px rgba(20, 30, 80, 0.08), 0 4px 10px -4px rgba(20, 30, 80, 0.16);
-  --pop: rgba(255, 255, 255, 0.80);
-  --modal-bg: rgba(255, 255, 255, 0.72);
+  --seg-thumb-soft: rgba(24, 58, 124, 0.12);
+  --pop: rgba(250, 252, 255, 0.92);
+  --modal-bg: rgba(250, 252, 255, 0.92);
   --pop-solid: #FFFFFF;
-  --hover: rgba(40, 60, 160, 0.06);
-  --press: rgba(40, 60, 160, 0.10);
-  --accent: #2D62F0;
-  --accent-hover: #2253D8;
-  --accent-text: #2050D0;
-  --accent-soft: rgba(45, 98, 240, 0.16);
-  --accent-soft-hover: rgba(45, 98, 240, 0.22);
-  --accent-line: rgba(45, 98, 240, 0.45);
-  --accent-2: #2F56E6;
-  --energy: linear-gradient(135deg, #1764D8 0%, var(--accent-2) 100%);
+  --hover: rgba(30, 70, 150, 0.06);
+  --press: rgba(30, 70, 150, 0.10);
+  --accent: #007AFF;
+  --selection-blue: #0065D7;
+  --accent-hover: #1A88FF;
+  --accent-text: var(--text);
+  --accent-soft: rgba(0, 114, 245, 0.11);
+  --accent-soft-hover: rgba(0, 114, 245, 0.16);
+  --accent-line: rgba(15, 111, 223, 0.45);
   --bad-solid: #C93030;
-  --energy-glow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 2px rgba(30, 60, 160, 0.28);
   --on-accent: #FFFFFF;
-  --line: rgba(24, 36, 92, 0.075);
+  --line: rgba(25, 50, 100, 0.09);
   --line-2: rgba(24, 36, 92, 0.12);
   --line-3: rgba(24, 36, 92, 0.19);
-  --text: #0D1326;
-  --text-2: #3A4461;
-  --text-3: #687290;
-  --down: #1694E8;
-  --up: #E8850A;
+  --text: #0C1526;
+  --text-2: rgba(18, 32, 58, 0.76);
+  --text-3: rgba(24, 40, 70, 0.66);
+  --down: #0F6FDF;
+  --up: #B95E00;
   --proxy: #2A4FD0;
   --direct: #4C8BD9;
-  --ok: #17A34A;
-  --ok-soft: rgba(23, 163, 74, 0.10);
-  --warn: #A86E00;
+  --ok: #0B7F4E;
+  --warn: #9A6100;
   --warn-soft: rgba(196, 140, 0, 0.12);
-  --bad: #DC3A3A;
+  --bad: #C4322B;
   --bad-soft: rgba(220, 58, 58, 0.09);
   --track: rgba(24, 36, 92, 0.07);
-  --recess-bg: rgba(24, 36, 92, 0.06);
+  --recess-bg: rgba(38, 82, 160, 0.09);
   --recess-shadow: none;
-  --card-border: 0;
-  --shadow-card: 0 1px 2px rgba(18, 28, 72, 0.06), 0 12px 32px -16px rgba(30, 45, 120, 0.22);
-  --shadow-pop: 0 16px 40px rgba(20, 30, 80, 0.16);
-  --shadow-modal: 0 28px 70px rgba(20, 30, 80, 0.20);
-  --mask: rgba(0, 0, 0, 0.12);
+  --shadow-card: none;
+  --shadow-pop: 0 16px 40px rgba(20, 30, 80, 0.18);
+  --shadow-modal: 0 28px 70px rgba(20, 30, 80, 0.24);
+  --sel-edge: none;
+  --ic-blue: #007AFF;
+  --ic-green: #28A745;
+  --ic-orange: #F08300;
+  --ic-purple: #AF52DE;
+  --ic-teal: #0A9DB5;
+  --ic-cyan: #1E9BE0;
+  --ic-coral: #F0603A;
+  --ic-yellow: #D99A00;
+  --ic-indigo: #5856D6;
+  --ic-red: #E5383B;
+  --ic-gray: #6E7689;
+  --seg-on: #0C1526;
+  --primary: linear-gradient(180deg, #2F8CFF, #0A6AEE);
+  --primary-hover: linear-gradient(180deg, #1F80FA, #0560DE);
+  --mask: rgba(40, 64, 110, 0.20);
   --scroll: rgba(24, 36, 92, 0.16);
   --scroll-hover: rgba(24, 36, 92, 0.28);
   --tk-k: #2050D0;
@@ -163,7 +168,7 @@
   --tk-b: #BE2E38;
   --code: #0D1326;
   --gutter: #8A92A8;
-  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%23687290' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%235F6884' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 :root {
@@ -171,80 +176,56 @@
   --sticky-blur: blur(16px) saturate(160%);
   /* Frosted secondary surfaces: the popover/menu and dialog panels blur what is
      behind themselves; the dimmed page around a dialog stays sharp. */
+  --blur-card: blur(40px) saturate(125%);
+  --shadow-ctl: none;
   --blur-pop: blur(30px) saturate(180%);
   --blur-modal: blur(40px) saturate(180%);
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-num: "Geist", var(--font);
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
-  /* Role-based type scale (real px at 100%, stepped up slightly for comfortable reading) */
-  --fs-readout: 32px;   /* live hero readings (rates) */
-  --fs-kpi: 23.5px;     /* secondary totals */
-  --fs-page: 20px;     /* page title in the title bar */
-  --fs-modal: 16px;     /* dialog titles */
-  --fs-section: 14.5px; /* card / section headings (600) */
-  --fs-nav: 14px;       /* sidebar navigation */
-  --fs-item: 14px;      /* primary list item names (group, domain, setting label) */
-  --fs-body: 13.5px;    /* default body, inputs, buttons */
-  --fs-data: 13px;      /* table cells, numeric columns */
-  --fs-meta: 12.5px;    /* secondary info, hints, footers, axis-adjacent labels */
-  --fs-micro: 11.5px;   /* tags, badges, axis ticks */
+  /* One type scale, seven whole-pixel steps. Weight, not another size, separates roles. */
+  --fs-readout: 88px;   /* live hero readings (rates) */
+  --fs-kpi: 24px;       /* secondary totals */
+  --fs-page: 20px;      /* page title in the title bar */
+  --fs-title: 14px;     /* card, section, dialog and brand titles */
+  --fs-body: 14px;      /* navigation, item names, inputs, buttons, primary cells */
+  --fs-meta: 13px;      /* numeric columns, secondary info, hints, footers, code */
+  --fs-micro: 12px;     /* tags, badges, axis ticks */
   /* Control heights: one ladder for the whole app */
   --h-ctl: 34px;        /* standard input / button */
-  --h-ctl-sm: 30px;     /* toolbar & card-header controls */
+  --h-ctl-sm: 34px;     /* toolbar & card-header controls */
   /* Soft Concentric Corner Radii */
-  --r-modal: 12px;
-  --r-pop: 10px;
-  --r-card: 12px;
-  --r-tray: 10px;
-  --r-ctl: 8px;
-  --r-inner: 6px;
-  --r-chip: 5px;
+  --r-modal: 16px;
+  --r-pop: 14px;
+  --r-card: 16px;
+  --r-ctl: 10px;
+  --r-inner: 8px;
+  --r-chip: 6px;
   --r-xs: 4px;
-  --r-bar: 2px;
-  --r-pill: 999px;
-  /* Three standard modal widths (confirm / form / wide editor) */
-  --w-modal-sm: 400px;
-  --w-modal: 540px;
-  --w-modal-lg: 680px;
+  --r-row: 10px;       /* a row inset 6px in a card: concentric with it */
+  --r-thumb: 7px;      /* a thumb inset 3px in a control */
+  --r-pill: 999px;     /* switches, status marks and labels on the planet only */
+  --r-bar: 4px;
+  /* One dialog width. Height is a fixed step per dialog, so it never jumps while editing. */
+  --w-modal: 480px;
+  --h-modal: 512px;     /* long forms; short ones step down in components.css */
   /* Soft gradient separators & dynamic scroll-only edge fade masks */
   --sep-fade: linear-gradient(90deg, transparent 0%, var(--line) 8%, var(--line) 92%, transparent 100%);
-  --sep-fade-v: linear-gradient(180deg, transparent 0%, var(--line) 12%, var(--line) 88%, transparent 100%);
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --spring: cubic-bezier(0.32, 1.28, 0.5, 1);
   --t-fast: 0.13s;
   --t: 0.19s;
 }
 
-/* Native Backdrop Gate (Unified Seamless Window Material)
-   Over verified Desktop Acrylic the desktop itself is the window field: the
-   aurora wash is dropped and the tint keeps the long-standing 0.78 / 0.80. */
-:root[data-native-acrylic="enabled"] {
-  --window-material: rgba(12, 15, 24, 0.78);
-  --aurora: none;
-}
-:root[data-native-acrylic="enabled"][data-theme="light"] {
-  --window-material: rgba(236, 239, 246, 0.80);
-  --card-border: 0;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.70), 0 1px 2px rgba(18, 28, 72, 0.06), 0 12px 32px -16px rgba(30, 45, 120, 0.20);
-}
-:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] {
-  --window-material: rgba(12, 15, 24, 0.92);
-  --card: rgba(21, 26, 39, 0.86);
-}
-:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] {
-  --window-material: rgba(236, 239, 246, 0.92);
-  --card: rgba(255, 255, 255, 0.86);
-}
-
 @media (prefers-reduced-transparency: reduce) {
   :root,
-  :root[data-theme],
-  :root[data-native-acrylic="enabled"][data-theme],
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
-    --window-material: var(--canvas);
+  :root[data-theme]{
     --card: var(--card-solid);
     --pop: var(--pop-solid);
     --modal-bg: var(--pop-solid);
     --sticky-bg: var(--card-solid);
     --sticky-blur: none;
+    --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
   }
@@ -316,10 +297,10 @@ textarea {
 
 .num,
 time {
+  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
 }
-
 
 .muted,
 .dim {
@@ -350,7 +331,7 @@ time {
   border: 2px solid transparent;
   background-clip: padding-box;
   background-color: var(--scroll);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-xs);
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -404,19 +385,14 @@ time {
   outline-offset: 2px;
 }
 
-@keyframes kat-page-in {
-  from { opacity: 0; transform: translateY(4px); }
-  to   { opacity: 1; transform: translateY(0); }
-}
-
 @keyframes kat-mask-in {
   from { background-color: transparent; }
   to   { background-color: var(--mask); }
 }
 
 @keyframes kat-modal-in {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translate(var(--from-x, 0px), var(--from-y, 12px)); }
+  45%  { opacity: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -440,13 +416,10 @@ time {
 /* Forced Colors High-Contrast Mode */
 @media (forced-colors: active) {
   :root,
-  :root[data-theme],
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus],
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
-    --window-material: Canvas;
-    --card-border: 1px solid CanvasText;
+  :root[data-theme]{
     --sticky-bg: Canvas;
     --sticky-blur: none;
+    --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
     --card: Canvas;

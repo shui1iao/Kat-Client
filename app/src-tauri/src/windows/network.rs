@@ -20,6 +20,15 @@ pub struct SwitchStatus {
 }
 
 impl SwitchStatus {
+    // Mirrors tunControl in client/tray.ts. Retained errors can be retried;
+    // an active cleanup worker must not be mistaken for a switchable OFF.
+    pub fn tun_toggle_target(&self) -> Result<bool> {
+        if self.state == "cleanup_pending" || (self.cleanup_pending && self.state != "error") {
+            return Err(Error::new("RECOVERY_PENDING", "正在清理 TUN，请稍后再切换"));
+        }
+        Ok(!(self.intent || self.enabled))
+    }
+
     pub fn off() -> Self {
         Self {
             intent: false,
@@ -385,13 +394,18 @@ impl NetworkController {
             SwitchStatus::error(&err)
         } else if engaged && !service.running {
             SwitchStatus::error("RECOVERY_PENDING")
+        } else if engaged && !desired {
+            SwitchStatus {
+                state: "cleanup_pending".into(),
+                cleanup_pending: true,
+                ..SwitchStatus::off()
+            }
         } else if engaged {
             SwitchStatus::on()
         } else if let Some(last) = cached {
             let mut t = last.tun;
-            if !engaged && t.enabled {
-                t.enabled = false;
-                t.state = "off".into();
+            if t.enabled || t.cleanup_pending || t.state == "cleanup_pending" {
+                t = SwitchStatus::off();
             }
             t
         } else {

@@ -28,7 +28,7 @@ test('unlearned Smart header falls back to measured current, not the fastest or 
  const group:any={name:'S',type:'smart',current:'JP',selection_mode:'site',most_used_member:'',members:[{name:'HK',probe_ms:40,weight:1.5,decision_score_ms:126},{name:'JP',probe_ms:600,weight:2,decision_score_ms:null}]};
  const status:any={nodes:[],groups:[group]};
  const display=()=>{const name=smartHeaderMember(group),m=group.members.find((m:any)=>m.name===name),p=name?policyMemberProbe(status,'S',name):undefined;return {name,text:smartProbe(p?.probe_ms,p?.probe_error,m?.weight??1),tone:latencyTone(p?.probe_ms??null)}};
- assert.deepEqual(display(),{name:'JP',text:'600 ms × 2',tone:'mid'});
+ assert.deepEqual(display(),{name:'JP',text:'600 ms × 2',tone:'bad'});
  group.most_used_member='HK';assert.deepEqual(display(),{name:'HK',text:'40 ms × 1.5',tone:'ok'});
  group.most_used_member='';group.members[1].probe_ms=null;assert.deepEqual(display(),{name:'JP',text:'—',tone:'off'});
  group.current=null;assert.deepEqual(display(),{name:null,text:'—',tone:'off'});

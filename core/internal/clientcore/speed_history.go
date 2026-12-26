@@ -1,13 +1,17 @@
 package clientcore
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"time"
 )
 
 const (
+	speedInterval        = 2 * time.Second
 	speedHistorySchema   = 1
 	speedHistoryFileName = "speed-history.json"
 	speedHistoryMaxBytes = 512 << 10
@@ -19,6 +23,7 @@ const (
 )
 
 type speedSample struct {
+	From int64   `json:"from,omitempty"` // absent in legacy samples
 	At   int64   `json:"at"`
 	Down float64 `json:"down"`
 	Up   float64 `json:"up"`
@@ -33,29 +38,23 @@ type speedHistoryFile struct {
 type speedHistory struct {
 	fine        []speedSample
 	coarse      []speedSample
+	latest      speedSample // value from this running instance only; never restored
 	hasBaseline bool
 	lastTime    time.Time
 	lastUp      uint64
 	lastDown    uint64
-	curBucket   int64
+	curFrom     int64
 	curLastAt   int64
 	curDownSum  float64
 	curUpSum    float64
-	curCount    int
+	curSeconds  float64
 	dirty       bool
+	readErr     error
 }
 
 func (s *speedHistory) resetBaseline() {
-	if s.curCount > 0 {
-		ref := s.lastTime
-		if ref.IsZero() && s.curLastAt > 0 {
-			ref = time.UnixMilli(s.curLastAt)
-		}
-		if ref.IsZero() {
-			ref = time.Now()
-		}
-		s.flushCurrentBucket(ref)
-	}
+	s.flushCurrentBucket(s.lastTime)
+	s.latest = speedSample{}
 	s.hasBaseline = false
 	s.lastTime = time.Time{}
 	s.lastUp = 0
@@ -71,7 +70,7 @@ func sanitizeSpeedRate(v float64) (float64, bool) {
 
 func trimSpeedSamples(list []speedSample, cutoffMs int64, maxCount int) []speedSample {
 	if len(list) == 0 {
-		return list[:0]
+		return []speedSample{}
 	}
 	start := 0
 	for start < len(list) && list[start].At < cutoffMs {
@@ -87,33 +86,32 @@ func trimSpeedSamples(list []speedSample, cutoffMs int64, maxCount int) []speedS
 	return list[:n]
 }
 
+func (s *speedHistory) bucketSample() (speedSample, bool) {
+	if s.curSeconds <= 0 || s.curFrom <= 0 || s.curLastAt <= s.curFrom {
+		return speedSample{}, false
+	}
+	down, okD := sanitizeSpeedRate(s.curDownSum / s.curSeconds)
+	up, okU := sanitizeSpeedRate(s.curUpSum / s.curSeconds)
+	return speedSample{From: s.curFrom, At: s.curLastAt, Down: down, Up: up}, okD && okU
+}
+
 func (s *speedHistory) flushCurrentBucket(now time.Time) {
-	if s.curCount <= 0 {
-		return
-	}
-	downRate, okD := sanitizeSpeedRate(s.curDownSum / float64(s.curCount))
-	upRate, okU := sanitizeSpeedRate(s.curUpSum / float64(s.curCount))
-	bucketAt := (s.curBucket + speedCoarseBucketSec) * 1000
-	if s.curLastAt > 0 && s.curLastAt < bucketAt {
-		// If flushed early (e.g. stop/sleep before bucket boundary), keep actual last sample time.
-		if now.Unix() < s.curBucket+speedCoarseBucketSec {
-			bucketAt = s.curLastAt
-		}
-	}
-	if okD && okU && bucketAt > 0 {
-		if n := len(s.coarse); n > 0 && s.coarse[n-1].At >= bucketAt {
-			s.coarse[n-1] = speedSample{At: s.coarse[n-1].At, Down: downRate, Up: upRate}
-		} else {
-			s.coarse = append(s.coarse, speedSample{At: bucketAt, Down: downRate, Up: upRate})
-		}
+	if sample, ok := s.bucketSample(); ok {
+		s.coarse = append(s.coarse, sample)
 		s.coarse = trimSpeedSamples(s.coarse, now.Add(-speedCoarseWindow).UnixMilli(), speedCoarseMaxCount)
 		s.dirty = true
 	}
-	s.curBucket = 0
-	s.curLastAt = 0
-	s.curDownSum = 0
-	s.curUpSum = 0
-	s.curCount = 0
+	s.curFrom, s.curLastAt = 0, 0
+	s.curDownSum, s.curUpSum, s.curSeconds = 0, 0, 0
+}
+
+// A new measurement after a wall-clock rollback supersedes overlapping
+// chart points. Never move a sample to a synthetic later timestamp.
+func beforeMeasurement(samples []speedSample, from int64) []speedSample {
+	for len(samples) > 0 && samples[len(samples)-1].At > from {
+		samples = samples[:len(samples)-1]
+	}
+	return samples
 }
 
 func (s *speedHistory) record(now time.Time, totalUp, totalDown uint64) {
@@ -124,43 +122,44 @@ func (s *speedHistory) record(now time.Time, totalUp, totalDown uint64) {
 		s.lastDown = totalDown
 		return
 	}
-	dt := now.Sub(s.lastTime).Seconds()
-	if dt <= 0 {
+	// Use the same actual wall-clock interval for both layers, at IPC
+	// millisecond precision. Never bridge a suspend, restart or counter reset.
+	from, at := s.lastTime.UnixMilli(), now.UnixMilli()
+	if from <= 0 || at < from || at-from > 15000 || totalUp < s.lastUp || totalDown < s.lastDown {
+		s.resetBaseline()
+		s.record(now, totalUp, totalDown)
 		return
 	}
-	if dt > 15 || totalUp < s.lastUp || totalDown < s.lastDown {
-		if s.curCount > 0 {
-			s.flushCurrentBucket(s.lastTime)
-		}
-		s.lastTime = now
-		s.lastUp = totalUp
-		s.lastDown = totalDown
+	if at == from {
 		return
 	}
-	downRate, okD := sanitizeSpeedRate(float64(totalDown-s.lastDown) / dt)
-	upRate, okU := sanitizeSpeedRate(float64(totalUp-s.lastUp) / dt)
-	s.lastTime = now
-	s.lastUp = totalUp
-	s.lastDown = totalDown
-	if !okD || !okU {
-		return
-	}
-
-	atMs := now.UnixMilli()
-	s.fine = append(s.fine, speedSample{At: atMs, Down: downRate, Up: upRate})
+	dt := float64(at-from) / 1000
+	down := float64(totalDown-s.lastDown) / dt
+	up := float64(totalUp-s.lastUp) / dt
+	s.lastTime, s.lastUp, s.lastDown = now, totalUp, totalDown
+	s.latest = speedSample{From: from, At: at, Down: math.Round(down), Up: math.Round(up)}
+	s.fine = append(beforeMeasurement(s.fine, from), s.latest)
 	s.fine = trimSpeedSamples(s.fine, now.Add(-speedFineWindow).UnixMilli(), speedFineMaxCount)
-
-	bucket := (now.Unix() / speedCoarseBucketSec) * speedCoarseBucketSec
-	if s.curCount > 0 && bucket != s.curBucket {
-		s.flushCurrentBucket(now)
+	s.coarse = beforeMeasurement(s.coarse, from)
+	// Split measured bytes at 30s edges, preserving partial bucket starts and
+	// ends (including two disjoint sessions within the same wall-clock bucket).
+	const width = speedCoarseBucketSec * 1000
+	for start := from; start < at; {
+		boundary := (start/width + 1) * width
+		until := min(at, boundary)
+		if s.curSeconds == 0 {
+			s.curFrom = start
+		}
+		seconds := float64(until-start) / 1000
+		s.curDownSum += down * seconds
+		s.curUpSum += up * seconds
+		s.curSeconds += seconds
+		s.curLastAt = until
+		if until == boundary {
+			s.flushCurrentBucket(now)
+		}
+		start = until
 	}
-	if s.curCount == 0 {
-		s.curBucket = bucket
-	}
-	s.curLastAt = atMs
-	s.curDownSum += downRate
-	s.curUpSum += upRate
-	s.curCount++
 }
 
 func (s *speedHistory) snapshot(now time.Time, sinceMs int64) speedHistoryFile {
@@ -170,7 +169,7 @@ func (s *speedHistory) snapshot(now time.Time, sinceMs int64) speedHistoryFile {
 
 	fine := make([]speedSample, 0, len(s.fine))
 	for _, item := range s.fine {
-		if item.At >= fineCutoff && item.At <= nowMs+5000 && item.At > sinceMs {
+		if item.At >= fineCutoff && item.At <= nowMs && item.At > sinceMs {
 			fine = append(fine, item)
 		}
 	}
@@ -178,33 +177,13 @@ func (s *speedHistory) snapshot(now time.Time, sinceMs int64) speedHistoryFile {
 	coarse := make([]speedSample, 0, len(s.coarse)+1)
 	var lastCoarseAt int64
 	for _, item := range s.coarse {
-		if item.At >= coarseCutoff && item.At <= nowMs+speedCoarseBucketSec*1000 && item.At > sinceMs {
+		if item.At >= coarseCutoff && item.At <= nowMs && item.At > sinceMs {
 			coarse = append(coarse, item)
 			lastCoarseAt = item.At
 		}
 	}
-	if s.curCount > 0 {
-		downRate, okD := sanitizeSpeedRate(s.curDownSum / float64(s.curCount))
-		upRate, okU := sanitizeSpeedRate(s.curUpSum / float64(s.curCount))
-		if okD && okU {
-			bucketEndMs := (s.curBucket + speedCoarseBucketSec) * 1000
-			curAt := s.curLastAt
-			if curAt <= 0 {
-				curAt = nowMs
-			}
-			if curAt > bucketEndMs {
-				curAt = bucketEndMs
-			}
-			if curAt > nowMs {
-				curAt = nowMs
-			}
-			if curAt <= lastCoarseAt {
-				curAt = lastCoarseAt + 1
-			}
-			if curAt >= coarseCutoff && curAt > sinceMs {
-				coarse = append(coarse, speedSample{At: curAt, Down: downRate, Up: upRate})
-			}
-		}
+	if item, ok := s.bucketSample(); ok && item.At >= coarseCutoff && item.At <= nowMs && item.At > sinceMs && item.At > lastCoarseAt {
+		coarse = append(coarse, item)
 	}
 
 	return speedHistoryFile{
@@ -226,21 +205,29 @@ func filterLoadedSpeedSamples(raw []speedSample, cutoffMs, nowMs int64, maxCount
 		if !okD || !okU {
 			continue
 		}
-		out = append(out, speedSample{At: item.At, Down: d, Up: u})
+		if item.From < 0 || item.From >= item.At {
+			continue
+		}
+		out = append(out, speedSample{From: item.From, At: item.At, Down: d, Up: u})
 		lastAt = item.At
 	}
 	return trimSpeedSamples(out, cutoffMs, maxCount)
 }
 
 func (h *Host) loadSpeedHistory() {
-	h.speed.fine = []speedSample{}
-	h.speed.coarse = []speedSample{}
+	h.speed = speedHistory{fine: []speedSample{}, coarse: []speedSample{}}
 	b, e := readPrivate(filepath.Join(h.workspace, speedHistoryFileName), speedHistoryMaxBytes)
-	if e != nil || len(b) == 0 {
+	if e != nil {
+		if !os.IsNotExist(e) {
+			h.speed.readErr = e
+		}
 		return
 	}
 	var f speedHistoryFile
-	if json.Unmarshal(b, &f) != nil || f.Schema != speedHistorySchema {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if !json.Valid(b) || dec.Decode(&f) != nil || f.Schema != speedHistorySchema {
+		h.speed.readErr = errors.New("invalid speed history")
 		return
 	}
 	now := time.Now()
@@ -252,6 +239,9 @@ func (h *Host) loadSpeedHistory() {
 func (h *Host) saveSpeedHistory(force bool) error {
 	if !force && !h.speed.dirty {
 		return nil
+	}
+	if h.speed.readErr != nil {
+		return h.speed.readErr
 	}
 	snap := h.speed.snapshot(time.Now(), 0)
 	if len(snap.Fine) == 0 && len(snap.Coarse) == 0 && !h.speed.dirty {

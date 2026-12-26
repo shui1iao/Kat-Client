@@ -262,16 +262,22 @@ impl Snapshot {
             {
                 continue;
             }
-            let selected = g.fixed.as_ref().or(g.current.as_ref());
-            let current = selected
-                .and_then(|name| {
-                    g.members
-                        .iter()
-                        .find(|m| &m.name == name)
-                        .map(|m| m.label.as_str())
-                        .or(Some(name.as_str()))
-                })
-                .unwrap_or(if g.kind == "select" { "未选择" } else { "自动" });
+            // A check marks the preference; the title also names the live
+            // standby. Missing/filtered members are never presented as exits.
+            let active = g.current.as_ref().and_then(|name| {
+                g.members.iter().find(|m| &m.name == name)
+            });
+            let current = if let Some(pin) = &g.fixed {
+                let label = g.members.iter().find(|m| &m.name == pin)
+                    .map(|m| m.label.as_str()).unwrap_or(pin.as_str());
+                match active {
+                    Some(m) if &m.name != pin => format!("{} 暂代 · 固定 {}", m.label, label),
+                    Some(_) => format!("固定 {}", label),
+                    None => format!("无当前出口 · 固定 {}", label),
+                }
+            } else {
+                active.map(|m| m.label.clone()).unwrap_or_else(|| "未选择".into())
+            };
             let mut group = Node::item(
                 &format!("k3-group-{i}"),
                 &format!("{}：{}", g.label, current),
@@ -296,7 +302,7 @@ impl Snapshot {
                     &format!("k3-member-{i}-{j}"),
                     &m.label,
                     enabled,
-                    g.fixed.as_ref().or(g.current.as_ref()) == Some(&m.name),
+                    g.fixed.as_ref().or(active.map(|item| &item.name)) == Some(&m.name),
                     Action::Member {
                         group: g.name.clone(),
                         member: m.name.clone(),
@@ -639,6 +645,9 @@ impl MenuState {
                         g.current = Some(member.clone());
                     } else {
                         g.fixed = Some(member.clone());
+                        // Wait for the next runtime snapshot before calling a
+                        // pre-switch choice a standby for this preference.
+                        g.current = None;
                     }
                 }
             }
@@ -778,6 +787,7 @@ mod tests {
         let groups = &menu[6].children;
         assert_eq!(groups.len(), 9);
         assert_eq!(groups[1].children[1].checked, Some(true));
+        assert_eq!(groups[1].title, "自动组：无当前出口 · 固定 B");
         assert_eq!(
             s.action("k3-member-1-auto"),
             Some(Action::Member {
@@ -970,6 +980,7 @@ mod smart_restore_tests {
             ..Default::default()
         });
         let r = state.reply();
+        assert_eq!(r.nodes[6].children[0].title, "Smart：A 暂代 · 固定 B");
         assert!(r.nodes[6].children[0]
             .children
             .iter()

@@ -31,11 +31,12 @@ type memberState struct {
 	recoveryDue      time.Time // when recoveryStop fires
 	usage            [10]resultBucket
 	// last probe round
-	probed   bool
-	probeOK  bool
-	probeLat time.Duration
-	probeAt  time.Time
-	healthAt time.Time
+	probed          bool
+	probeOK         bool
+	lastProbeFailed bool // actual HTTP outcome, independent of retained/passive health
+	probeLat        time.Duration
+	probeAt         time.Time
+	healthAt        time.Time
 
 	probeFailures int         // confirmed independent full-round failures, not business failures
 	consec        int         // consecutive real failures (fallback)
@@ -137,6 +138,13 @@ func (g *autoGroup) UDP() bool {
 		}
 	}
 	return false
+}
+
+// HasFixed reports the live preference, not the generation's initial config.
+func (g *autoGroup) HasFixed() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cfg.fixed != ""
 }
 
 func (g *autoGroup) Current() string {
@@ -1233,7 +1241,7 @@ func (g *autoGroup) Snapshot() Snapshot {
 	for i, st := range g.st {
 		m := MemberSnapshot{
 			Name: g.cfg.members[i], UDP: g.members[i].UDP(),
-			Probed: st.probed, ProbeOK: st.probeOK, ProbeLatency: st.probeLat, ProbeAt: st.probeAt,
+			Probed: st.probed, ProbeOK: st.probeOK, ProbeFailed: st.lastProbeFailed, ProbeLatency: st.probeLat, ProbeAt: st.probeAt,
 			Failures: st.consec,
 		}
 		switch g.cfg.kind {

@@ -16,10 +16,12 @@ const P = {
   edit: (<><path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13.5 6.5l4 4" /></>),
   trash: <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />,
   grip: (<><circle cx="9" cy="6" r=".9" /><circle cx="15" cy="6" r=".9" /><circle cx="9" cy="12" r=".9" /><circle cx="15" cy="12" r=".9" /><circle cx="9" cy="18" r=".9" /><circle cx="15" cy="18" r=".9" /></>),
+  filter: <path d="M4 6.5h16M7 12h10M10 17.5h4" />,
   search: (<><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></>),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   bolt: <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />,
   refresh: (<><path d="M20 11a8 8 0 0 0-14.6-4.5M4.5 3.5v3.5H8" /><path d="M4 13a8 8 0 0 0 14.6 4.5M19.5 20.5V17H16" /></>),
+  undo: <path d="M8.5 5L4.5 9l4 4M5 9h9a5.5 5.5 0 0 1 0 11h-4" />,
   chevUp: <path d="M6.5 14.5L12 9l5.5 5.5" />,
   chevDown: <path d="M6.5 9.5L12 15l5.5-5.5" />,
   chevRight: <path d="M9.5 6.5L15 12l-5.5 5.5" />,
@@ -47,9 +49,25 @@ const P = {
 
 export type IconName = keyof typeof P;
 
+/** One colour per meaning, the same everywhere. Icons not listed (chevrons, close, search) stay neutral. */
+const TINT: Partial<Record<IconName, string>> = {
+  overview: 'ic-blue', connections: 'ic-green', dns: 'ic-cyan', logs: 'ic-orange',
+  policies: 'ic-purple', nodes: 'ic-teal', rules: 'ic-coral', config: 'ic-indigo', settings: 'ic-gray',
+  monitor: 'ic-blue', shield: 'ic-green', bolt: 'ic-yellow', refresh: 'ic-blue', edit: 'ic-blue', trash: 'ic-red',
+  undo: 'ic-orange', copy: 'ic-indigo', link: 'ic-cyan', eye: 'ic-teal', eyeOff: 'ic-gray', filter: 'ic-blue', plus: 'ic-green',
+  layers: 'ic-purple', target: 'ic-coral', direct: 'ic-green', route: 'ic-cyan', traffic: 'ic-blue',
+  download: 'ic-blue', upload: 'ic-orange', folder: 'ic-yellow', doc: 'ic-indigo', clock: 'ic-orange',
+  pin: 'ic-orange', check: 'ic-green', alert: 'ic-red', info: 'ic-blue', power: 'ic-red', window: 'ic-blue',
+};
+const SOLID = new Set<IconName>([
+  'overview', 'policies', 'nodes', 'dns', 'logs', 'config', 'settings', 'monitor', 'shield', 'bolt', 'trash', 'copy',
+  'layers', 'target', 'folder', 'doc', 'clock', 'pin', 'edit', 'eye', 'window', 'alert', 'info',
+]);
+
 export function Icon({ name, size = 18, stroke = 1.7 }: { name: IconName; size?: number; stroke?: number }) {
+  const cls = ['ic', TINT[name], SOLID.has(name) ? 'ic-solid' : ''].filter(Boolean).join(' ');
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className={cls} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       {P[name]}
     </svg>
   );

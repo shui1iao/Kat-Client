@@ -1,11 +1,13 @@
-import { isMutationUncertain } from '../lib/errors';
+import { documentPostcheck, isMutationUncertain } from '../lib/errors';
 import { editDocument, parseDocument } from './document';
+import { extractCoreJSON, mergeCoreJSON } from './configProjection';
 import type { DocumentFormat, DocumentReply, DocumentSource } from './types';
 export const replyFormat = (format?: DocumentFormat): DocumentFormat => {
   if (format === undefined) return 'json'; // protocol-1 legacy JSON replies
   if (!['json', 'yaml', 'yml'].includes(format)) throw new Error('不支持的配置格式');
   return format;
 };
+interface EditorSave { draft: string; format: DocumentFormat; core: string | null }
 interface DocumentAPI { validate(text: string, format: DocumentFormat): Promise<unknown>; apply(text: string, format: DocumentFormat): Promise<DocumentReply> }
 // Ordinary runtime refreshes never enter this object. Only an uncertain mutation
 // may adopt a stable public document.get reply through reconcileAccepted(). Accepted source and text/format
@@ -14,6 +16,16 @@ interface DocumentAPI { validate(text: string, format: DocumentFormat): Promise<
 export class DocumentSession {
   saved: string | null = null;
   draft = '';
+  // The editor shows only client + kernel. Keep its exact input (even '' or
+  // incomplete JSON) separate from the full document and its subscriptions.
+  private coreText: string | null = null;
+  private lastCoreRevision = -1;
+  get coreDraft() { return this.coreText; }
+  // Until the first background acceptance `draft` itself is the editing base.
+  // Freeze its projection before advancing draft, even for incomplete input.
+  private coreOrigin: string | undefined;
+  private fullConflict = false;
+  get coreChangedExternally() { return this.fullConflict || this.coreOrigin !== undefined; }
   draftFilename = '';
   savedFormat: DocumentFormat = 'json';
   draftFormat: DocumentFormat = 'json';
@@ -45,51 +57,118 @@ export class DocumentSession {
   uncertain = false;
   uncertainVersion = 0;
   private uncertainRevision = 0;
+  private committedEditor?: EditorSave;
   markUncertain(revision = this.revision) {
     if (this.uncertain) return;
     this.uncertain = true; this.uncertainVersion++; this.uncertainRevision = revision; this.changed();
   }
   private assertWritable() { if (this.installing) throw new Error('正在安装并切换窗口，请稍候'); if (this.uncertain) throw new Error('CORE_MUTATION_UNCERTAIN'); }
   reconcileAccepted(reply: DocumentReply) {
-    if (!this.uncertain || this.saving) return false;
-    const format = replyFormat(reply.format), source = parseDocument(reply.text, format);
-    const preserveDraft = this.dirty || this.revision !== this.uncertainRevision || this.draftFilename !== '';
-    this.saved = reply.text; this.source = source; this.path = reply.path; this.savedFormat = format;
-    if (!preserveDraft) { this.draft = reply.text; this.draftFormat = format; this.draftFilename = ''; this.revision++; }
+    if (!this.uncertain || this.saving || this.selecting) return false;
+    const preserveDraft = this.revision !== this.uncertainRevision || (!this.committedEditor && (this.dirty || !!this.draftFilename));
+    this.accept(reply, preserveDraft, undefined, this.committedEditor);
+    this.committedEditor = undefined;
     this.uncertain = false; this.changed(); return true;
   }
   constructor(private api: DocumentAPI, private changed: () => void = () => {}) {}
-  get dirty() { return this.saved !== null && (this.draft !== this.saved || this.draftFormat !== this.savedFormat); }
+  get dirty() { return this.saved !== null && (this.coreText !== null || this.draft !== this.saved || this.draftFormat !== this.savedFormat); }
+  private accept(reply: DocumentReply, preserve: boolean, parsed?: DocumentSource, submitted?: EditorSave) {
+    if (typeof reply?.text !== 'string' || (reply.path !== undefined && typeof reply.path !== 'string')) throw new Error('配置文档返回格式无效');
+    const format = replyFormat(reply.format), source = parsed ?? parseDocument(reply.text, format);
+    if (!preserve) {
+      this.draft = reply.text; this.draftFormat = format; this.draftFilename = '';
+      this.coreText = null; this.coreOrigin = undefined; this.fullConflict = false; this.revision++;
+    } else {
+      const sameFile = !this.draftFilename && this.draft === this.saved && this.draftFormat === this.savedFormat;
+      const ownSave = submitted && this.draft === submitted.draft && this.draftFormat === submitted.format;
+      // A null overlay may be an undo performed while apply was in flight.
+      if ((ownSave || sameFile) && this.lastCoreRevision === this.revision) {
+        const visible = this.coreText ?? extractCoreJSON(this.draft, this.draftFormat);
+        const acceptedCore = extractCoreJSON(reply.text, format);
+        const matches = format === 'json' && visible === acceptedCore;
+        const origin = ownSave && submitted ? submitted.core ?? extractCoreJSON(submitted.draft, submitted.format)
+          : this.coreOrigin ?? extractCoreJSON(this.draft, this.draftFormat);
+        this.coreOrigin = matches || origin === acceptedCore ? undefined : origin;
+        this.coreText = matches ? null : visible;
+        this.draft = reply.text; this.draftFormat = format; this.draftFilename = '';
+        this.lastCoreRevision = ++this.revision;
+      } else if (this.saved !== reply.text || this.savedFormat !== format) {
+        // A whole imported file has its own hidden data. Never replace a newer
+        // workspace with it just because the projected fields can be merged.
+        this.fullConflict = this.draft !== reply.text || this.draftFormat !== format;
+      }
+    }
+    this.saved = reply.text; this.source = source; this.path = reply.path ?? this.path; this.savedFormat = format;
+  }
+  // All writes share this boundary, including queued group selections. Never
+  // classify validation or ordinary network errors as post-commit failures.
+  private async apply(text: string, format: DocumentFormat, revision: number, preserve: boolean, parsed?: DocumentSource, submitted?: EditorSave) {
+    let reply: DocumentReply;
+    try {
+      reply = await this.api.apply(text, format);
+    } catch (e) {
+      const warning = documentPostcheck(e);
+      if (warning) this.committedEditor = submitted;
+      if (warning || isMutationUncertain(e)) this.markUncertain(revision);
+      throw warning ?? e;
+    }
+    this.assertWritable();
+    try {
+      const unchanged = reply.text === text && replyFormat(reply.format) === format;
+      this.accept(reply, preserve || this.revision !== revision, unchanged ? parsed : undefined, submitted);
+    } catch {
+      this.markUncertain(revision);
+      throw new Error('DOCUMENT_REPLY_INVALID');
+    }
+    this.changed();
+  }
   load(reply: DocumentReply) {
     this.assertWritable();
     if (this.saving) throw new Error('正在保存');
     if (this.dirty) throw new Error('原文有未保存草稿');
-    const format = replyFormat(reply.format), source = parseDocument(reply.text, format);
-    this.saved = reply.text; this.draft = reply.text; this.source = source; this.path = reply.path;
-    this.savedFormat = format; this.draftFormat = format; this.draftFilename = ''; this.revision++; this.changed();
+    this.accept(reply, false); this.changed();
   }
-  setDraft(text: string, format: DocumentFormat = this.draftFormat, filename = format === this.draftFormat ? this.draftFilename : '') { if (this.installing) return; const nextFormat = replyFormat(format); this.draft = text; this.draftFormat = nextFormat; this.draftFilename = filename; this.revision++; this.changed(); }
+  setCoreDraft(text: string | null) {
+    if (this.installing || this.saved === null || this.coreText === text) return;
+    this.coreText = text;
+    if (text === null) this.coreOrigin = undefined;
+    this.lastCoreRevision = ++this.revision;
+    this.changed();
+  }
+  setDraft(text: string, format: DocumentFormat = this.draftFormat, filename = format === this.draftFormat ? this.draftFilename : '') {
+    if (this.installing) return;
+    this.draftFormat = replyFormat(format); this.draft = text; this.draftFilename = filename;
+    this.coreText = null; this.coreOrigin = undefined; this.fullConflict = false; this.revision++; this.changed();
+  }
   cancel() { if (this.saved !== null && !this.saving) this.setDraft(this.saved, this.savedFormat, ''); }
-  async save(text = this.draft, format = this.draftFormat, background = false) {
+  async save(text?: string, format = this.draftFormat, background = false) {
     this.assertWritable();
     this.assertEditorsCurrent();
     if (this.saving) throw new Error('正在保存');
     if (this.saved === null) throw new Error('配置未连接');
+    // Only an implicit foreground save consumes the editor. Explicit background
+    // candidates must neither include the overlay nor clear it on acceptance.
+    const ownSave = text === undefined && !background;
+    if (ownSave && this.fullConflict) throw new Error('导入后配置已更新。请保留修改内容，取消更改后重新核对导入文件');
+    const submitted = ownSave ? { draft: this.draft, format: this.draftFormat, core: this.coreText } : undefined;
+    if (ownSave && this.coreText !== null) {
+      text = mergeCoreJSON(this.draft, this.draftFormat, this.coreText, this.coreOrigin);
+      format = 'json';
+    } else if (!background && this.coreText !== null) throw new Error('原文有未保存草稿');
+    text ??= this.draft;
     const parsed = parseDocument(text, format);
-    const revision = this.revision, preserveDraft=background&&(this.dirty||!!this.draftFilename);
+    const revision = this.revision, accepted = this.source;
+    const preserveDraft = background && (this.dirty || !!this.draftFilename);
     this.saving = true; this.changed();
     try {
       await this.selectionTail;
+      this.assertWritable();
+      if (this.source !== accepted) throw new Error('配置已更新，请核对草稿后重新保存');
       this.assertEditorsCurrent();
       await this.api.validate(text, format);
       this.assertWritable();
       this.assertEditorsCurrent();
-      const reply = await this.api.apply(text, format);
-      this.assertWritable();
-      const acceptedFormat = replyFormat(reply.format), source = reply.text === text && acceptedFormat === format ? parsed : parseDocument(reply.text, acceptedFormat);
-      this.saved = reply.text; this.source = source; this.path = reply.path; this.savedFormat = acceptedFormat;
-      if (this.revision === revision && !preserveDraft) { this.draft = reply.text; this.draftFormat = acceptedFormat; this.draftFilename = ''; this.revision++; }
-      this.changed();
+      await this.apply(text, format, revision, preserveDraft, parsed, submitted);
     } catch (e) { if (isMutationUncertain(e)) this.markUncertain(revision); throw e; }
     finally { this.saving = false; this.changed(); }
   }
@@ -106,15 +185,7 @@ export class DocumentSession {
       if(this.saved===null)throw new Error('配置未连接');
       if(this.dirty||this.draftFilename)throw new Error('请先保存或取消当前草稿');
       const next=editDocument(this.saved,fn,this.savedFormat);if(next===this.saved)return;
-      const revision=this.revision;
-      try{
-        const reply=await this.api.apply(next,this.savedFormat);
-        const preserve=this.dirty||this.revision!==revision||!!this.draftFilename;
-        const format=replyFormat(reply.format),source=parseDocument(reply.text,format);
-        this.saved=reply.text;this.source=source;this.path=reply.path;this.savedFormat=format;
-        if(!preserve){this.draft=reply.text;this.draftFormat=format;this.draftFilename='';this.revision++;}
-        this.changed();
-      }catch(e){if(isMutationUncertain(e))this.markUncertain(revision);throw e;}
+      await this.apply(next, this.savedFormat, this.revision, false);
     });
     this.selectionTail=work.catch(()=>{});return work.finally(()=>{this.selecting--;});
   }

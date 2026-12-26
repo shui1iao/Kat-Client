@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { host } from '../client/ipc';
 import type { Client } from '../client/useClient';
@@ -8,7 +8,7 @@ export function useWindowDrag(c: Client) {
   return (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0 || !c.hasHost || c.busy.has('window')) return;
     const target = e.target;
-    if (target instanceof Element && target.closest('.winbtns,button,a,input,select,textarea,[contenteditable]')) return;
+    if (target instanceof Element && target.closest('.winbtns,.mode-control,button,a,input,select,textarea,[contenteditable]')) return;
     e.preventDefault();
     void c.run('window', () => host('window_action', { action: e.detail === 2 ? 'maximize' : 'drag' }));
   };
@@ -51,9 +51,11 @@ export function WindowButtons({
 export const TitleBar = memo(function TitleBar({
   c,
   title,
+  children,
 }: {
   c: Client;
   title?: string;
+  children?: ReactNode;
 }) {
   const action = (act: string) => void c.run('window', () => host('window_action', { action: act }));
   const drag = useWindowDrag(c);
@@ -64,6 +66,7 @@ export const TitleBar = memo(function TitleBar({
         {title && <h1 className="page-title">{title}</h1>}
       </div>
       <div className="titlebar-spacer" />
+      {children}
       <WindowButtons
         disabled={!c.hasHost || c.busy.has('window')}
         closeLabel={c.desktop?.preferences?.close_action === 'quit' ? '恢复网络并退出' : '关闭到托盘'}

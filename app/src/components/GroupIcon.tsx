@@ -1,31 +1,9 @@
 import { cachedIcon, rememberIcon, forgetIcon, validCachedImage, requestIcon } from '../client/iconCache';
 import { useEffect, useState, useRef, type ReactNode } from 'react';
+import { isoToFlag, regionOf } from '../lib/region';
 import { Icon } from './Icon';
 
 const failures = new Map<string, { at: number; running: boolean }>();
-
-const REGION_RULES: [RegExp, string][] = [
-  [/香港|(?:\b|_)hk(?:\b|_)|hong\s*kong/i, 'HK'],
-  [/台湾|台灣|(?:\b|_)tw(?:\b|_)|taiwan/i, 'TW'],
-  [/日本|(?:\b|_)jp(?:\b|_)|japan|tokyo|osaka/i, 'JP'],
-  [/新加坡|狮城|(?:\b|_)sg(?:\b|_)|singapore/i, 'SG'],
-  [/美国|美國|(?:\b|_)us(?:\b|_)|united\s*states|america/i, 'US'],
-  [/韩国|韓國|(?:\b|_)kr(?:\b|_)|korea/i, 'KR'],
-  [/英国|英國|(?:\b|_)(?:uk|gb)(?:\b|_)|britain|london/i, 'GB'],
-  [/德国|德國|(?:\b|_)de(?:\b|_)|germany/i, 'DE'],
-  [/法国|法國|(?:\b|_)fr(?:\b|_)|france/i, 'FR'],
-  [/加拿大|(?:\b|_)ca(?:\b|_)|canada/i, 'CA'],
-  [/澳大利亚|澳洲|(?:\b|_)au(?:\b|_)|australia/i, 'AU'],
-  [/俄罗斯|俄国|(?:\b|_)ru(?:\b|_)|russia/i, 'RU'],
-  [/印度|(?:\b|_)in(?:\b|_)|india/i, 'IN'],
-  [/土耳其|(?:\b|_)tr(?:\b|_)|turkey/i, 'TR'],
-  [/阿根廷|(?:\b|_)ar(?:\b|_)|argentina/i, 'AR'],
-  [/荷兰|(?:\b|_)nl(?:\b|_)|netherlands/i, 'NL'],
-];
-
-function isoToFlag(iso: string): string {
-  return String.fromCodePoint(...[...iso].map((c) => 127397 + c.charCodeAt(0)));
-}
 
 interface SemanticBadge {
   color: string;
@@ -152,9 +130,8 @@ function matchSemanticIcon(groupName: string, type: string): { flag?: string; ba
   }
 
   // 2. Region / Country flag recognition
-  for (const [re, iso] of REGION_RULES) {
-    if (re.test(n)) return { flag: isoToFlag(iso) };
-  }
+  const region = regionOf(n);
+  if (region) return { flag: isoToFlag(region.iso) };
 
   // 3. Role / Group Type recognition
   if (/smart|智能|自动|auto|url-?test|测速|最优/i.test(n) || type === 'smart' || type === 'url-test') {

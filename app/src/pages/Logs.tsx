@@ -10,7 +10,9 @@ import { flowRuleDraft, type FlowRuleSource } from '../client/flowRule';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { KState, KTag } from '../components/labels';
 import { FlowExitCell, FlowNumCell, FlowTargetCell, useNodeProtoMap } from '../components/FlowCells';
-import { Empty, SearchInput, Segmented, StreamControls } from '../components/ui';
+import { MenuField, PageBar, PageBarFill, type PageBarSlots } from '../components/PageBar';
+import { Icon } from '../components/Icon';
+import { Empty, SearchInput, Segmented, Select, SettingSwitch, Swap } from '../components/ui';
 import { LocalError } from '../components/Editors';
 import { Diagnostics } from '../components/Diagnostics';
 import { core } from '../client/ipc';
@@ -30,19 +32,19 @@ const OUTCOME: Record<ConnLogEntry['outcome'], string> = {
   idle: '未传输',
 };
 
-const OUTCOME_PILLS: { value: string; label: string; tone?: 'ok' | 'warn' | 'bad' }[] = [
+const OUTCOME_PILLS: { value: string; label: string }[] = [
   { value: 'all', label: '全部' },
-  { value: 'ok', label: '成功', tone: 'ok' },
-  { value: 'error', label: '失败', tone: 'bad' },
-  { value: 'rejected', label: '拒绝', tone: 'warn' },
+  { value: 'ok', label: '成功' },
+  { value: 'error', label: '失败' },
+  { value: 'rejected', label: '拒绝' },
   { value: 'idle', label: '未传输' },
 ];
 
-const LEVEL_PILLS: { value: string; label: string; tone?: 'ok' | 'warn' | 'bad' }[] = [
+const LEVEL_PILLS: { value: string; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'info', label: 'info' },
-  { value: 'warn', label: 'warn', tone: 'warn' },
-  { value: 'error', label: 'error', tone: 'bad' },
+  { value: 'warn', label: 'warn' },
+  { value: 'error', label: 'error' },
   { value: 'debug', label: 'debug' },
 ];
 
@@ -64,32 +66,43 @@ export function Logs({
     onTab?.(next);
   };
 
-  const tabs = (
-    <Segmented
-      value={activeTab}
-      onChange={switchTab}
-      options={[
-        { value: 'conn', label: '连接日志' },
-        { value: 'kernel', label: '内核日志' },
-        { value: 'events', label: '事件' },
-      ]}
-    />
-  );
+  const [slots, setSlots] = useState<PageBarSlots | null>(null);
 
   return (
     <div className="logs-page">
-      {activeTab === 'conn' ? (
-        <ConnLog c={c} tabs={tabs} />
-      ) : activeTab === 'kernel' ? (
-        <KernelLog c={c} tabs={tabs} />
-      ) : (
-        <Diagnostics c={c} part="events" tabs={tabs} />
-      )}
+      <PageBar
+        onSlots={setSlots}
+        tabs={
+          <Segmented
+            value={activeTab}
+            onChange={switchTab}
+            options={[
+              { value: 'conn', label: '连接日志' },
+              { value: 'kernel', label: '内核日志' },
+              { value: 'events', label: '事件' },
+            ]}
+          />
+        }
+      />
+      <section className={'card table-card ' + TAB_CARD[activeTab]}>
+        <Swap id={activeTab} order={LOG_TABS.indexOf(activeTab)}>
+          {activeTab === 'conn' ? (
+            <ConnLog c={c} slots={slots} />
+          ) : activeTab === 'kernel' ? (
+            <KernelLog c={c} slots={slots} />
+          ) : (
+            <Diagnostics c={c} part="events" slots={slots} />
+          )}
+        </Swap>
+      </section>
     </div>
   );
 }
 
-function ConnLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
+const LOG_TABS: LogTab[] = ['conn', 'kernel', 'events'];
+const TAB_CARD: Record<LogTab, string> = { conn: 'connlog-card', kernel: 'kernel-log-card', events: 'events-card' };
+
+function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   const nodeProtoMap = useNodeProtoMap(c);
   const [q, setQ] = useState('');
   const [outcome, setOutcome] = useState('all');
@@ -132,24 +145,32 @@ function ConnLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
   );
 
   return (
-    <section className="card table-card connlog-card">
-      <header className="table-toolbar">
-        {tabs}
-        <SearchInput value={q} onChange={setQ} ariaLabel="搜索连接日志" />
-        <Segmented role="radiogroup" ariaLabel="结果筛选" value={outcome} onChange={setOutcome} options={OUTCOME_PILLS} />
-        <span className="sp" />
-        <span className="muted num toolbar-count">{shown.length} 条</span>
-        <StreamControls
-          paused={paused}
-          onTogglePause={togglePause}
-          onClear={() => {
-            clear();
-            setExpanded(null);
-          }}
-          clearDisabled={!entries.length}
-        />
-      </header>
-
+    <>
+      <PageBarFill
+        slots={slots}
+        search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接日志" />}
+        resume={paused ? togglePause : undefined}
+        filtered={outcome !== 'all'}
+        menu={
+          <>
+            <MenuField label="结果">
+              <Select ariaLabel="结果筛选" value={outcome} onChange={setOutcome} options={OUTCOME_PILLS} />
+            </MenuField>
+            <MenuField label="暂停刷新">
+              <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={togglePause} />
+            </MenuField>
+          </>
+        }
+        action={
+          <button type="button" className="btn" disabled={!entries.length} onClick={() => {
+              clear();
+              setExpanded(null);
+            }}>
+            <Icon name="trash" size={16} />
+            清空
+          </button>
+        }
+      />
       <LocalError text={error} inset />
 
       <ConnLogTable
@@ -163,7 +184,7 @@ function ConnLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
             return (
               <div className={'conn-log-entry' + (open ? ' is-open' : '')} key={e.seq}>
                 <div
-                  className={'conn-log-grid conn-log-row o-' + e.outcome + (open ? ' is-selected' : '')}
+                  className={'row flow-row has-time' + (open ? ' on' : '')}
                   role="row"
                   tabIndex={0}
                   aria-expanded={open}
@@ -221,11 +242,11 @@ function ConnLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
       />
 
       {ruleFlow && <RuleEditor c={c} draft={flowRuleDraft(ruleFlow, c.source)} close={() => setRuleFlow(null)} />}
-    </section>
+    </>
   );
 }
 
-function KernelLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
+function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   const [q, setQ] = useState('');
   const [level, setLevel] = useState('all');
   const [following, setFollowing] = useState(true);
@@ -253,21 +274,29 @@ function KernelLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
   }, [entries, q, level]);
 
   return (
-    <section className="card table-card kernel-log-card">
-      <header className="table-toolbar">
-        {tabs}
-        <SearchInput value={q} onChange={setQ} ariaLabel="搜索内核日志" />
-        <Segmented role="radiogroup" ariaLabel="内核日志等级" value={level} onChange={setLevel} options={LEVEL_PILLS} />
-        <span className="sp" />
-        <span className="muted num toolbar-count">{shown.length} 条</span>
-        <StreamControls
-          paused={paused}
-          onTogglePause={togglePause}
-          onClear={clear}
-          clearDisabled={!entries.length}
-        />
-      </header>
-
+    <>
+      <PageBarFill
+        slots={slots}
+        search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索内核日志" />}
+        resume={paused ? togglePause : undefined}
+        filtered={level !== 'all'}
+        menu={
+          <>
+            <MenuField label="等级">
+              <Select ariaLabel="等级筛选" value={level} onChange={setLevel} options={LEVEL_PILLS} />
+            </MenuField>
+            <MenuField label="暂停刷新">
+              <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={togglePause} />
+            </MenuField>
+          </>
+        }
+        action={
+          <button type="button" className="btn" disabled={!entries.length} onClick={clear}>
+            <Icon name="trash" size={16} />
+            清空
+          </button>
+        }
+      />
       <LocalError text={error} inset />
 
       <div
@@ -322,7 +351,7 @@ function KernelLog({ c, tabs }: { c: Client; tabs: ReactNode }) {
           ↓ 回到最新
         </button>
       )}
-    </section>
+    </>
   );
 }
 
@@ -337,11 +366,11 @@ function ConnLogTable<T>({
   renderItem: (item: T) => ReactNode;
   empty: ReactNode;
 }) {
-  const vRows = useVirtualRows(scrollRef, shown.length, 54);
+  const vRows = useVirtualRows(scrollRef, shown.length, 52);
   const slice = vRows.virtual ? shown.slice(vRows.start, vRows.end) : shown;
   return (
     <div className="log-scroll" ref={scrollRef} role="table" aria-label="连接日志">
-      <div className="conn-log-grid conn-log-head" role="row">
+      <div className="flow-head has-time" role="row">
         <span>时间</span>
         <span />
         <span>目标 · 进程 · 规则</span>

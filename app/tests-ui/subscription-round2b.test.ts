@@ -17,9 +17,49 @@ test('round2B: expired approved candidate automatically previews again without s
  const text=JSON.stringify({schema_version:1,client:{mode:'rule'},kernel:{}});let applies=0,previews=0;
  const doc=new DocumentSession({validate:async()=>{},apply:async(text,format)=>{applies++;if(applies===1)throw {code:'candidate_expired'};return {text,format,path:'fixture.json'};}});doc.load({text,format:'json',path:'fixture.json'});
  const approved:SubscriptionPreview={kind:'full',token:'old',text:text+' ',format:'json',issues:[],counts:{},changes:[],needs_confirmation:true};
- const result=await backgroundSubscription(doc,{preview:async()=>{previews++;return {...approved,token:'fresh',changes:['new resource']};},cancel:async()=>{}},{id:'a'},{preview:approved,revision:doc.revision});
+ const params={id:'a'};
+ const first=await backgroundSubscription(doc,{preview:async()=>approved,cancel:async()=>{}},params);
+ assert.ok(first.confirmation);
+ const result=await backgroundSubscription(doc,{preview:async()=>{previews++;return {...approved,token:'fresh',changes:['new resource']};},cancel:async()=>{}},params,first.confirmation);
  assert.equal(previews,1);assert.equal(applies,1);assert.equal(result.confirmation?.preview.token,'fresh');assert.equal(doc.saved,text);
 });
+test('interval-only edits reschedule from the last real completion, not the old deadline',()=>{
+  const prior={a:{finished:1000,next_due:87400,success:true},b:{finished:1000,next_due:4600,success:true}};
+  const edited={...source,subscriptions:source.subscriptions!.map(s=>({...s,interval:s.id==='a'?3600:86400}))};
+  assert.deepEqual(dueSubscriptions(edited,4600,new Map(),prior).map(s=>s.id),['a']);
+});
+test('pending reviews and local retry deadlines outrank an old persisted due date',()=>{
+ const state={a:{finished:1,next_due:2,success:true}};
+ const ids=(attempts:Map<string,number>,pending=new Set<string>())=>dueSubscriptions(source,100000,attempts,state,new Set(),pending).map(s=>s.id);
+ assert.deepEqual(ids(new Map(),new Set(['a'])),['b']);
+ assert.deepEqual(ids(new Map([['a',99999]])),['b']);
+ assert.deepEqual(ids(new Map([['a',90000]])),['b','a']);
+});
+
+test('approval is single-use and cannot authorize another import, changed interval, or reconciled base',async()=>{
+ const text=JSON.stringify({schema_version:1,client:{mode:'rule'},kernel:{}});
+ let applies=0,previews=0;
+ const doc=new DocumentSession({validate:async()=>{},apply:async(text,format)=>{applies++;return {text,format,path:'fixture.json'};}});
+ doc.load({text,path:'fixture.json'});
+ const api={preview:async():Promise<SubscriptionPreview>=>({token:String(++previews),text,format:'json',issues:[],counts:{},changes:[],needs_confirmation:true}),cancel:async()=>{}};
+ const a={url:'https://a.invalid',interval:3600},b={...a,url:'https://b.invalid'};
+ const r1=await backgroundSubscription(doc,api,a);
+ const r2=await backgroundSubscription(doc,api,b,r1.confirmation);
+ const r3=await backgroundSubscription(doc,api,{...b,interval:7200},r2.confirmation);
+ assert.equal(previews,3);assert.equal(applies,0);
+ assert.equal(r3.confirmation?.params.interval,7200);
+ doc.setDraft(text,'json','keep.json');
+ const pending=await backgroundSubscription(doc,api,a);
+ doc.markUncertain();doc.reconcileAccepted({text:text+' ',path:'fixture.json'});
+ assert.equal(pending.confirmation?.revision,doc.revision);
+ const renewed=await backgroundSubscription(doc,api,a,pending.confirmation);
+ assert.equal(previews,5);assert.equal(applies,0);
+ await backgroundSubscription(doc,api,a,renewed.confirmation);
+ assert.equal(previews,5);assert.equal(applies,1);
+ await backgroundSubscription(doc,api,a,renewed.confirmation);
+ assert.equal(previews,6);assert.equal(applies,1);
+});
+
 test('round2B: usage missing/invalid source is not fabricated; unlimited and expired are explicit',()=>{
  assert.equal(subscriptionUsage({}),null);assert.equal(subscriptionUsage({userinfo:{upload:10,download:20}},100)?.percent,undefined);
  assert.equal(subscriptionUsage({userinfo:{upload:10,download:20,total:100,expire:99}},100)?.expired,true);

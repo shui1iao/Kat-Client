@@ -41,9 +41,6 @@ impl NetworkController {
 
  async fn tun_enable_unlocked(&self)->Result<()>{
   security::require_installed()?;let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
-  if core.elevated(){let s=core.request("network.tun.status",json!({}),Duration::from_secs(5)).await?;
-   if s["cleanup_pending"]==true {self.tun_recover_owned_unlocked().await?;}
-  }
   let intent=if core.elevated(){None}else{super::proxy::handover_intent()?};
   let attempted=std::sync::atomic::AtomicBool::new(false);
   let elevated=core.ensure_elevated(|next,epoch|{attempted.store(true,Ordering::SeqCst);let mut owned=self.watchdog.lock().unwrap();if let Some(child)=owned.as_mut(){if matches!(child.try_wait(),Ok(None)){super::watchdog::rebind(child,next.pid(),next.creation_stamp(),epoch)?;}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}Ok(())}).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover));
@@ -64,7 +61,12 @@ impl NetworkController {
  pub(super) async fn tun_recover_owned_unlocked(&self)->Result<()>{
   self.desired_tun.store(false,Ordering::SeqCst);
   if let Some(core)=&self.core{if core.elevated()&&!matches!(*core.life().borrow(),crate::supervisor::Life::Exited(_)){
-   let state=core.request("network.tun.disable",json!({}),Duration::from_secs(50)).await?;if state["cleanup_complete"]!=true{return Err(Error::new("RECOVERY_PENDING","Core TUN cleanup is incomplete"))};self.tun_engaged.store(false,Ordering::SeqCst);return Ok(())
+   let state=core.request("network.tun.disable",json!({}),Duration::from_secs(50)).await?;
+   if !tun_withdrawn(&state) {
+    self.tun_engaged.store(true,Ordering::SeqCst);
+    return Err(Error::new("RECOVERY_PENDING","上一次 TUN 清理尚未完成，请稍后再开启"));
+   }
+   self.tun_engaged.store(false,Ordering::SeqCst);return Ok(())
   }}
   if self.tun_engaged.load(Ordering::SeqCst){let state=call(ServiceRequest::Status).await?;if state.pointer("/core_tun_recovery/cleanup_complete")!=Some(&Value::Bool(true)){return Err(Error::new("RECOVERY_PENDING","Service must finish exact-exit core TUN recovery"))}}
   self.tun_engaged.store(false,Ordering::SeqCst);Ok(())
@@ -85,10 +87,19 @@ impl NetworkController {
    if let Some(e)=self.monitor_once().await{feedback(e);}}
  }
  pub async fn startup_tun(&self,control:&tokio::sync::Mutex<()>,quitting:&std::sync::atomic::AtomicBool,app_restarting:&std::sync::atomic::AtomicBool)->Result<NetworkStatus>{
-  self.tun_attempt.fetch_add(1,Ordering::SeqCst);
+  let attempt=self.tun_attempt.fetch_add(1,Ordering::SeqCst).wrapping_add(1);
   security::require_installed()?;
   let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
-  let pre=match core.begin_startup_elevation().await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover)){
+  let launch=core.begin_startup_elevation().await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover));
+  let _control=control.lock().await;
+  let _lock=self.operation.lock().await;
+  // UAC ran outside both locks. A later explicit switch owns the intent,
+  // even if this earlier launch is only now returning an error.
+  if self.tun_attempt.load(Ordering::SeqCst)!=attempt {
+   if let Ok(Some((next,lease)))=launch{let _=next.terminate(Duration::from_secs(5)).await;super::elevated::abort(&lease).await;}
+   return self.status_unlocked().await;
+  }
+  let pre=match launch{
    Ok(p)=>p,
    Err(e)=>{
     self.tun_failure(Phase::ExplicitEnable,&e,Stage::EnablePrepare);
@@ -96,23 +107,19 @@ impl NetworkController {
     return Err(e);
    }
   };
-  let _control=control.lock().await;
-  let _lock=self.operation.lock().await;
-  if quitting.load(Ordering::SeqCst)||app_restarting.load(Ordering::SeqCst){
+  let admission=async {
+   if quitting.load(Ordering::SeqCst)||app_restarting.load(Ordering::SeqCst){return Err(Error::new("CORE_BUSY","Application is quitting or restarting"));}
+   self.ensure_core_mutation_settled().await?;
+   self.before_tun_enable_unlocked().await
+  }.await;
+  if !matches!(admission,Ok(true)){
    if let Some((next,lease))=pre{let _=next.terminate(Duration::from_secs(5)).await;super::elevated::abort(&lease).await;}
-   return Err(Error::new("CORE_BUSY","Application is quitting or restarting"));
-  }
-  self.ensure_core_mutation_settled().await?;
-  if self.desired_tun.load(Ordering::SeqCst)&&self.tun_engaged.load(Ordering::SeqCst)&&!self.tun_safety_stop.load(Ordering::SeqCst){
-   if let Some((next,lease))=pre{let _=next.terminate(Duration::from_secs(5)).await;super::elevated::abort(&lease).await;}
+   admission?;
    return self.status_unlocked().await;
   }
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
   self.desired_tun.store(true,Ordering::SeqCst);self.tun_safety_stop.store(false,Ordering::SeqCst);
   let result=async{
-   if core.elevated(){let s=core.request("network.tun.status",json!({}),Duration::from_secs(5)).await?;
-    if s["cleanup_pending"]==true {self.tun_recover_owned_unlocked().await?;}
-   }
    let intent=if core.elevated(){None}else{super::proxy::handover_intent()?};
    let attempted=std::sync::atomic::AtomicBool::new(false);
    let elevated=core.finish_startup_elevation(pre,|next,epoch|{attempted.store(true,Ordering::SeqCst);let mut owned=self.watchdog.lock().unwrap();if let Some(child)=owned.as_mut(){if matches!(child.try_wait(),Ok(None)){super::watchdog::rebind(child,next.pid(),next.creation_stamp(),epoch)?;}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}}else if intent.is_some(){return Err(Error::new("WATCHDOG_EXITED","System proxy recovery monitor is unavailable"));}Ok(())}).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover));

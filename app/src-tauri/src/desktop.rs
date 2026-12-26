@@ -29,6 +29,7 @@ pub(super) struct Host {
     core_error: Error,
     network: Arc<NetworkController>,
     pub(super) lifecycle: LifecycleFlags,
+    quit_check: std::sync::Mutex<QuitCheck>,
     pub(super) update_listener_stop: Arc<AtomicBool>,
     events: Arc<std::sync::Mutex<crate::safe_log::Ring>>,
     settings: std::sync::Mutex<crate::preferences::DesktopPreferences>,
@@ -190,19 +191,19 @@ fn update_state(app: tauri::AppHandle) -> software_updates::View {
 }
 #[tauri::command]
 fn update_check(app: tauri::AppHandle) -> Result<()> {
-    software_updates::check(app)
+    software_updates::check(app, true)
 }
 #[tauri::command]
-fn update_download(app: tauri::AppHandle, offer: String) -> Result<()> {
-    software_updates::download(app, offer)
+fn update_download(app: tauri::AppHandle, offer: String, task_id: Option<String>) -> Result<String> {
+    software_updates::download(app, offer, task_id.as_deref())
 }
 #[tauri::command]
-fn update_install(app: tauri::AppHandle, offer: String) -> Result<()> {
-    software_updates::install(&app, &offer)
+fn update_install(app: tauri::AppHandle, offer: String, task_id: Option<String>, automatic: Option<bool>) -> Result<String> {
+    software_updates::install(&app, &offer, task_id.as_deref(), automatic.unwrap_or(false))
 }
 #[tauri::command]
-fn update_cancel(app: tauri::AppHandle, offer: String) -> Result<()> {
-    software_updates::cancel(&app, &offer)
+fn update_cancel(app: tauri::AppHandle, offer: String, task_id: Option<String>) -> Result<()> {
+    software_updates::cancel(&app, &offer, task_id.as_deref())
 }
 #[tauri::command]
 async fn update_settings(app: tauri::AppHandle, auto_check: bool) -> Result<()> {
@@ -489,7 +490,7 @@ pub(super) fn tray_select_native(app: &tauri::AppHandle, revision: String, id: S
             return Ok(());
         }
         if id == "quit" {
-            quit(app.clone());
+            request_quit(app.clone());
             return Ok(());
         }
         if state.tray_native_busy() {
@@ -632,10 +633,8 @@ fn handle_hotkey_action(app: tauri::AppHandle, action: crate::hotkeys::HotkeyAct
                         return;
                     }
                 },
-                HotkeyAction::ToggleTun => match state.network.status().await {
-                    Ok(status) => crate::tray_controls::Action::Tun {
-                        enabled: !(status.tun.intent || status.tun.enabled),
-                    },
+                HotkeyAction::ToggleTun => match state.network.status().await.and_then(|s| s.tun.tun_toggle_target()) {
+                    Ok(enabled) => crate::tray_controls::Action::Tun { enabled },
                     Err(e) => {
                         tray_feedback(&app, e);
                         return;
@@ -1162,7 +1161,7 @@ fn build_main_window(
                 if a.state::<Host>().settings.lock().unwrap().close_action
                     == crate::preferences::CloseAction::Quit
                 {
-                    quit(a.clone());
+                    request_quit(a.clone());
                 } else {
                     let _ = close_to_tray(&a);
                 }
@@ -1420,9 +1419,8 @@ async fn execute_toggle_proxy_headless(app: &tauri::AppHandle, state: &Host) {
 async fn execute_toggle_tun_headless(app: &tauri::AppHandle, state: &Host) {
     let outcome: Result<bool> = {
         let _control = state.control.lock().await;
-        match state.network.status().await {
-            Ok(status) => {
-                let target = !(status.tun.intent || status.tun.enabled);
+        match state.network.status().await.and_then(|s| s.tun.tun_toggle_target()) {
+            Ok(target) => {
                 apply_tun_set_locked(app, state, target)
                     .await
                     .map(|()| target)
@@ -1456,6 +1454,10 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
             apply_tun_set_locked(&app, &state, *enabled).await
         }
         Action::RestartCore => restart_kernel(&app, &state).await,
+        // A window created since headless dispatch must check its own session.
+        Action::RestartApp if app.get_webview_window("main").is_some() => {
+            Err(Error::new("CORE_BUSY", "主窗口已打开，请重新选择重启应用"))
+        }
         Action::RestartApp => restart_app(app.clone()),
         Action::CopyProxyEnv { shell } => {
             let (http_port, socks_port) = {
@@ -1467,7 +1469,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
                 .and_then(|cmd| crate::tray_controls::set_clipboard_text(&cmd))
         }
         Action::Quit => {
-            quit(app.clone());
+            request_quit(app.clone());
             Ok(())
         }
         Action::Mode { mode } => apply_headless_document_change(&app, &state, |doc| {
@@ -1704,22 +1706,84 @@ fn restart_app(app: tauri::AppHandle) -> Result<()> {
     Ok(())
 }
 
+enum QuitCheck {
+    Idle,
+    Waiting(String),
+    Emergency,
+}
+
+#[derive(serde::Deserialize)]
+struct QuitReply {
+    request: String,
+    approved: bool,
+}
+
+// Normal user exits ask the live document session. Do not acquire control,
+// change lifecycle flags, or hold a Rust lock while waiting for the WebView.
+fn request_quit(app: tauri::AppHandle) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let state = app.state::<Host>();
+    if state.lifecycle.quitting.load(Ordering::SeqCst) { return; }
+    if app.get_webview_window("main").is_none() {
+        quit(app);
+        return;
+    }
+    let request = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
+    {
+        let mut check = state.quit_check.lock().unwrap();
+        if !matches!(*check, QuitCheck::Idle) { return; }
+        *check = QuitCheck::Waiting(request.clone());
+    }
+    let sent = app.emit_to("main", "quit-requested", &request).is_ok();
+    tauri::async_runtime::spawn(async move {
+        if sent { tokio::time::sleep(Duration::from_secs(3)).await; }
+        let state = app.state::<Host>();
+        {
+            let mut check = state.quit_check.lock().unwrap();
+            if !matches!(&*check, QuitCheck::Waiting(id) if id == &request) { return; }
+            // Invalidate late replies before offering independent native recovery.
+            *check = QuitCheck::Emergency;
+        }
+        let confirmed = !state.lifecycle.quitting.load(Ordering::SeqCst)
+            && tauri::async_runtime::spawn_blocking(confirm_emergency_quit).await.unwrap_or(false);
+        *state.quit_check.lock().unwrap() = QuitCheck::Idle;
+        if confirmed { quit(app); }
+    });
+}
+
+fn confirm_emergency_quit() -> bool {
+    use crate::windows::identity::wide;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let message = wide("主窗口未响应，无法检查配置草稿。仍要恢复网络并退出 Kat 吗？\n未保存的更改将丢失。选择“否”可取消退出。");
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), message.as_ptr(), wide("退出 Kat").as_ptr(),
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES
+    }
+}
+
+// Native teardown remains independent of renderer responsiveness, including
+// RunEvent::ExitRequested and the explicitly confirmed emergency path.
 fn quit(app: tauri::AppHandle) {
     let state = app.state::<Host>();
     match state.lifecycle.begin_quit() {
         QuitAdmission::ShowMainBlocked => {
+            let _ = app.emit_to("main", "quit-cancelled", ());
             show_main(&app);
             return;
         }
         QuitAdmission::AlreadyQuitting => return,
         QuitAdmission::Admitted => {}
     }
-    save_window_now(&app);
+    // Emergency admission may run on a worker. Queue geometry capture on the
+    // UI thread without making network restoration wait for a window reply.
+    let save = app.clone();
+    let _ = app.run_on_main_thread(move || save_window_now(&save));
     tauri::async_runtime::spawn(async move {
         let state = app.state::<Host>();
         let _control = state.control.lock().await;
         if state.lifecycle.app_restarting.load(Ordering::SeqCst) {
             state.lifecycle.quitting.store(false, Ordering::SeqCst);
+            let _ = app.emit_to("main", "quit-cancelled", ());
             return;
         }
         let result = crate::lifecycle::quit(state.network.as_ref()).await;
@@ -1734,6 +1798,7 @@ fn quit(app: tauri::AppHandle) {
         );
         if let Err(e) = result {
             state.lifecycle.quitting.store(false, Ordering::SeqCst);
+            let _ = app.emit_to("main", "quit-cancelled", ());
             let _ = app.emit(
                 "network-recovery-required",
                 crate::tun_diagnostics::safe_event(&e),
@@ -1751,7 +1816,7 @@ fn quit(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn window_action(app: tauri::AppHandle, action: String) -> Result<Option<crate::acrylic::Snapshot>> {
+fn window_action(app: tauri::AppHandle, action: String, quit_reply: Option<QuitReply>) -> Result<Option<crate::acrylic::Snapshot>> {
     let w = app
         .get_webview_window("main")
         .ok_or_else(|| Error::new("WINDOW_MISSING", "主窗口当前不可用"))?;
@@ -1789,7 +1854,7 @@ fn window_action(app: tauri::AppHandle, action: String) -> Result<Option<crate::
             if app.state::<Host>().settings.lock().unwrap().close_action
                 == crate::preferences::CloseAction::Quit
             {
-                quit(app.clone());
+                request_quit(app.clone());
                 return Ok(None);
             } else {
                 close_to_tray(&app)
@@ -1816,7 +1881,19 @@ fn window_action(app: tauri::AppHandle, action: String) -> Result<Option<crate::
             return Ok(None);
         }
         "quit" => {
-            quit(app);
+            if let Some(reply) = quit_reply {
+                {
+                    let state = app.state::<Host>();
+                    let mut check = state.quit_check.lock().unwrap();
+                    if !matches!(&*check, QuitCheck::Waiting(id) if id == &reply.request) {
+                        return Err(Error::new("CORE_BUSY", "退出请求已过期，请重新确认"));
+                    }
+                    *check = QuitCheck::Idle;
+                }
+                if reply.approved { quit(app); } else { show_main(&app); }
+            } else {
+                request_quit(app);
+            }
             return Ok(None);
         }
         "restart-app" => return restart_app(app).map(|_| None),
@@ -1891,7 +1968,8 @@ pub fn run() {
             };
             let workspace = app.path().app_local_data_dir()?;
             let store = crate::user_store::Store::new(workspace.clone())?;
-            app.manage(software_updates::State::new(&store)?);
+            let (updates, startup_confirmation) = software_updates::State::new(&store)?;
+            app.manage(updates);
             let loaded = crate::preferences::load(&store);
             let settings_error = loaded.as_ref().err().cloned();
             let settings = loaded.unwrap_or_default();
@@ -2026,6 +2104,7 @@ pub fn run() {
                 core_error,
                 network,
                 lifecycle: LifecycleFlags::new(),
+                quit_check: std::sync::Mutex::new(QuitCheck::Idle),
                 update_listener_stop: Arc::new(AtomicBool::new(false)),
                 events,
                 settings: std::sync::Mutex::new(settings.clone()),
@@ -2151,7 +2230,11 @@ pub fn run() {
                     Err(state.core_error.clone())
                 };
                 let need_tun = matches!(result, Ok(true));
-                if !need_tun {
+                if need_tun {
+                    // Publish under control so a later explicit OFF can cancel even
+                    // while we are waiting for window readiness or install health.
+                    software_updates::set_startup_tun_pending(&a, true);
+                } else {
                     state.record(crate::safe_log::HostEvent::Startup, &result);
                 }
                 drop(_control);
@@ -2165,10 +2248,7 @@ pub fn run() {
                     show_main(&a);
                 }
                 let _ = a.emit("network-changed", ());
-                if need_tun {
-                    software_updates::set_startup_tun_pending(&a, true);
-                }
-                let _ = software_updates::confirm_install(a.clone());
+                let _ = software_updates::confirm_install(a.clone(), startup_confirmation);
             });
             if installed_handoff {
                 refresh_shell_icons();

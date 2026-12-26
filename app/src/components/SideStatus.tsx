@@ -1,42 +1,73 @@
 import { memo, useId } from 'react';
 import { Icon } from './Icon';
 import { tip } from './Tooltip';
-import { showBytes, showUptime, showRate } from '../client/display';
-import { stateLabel } from '../client/types';
-import type { Client } from '../client/useClient';
+import { showBytes, showRate } from '../client/display';
+import { stateLabel, type SpeedSample } from '../client/types';
+import { RATE_BEAT_MS, type Client } from '../client/useClient';
 
-const SPARK_W = 168;
-const SPARK_H = 30;
-const SPARK_POINTS = 36;
+const W = 180;
+const AXIS = 27;
+const SPAN_MS = 44 * RATE_BEAT_MS;
 
-function sparkPath(values: number[], maxVal: number): { line: string; area: string } {
-  const n = values.length;
-  if (n < 2) {
-    const y = SPARK_H - 2;
-    return { line: `M0,${y} L${SPARK_W},${y}`, area: `M0,${y} L${SPARK_W},${y} L${SPARK_W},${SPARK_H} L0,${SPARK_H} Z` };
-  }
-  const padT = 3;
-  const padB = 2;
-  const ih = SPARK_H - padT - padB;
-  const pts = values.map((v, i) => {
-    const x = (i / (n - 1)) * SPARK_W;
-    const ratio = maxVal > 0 ? Math.max(0, Math.min(1, v / maxVal)) : 0;
-    const y = padT + (1 - ratio) * ih;
-    return [Number(x.toFixed(1)), Number(y.toFixed(1))] as const;
+/** Use actual timestamps. Do not connect a pause, a sleep or a restarted core
+ * across the chart as though it had been continuously sampled. */
+function trace(samples: SpeedSample[], now: number, key: 'down' | 'up', height: number) {
+  const peak = Math.max(64 * 1024, ...samples.map(s => s[key]));
+  let line = '', fill = '', part = '', from = 0, px = 0, py = 0;
+  const finish = () => {
+    if (!part) return;
+    line += part;
+    fill += `${part}L${px.toFixed(1)},${AXIS}L${from.toFixed(1)},${AXIS}Z`;
+  };
+  samples.forEach((s, i) => {
+    const x = W * (1 - (now - s.at) / SPAN_MS);
+    const y = AXIS - height * s[key] / peak;
+    if (!i || (s.from != null ? s.from > samples[i - 1].at : s.at - samples[i - 1].at > RATE_BEAT_MS * 1.25)) {
+      finish();
+      from = Math.max(0, W * (1 - (now - (s.from ?? s.at)) / SPAN_MS));
+      part = `M${from.toFixed(1)},${y.toFixed(1)}L${x.toFixed(1)},${y.toFixed(1)}`;
+    } else {
+      const mid = ((px + x) / 2).toFixed(1);
+      part += `C${mid},${py.toFixed(1)} ${mid},${y.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}`;
+    }
+    px = x;
+    py = y;
   });
-  let d = `M${pts[0][0]},${pts[0][1]}`;
-  for (let i = 1; i < pts.length; i++) {
-    const [x0, y0] = pts[i - 1];
-    const [x1, y1] = pts[i];
-    const cx = Number(((x0 + x1) / 2).toFixed(1));
-    d += ` C${cx},${y0} ${cx},${y1} ${x1},${y1}`;
-  }
-  const area = `${d} L${SPARK_W},${SPARK_H} L0,${SPARK_H} Z`;
-  return { line: d, area };
+  finish();
+  return { line, fill };
+}
+
+function RateCurve({ samples, now }: { samples: SpeedSample[]; now: number }) {
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const recent = samples.filter(s => s.at >= now - SPAN_MS && s.at <= now);
+  const down = trace(recent, now, 'down', 24);
+  const up = trace(recent, now, 'up', -11);
+  return (
+    <svg className="ss-curve" viewBox={`0 0 ${W} 40`} preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={id + 'd'} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="var(--down)" stopOpacity="0.42" />
+          <stop offset="1" stopColor="var(--down)" stopOpacity="0.04" />
+        </linearGradient>
+        <linearGradient id={id + 'u'} x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0" stopColor="var(--up)" stopOpacity="0.36" />
+          <stop offset="1" stopColor="var(--up)" stopOpacity="0.04" />
+        </linearGradient>
+      </defs>
+      <line x1="0" x2={W} y1={AXIS} y2={AXIS} />
+      {recent.length > 1 && (
+        <>
+          <path className="is-fill" d={down.fill} style={{ fill: `url(#${id}d)` }} />
+          <path className="is-fill" d={up.fill} style={{ fill: `url(#${id}u)` }} />
+          <path className="is-down" d={down.line} />
+          <path className="is-up" d={up.line} />
+        </>
+      )}
+    </svg>
+  );
 }
 
 export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
-  const gradId = 'ss-grad-' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const s = c.status;
   const state = s?.runtime.state;
   const running = state === 'running';
@@ -46,18 +77,10 @@ export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
   const unreachable = !starting && c.coreUnreachable;
   const faulted = !starting && (unreachable || state === 'error');
   const stopped = !starting && !faulted && state !== 'running';
-  const label = starting ? '重启中…' : unreachable ? '无法连接内核' : faulted ? '内核错误' : stopped ? '已停止' : stateLabel(state);
+  const label = starting ? '重启中…' : unreachable ? '内核未响应' : faulted ? '内核错误' : stopped ? '已停止' : c.rateStale ? '速率已过期' : stateLabel(state);
   const reason = unreachable ? c.statusError || c.error : '';
   const disabled = !c.hasHost || starting;
-  const uptime = running ? showUptime(s?.runtime.uptime_ms) : '—';
   const memory = running ? showBytes(s?.runtime.memory_bytes) : '—';
-
-  const recent = running ? c.samples.slice(-SPARK_POINTS) : [];
-  const downVals = recent.map((x) => Math.max(0, x.down || 0));
-  const upVals = recent.map((x) => Math.max(0, x.up || 0));
-  const peak = Math.max(64 * 1024, ...downVals, ...upVals);
-  const downGeom = sparkPath(downVals, peak);
-  const upGeom = sparkPath(upVals, peak);
 
   return (
     <section
@@ -65,43 +88,15 @@ export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
       data-state={starting ? 'starting' : faulted ? 'error' : stopped ? 'stopped' : state ?? 'stopped'}
       aria-label={'内核：' + label + (reason ? '（' + reason + '）' : '')}
     >
-      <div className="ss-capsule" {...(reason ? tip(reason) : {})}>
-        <div className="ss-l1">
-          <i className="ss-dot" />
-          <span className="ss-state">{label}</span>
-          <span className="ss-uptime num">{uptime}</span>
-        </div>
-
-        <div className="ss-spark" aria-hidden="true">
-          <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} preserveAspectRatio="none">
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--down)" stopOpacity="0.24" />
-                <stop offset="100%" stopColor="var(--down)" stopOpacity="0.01" />
-              </linearGradient>
-            </defs>
-            {running && downVals.length >= 2 && (
-              <>
-                <path className="ss-spark-area" d={downGeom.area} fill={`url(#${gradId})`} />
-                <path className="ss-spark-up" d={upGeom.line} />
-                <path className="ss-spark-down" d={downGeom.line} />
-              </>
-            )}
-            {(!running || downVals.length < 2) && (
-              <line className="ss-spark-idle" x1="0" y1={SPARK_H - 2} x2={SPARK_W} y2={SPARK_H - 2} />
-            )}
-          </svg>
-        </div>
-
-        <div className="ss-l2 num">
-          <span className="down"><i aria-hidden="true">↓</i>{running ? showRate(s?.traffic.down_rate) : '—'}</span>
-          <span className="up"><i aria-hidden="true">↑</i>{running ? showRate(s?.traffic.up_rate) : '—'}</span>
-        </div>
-
-        <div className="ss-l3 num">
-          <span className="ss-mem-label">内存占用</span>
-          <span className="ss-mem-val">{memory}</span>
-        </div>
+      <div className="ss-line" {...(reason ? tip(reason) : {})}>
+        <i className="ss-dot" />
+        <span className="ss-state">{label}</span>
+        <span className="ss-mem num">{memory}</span>
+      </div>
+      <RateCurve now={c.rateAt} samples={running ? c.speedHistory?.fine ?? [] : []} />
+      <div className="ss-rates num">
+        <span className="is-down"><i aria-hidden="true">↓</i>{running ? showRate(s?.traffic.down_rate) : '—'}</span>
+        <span className="is-up"><i aria-hidden="true">↑</i>{running ? showRate(s?.traffic.up_rate) : '—'}</span>
       </div>
       <button
         type="button"

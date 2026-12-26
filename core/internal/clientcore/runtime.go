@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"github.com/shui1iao/Kat/internal/clientegress"
@@ -103,6 +102,7 @@ type Host struct {
 	probes                   map[string]kernel.ProbeResult
 	history                  history
 	speed                    speedHistory
+	speedTicker              *time.Ticker
 	cancel                   context.CancelFunc
 	done                     chan struct{}
 	localReady               bool
@@ -258,15 +258,18 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 		release()
 		return nil, errors.New("cannot read client document")
 	}
-	histDone := make(chan error, 1)
+	histDone := make(chan struct{})
 	go func() {
 		h.loadSpeedHistory()
 		h.loadMemoryTrend(time.Now())
-		histDone <- h.loadHistory()
+		// Statistics are optional. loadHistory retains any error as a write
+		// barrier; do not block a usable workspace on a damaged statistics file.
+		_ = h.loadHistory()
+		close(histDone)
 	}()
 	var de *Error
 	h.doc, de = parseDocument(string(b), workspace, format)
-	histErr := <-histDone
+	<-histDone
 	if de != nil {
 		release()
 		return nil, de
@@ -308,15 +311,12 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 			release()
 			return nil, err
 		}
-		histErr = h.loadHistory()
-	}
-	if histErr != nil {
-		release()
-		return nil, errors.New("cannot read traffic history")
 	}
 	h.publishFastSnapshotLocked()
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancel = cancel
+	h.speedTicker = time.NewTicker(speedInterval)
+	h.speedTicker.Stop()
 	go h.sampleLoop(ctx)
 	return h, nil
 }
@@ -347,8 +347,6 @@ func (h *Host) Validate(text string, formats ...DocumentFormat) *Error {
 func (h *Host) validateDocument(text string, formats ...DocumentFormat) (any, *Error) {
 	h.mu.Lock()
 	format := h.requestedFormatLocked(formats)
-	h.mu.Unlock()
-	h.mu.Lock()
 	delta := legacyDelta(h.doc, document{text: text, format: format})
 	h.mu.Unlock()
 	if delta != nil {
@@ -362,6 +360,14 @@ func (h *Host) validateDocument(text string, formats ...DocumentFormat) (any, *E
 	defer h.mu.Unlock()
 	if e := legacyDelta(h.doc, d); e != nil {
 		return nil, e
+	}
+	// The desktop validates both the currently accepted document and its
+	// replacement before touching network state. A canceled preview must not
+	// invalidate the accepted baseline, even if the two were byte-identical.
+	if text != h.doc.text || format != h.doc.format {
+		if _, err := h.subscriptionCandidateLocked(text, format); err != nil {
+			return nil, err
+		}
 	}
 	return d.validation(), nil
 }
@@ -377,23 +383,21 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if ctx.Err() != nil {
 		return nil, requestCanceled()
 	}
-	if h.expiredFullTexts[sha256.Sum256([]byte(text))] {
-		return nil, fail("candidate_expired", "subscription", "候选已失效，请重新预览")
-	}
-	for _, pending := range h.fullCandidates {
-		if pending.Text == text {
-			h.fullPending = pending
-			break
-		}
-	}
-	if h.fullPending != nil && text == h.fullPending.Text && (h.doc.text != h.fullPending.Base || h.doc.format != h.fullPending.Format || time.Since(h.fullPending.Created) > 30*time.Minute) {
-		return nil, fail("candidate_expired", "subscription", "候选已失效，请重新预览")
+	pending, candidateErr := h.subscriptionCandidateLocked(text, h.requestedFormatLocked(formats))
+	if candidateErr != nil {
+		return nil, candidateErr
 	}
 	pendingID := ""
 	isDownload := false
-	if h.fullPending != nil && h.fullPending.Text == text {
-		pendingID = h.fullPending.ID
-		isDownload = h.fullPending.Refresh
+	if pending != nil {
+		if pending.activation != nil {
+			original := *pending.activation
+			if e := h.prepareSubscriptionActivation(&original, h.doc.config); e != nil {
+				return nil, e
+			}
+		}
+		pendingID = pending.ID
+		isDownload = pending.Refresh
 	}
 	var applyFailure *Error
 	defer func() {
@@ -415,7 +419,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		return nil, e
 	}
 	selection := pendingID == "" && selectionOnly(h.doc, d)
-	if !(h.fullPending != nil && h.fullPending.Text == text) {
+	if pending == nil {
 		normalized, err := recordSubscriptionEdits(h.doc, d)
 		if err != nil {
 			return nil, fail("subscription_conflict", "subscriptions", "Cannot record local subscription changes")
@@ -428,7 +432,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		}
 	}
 
-	refresh := h.fullPending != nil && h.fullPending.Text == text
+	refresh := pending != nil
 	priorProbes := map[string]kernel.ProbeResult{}
 	if refresh {
 		for name, p := range h.probes {
@@ -733,9 +737,9 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	}
 	previous := h.doc
 	acceptedDir := ""
-	isSubscription := h.fullPending != nil && h.fullPending.Text == text
-	if h.fullPending != nil && h.fullPending.Text == text {
-		acceptedDir = h.fullPending.Dir
+	isSubscription := pending != nil
+	if pending != nil {
+		acceptedDir = pending.Dir
 	}
 	h.doc = d
 	h.publishFastSnapshotLocked()
@@ -750,13 +754,15 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if pendingID != "" && isDownload {
 		h.recordSubscriptionStatusLocked(pendingID, nil)
 	}
-	if h.fullPending != nil && h.fullPending.Text == text {
+	if pending != nil {
 		for id, p := range h.fullCandidates {
-			if p == h.fullPending {
+			if p == pending {
 				delete(h.fullCandidates, id)
 			}
 		}
-		h.fullPending = nil
+		if h.fullPending == pending {
+			h.fullPending = nil
+		}
 	}
 	h.pruneStaleCandidatesLocked(acceptedDir)
 	if applied {
@@ -839,6 +845,9 @@ func (h *Host) startLocked() *Error {
 	h.resetManualLocked()
 	h.history.resetBaseline()
 	h.speed.resetBaseline()
+	h.sampleSpeedLocked(time.Now())
+	h.speedTicker.Reset(speedInterval)
+	h.sampleMemoryLocked(time.Now())
 	h.state = "running"
 	b.start()
 	if m != nil {
@@ -893,7 +902,11 @@ func (h *Host) stopWithDrainLocked(drain time.Duration, allowTimeout bool) *Erro
 	ctx, cancel := context.WithTimeout(context.Background(), drain)
 	defer cancel()
 	e := h.server.Close(ctx)
-	h.sampleLocked(time.Now())
+	h.speedTicker.Stop()
+	now := time.Now()
+	h.sampleSpeedLocked(now)
+	h.sampleLocked(now)
+	_ = h.saveHistory()
 	h.server = nil
 	h.speed.resetBaseline()
 	if h.speed.dirty {
@@ -958,7 +971,7 @@ func (h *Host) Close() error {
 	if he := h.saveHistory(); he != nil && e == nil {
 		e = fail("history_save_failed", "traffic", "Cannot save history")
 	}
-	_ = h.saveSpeedHistory(true)
+	_ = h.saveSpeedHistory(false)
 	if h.release != nil {
 		if rows := h.trend.pending(time.Now(), true); rows != nil {
 			_ = h.persistMemoryTrend(rows)

@@ -10,7 +10,7 @@ export function PolicyReveal({ open, children }: { open: boolean; children: Reac
     }
     const timer = setTimeout(
       () => setRetained(false),
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 230,
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 340,
     );
     return () => clearTimeout(timer);
   }, [open]);

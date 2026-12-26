@@ -30,7 +30,7 @@ func (s *Server) ClientApplySelections(ctx context.Context, changes []GroupConfi
 				break
 			}
 		}
-		if target == nil {
+		if target == nil || target.Type() != gc.Type {
 			return fmt.Errorf("group unavailable")
 		}
 		member := gc.Fixed

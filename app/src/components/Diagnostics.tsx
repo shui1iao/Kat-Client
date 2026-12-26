@@ -1,8 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { KTag } from './labels';
-import {Card, Empty, SearchInput, Segmented, Select } from './ui';
+import { MenuField, PageBarFill, type PageBarSlots } from './PageBar';
+import { Icon } from './Icon';
+import { Card, Empty, SearchInput, Select } from './ui';
 import { LocalError } from './Editors';
 import { host } from '../client/ipc';
 import { normalizeDiagnostics } from '../client/normalize';
@@ -15,11 +17,11 @@ import type { Client } from '../client/useClient';
 export function Diagnostics({
   c,
   part = 'all',
-  tabs,
+  slots = null,
 }: {
   c: Client;
   part?: 'all' | 'summary' | 'events';
-  tabs?: ReactNode;
+  slots?: PageBarSlots | null;
 }) {
   const showSummary = part !== 'events';
   const showEvents = part !== 'summary';
@@ -80,70 +82,48 @@ export function Diagnostics({
       await host<SaveReply>('diagnostics_export');
     });
 
-  const eventHead = (
-    <header className="table-toolbar">
-      {tabs}
-      <SearchInput value={search} onChange={setSearch} placeholder="搜索事件 / 诊断码" ariaLabel="搜索日志事件" />
-      <Segmented
-        role="radiogroup"
-        ariaLabel="日志等级筛选"
-        value={level}
-        onChange={setLevel}
-        options={(['all', 'info', 'warn', 'error', 'debug'] as const).map((l) => ({
-          value: l,
-          label: l === 'all' ? '全部' : l,
-          tone: l === 'error' ? 'bad' : l === 'warn' ? 'warn' : undefined,
-        }))}
-      />
-      <span className="sp" />
-      <span className="muted num toolbar-count">{events.length} 条</span>
-      <button
-        type="button"
-        className="btn sm"
-        disabled={!c.hasHost || c.busy.has('diagnostics')}
-        onClick={() => void refresh()}
-      >
-        刷新诊断
-      </button>
-      <button
-        type="button"
-        className="btn sm"
-        disabled={!c.hasHost || c.busy.has('diagnostic-export')}
-        onClick={() => void exported()}
-      >
-        导出诊断
-      </button>
-    </header>
+  const eventBar = (
+    <PageBarFill
+      slots={slots}
+      search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索日志事件" />}
+      filtered={level !== 'all'}
+      menu={
+        <>
+          <MenuField label="等级">
+            <Select
+              ariaLabel="日志等级筛选"
+              value={level}
+              onChange={setLevel}
+              options={['all', 'info', 'warn', 'error', 'debug'].map((l) => ({ value: l, label: l === 'all' ? '全部' : l }))}
+            />
+          </MenuField>
+          <button
+            type="button"
+            className="btn"
+            disabled={!c.hasHost || c.busy.has('diagnostics')}
+            onClick={() => void refresh()}
+          >
+            <Icon name="refresh" size={14} />
+            刷新诊断
+          </button>
+        </>
+      }
+      action={
+        <button
+          type="button"
+          className="btn"
+          disabled={!c.hasHost || c.busy.has('diagnostic-export')}
+          onClick={() => void exported()}
+        >
+          <Icon name="download" size={14} />
+          导出诊断
+        </button>
+      }
+    />
   );
 
-  return (
-    <Card
-      title={part === 'events' ? undefined : part === 'summary' ? '日志保留与诊断包' : '诊断与日志'}
-      className={'diagnostics-card' + (part === 'events' ? ' table-card events-card' : '')}
-      extra={
-        part === 'events' ? undefined : (
-          <div className="row-actions">
-            <button
-              type="button"
-              className="btn sm"
-              disabled={!c.hasHost || c.busy.has('diagnostics')}
-              onClick={() => void refresh()}
-            >
-              刷新诊断
-            </button>
-            <button
-              type="button"
-              className="btn sm primary"
-              disabled={!c.hasHost || c.busy.has('diagnostic-export')}
-              onClick={() => void exported()}
-            >
-              导出诊断文件
-            </button>
-          </div>
-        )
-      }
-    >
-      {part === 'events' && eventHead}
+  const body = (
+    <>
       <LocalError text={error} inset={part === 'events'} />
 
       {showSummary && (
@@ -286,6 +266,36 @@ export function Diagnostics({
           !error && <Empty>{c.hasHost ? (c.busy.has('diagnostics') ? '加载中…' : '无诊断数据') : '未连接'}</Empty>
         )
       )}
+    </>
+  );
+
+  if (part === 'events') return <>{eventBar}{body}</>;
+  return (
+    <Card
+      title={part === 'summary' ? '日志保留与诊断包' : '诊断与日志'}
+      className="diagnostics-card"
+      extra={
+          <div className="row-actions">
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!c.hasHost || c.busy.has('diagnostics')}
+              onClick={() => void refresh()}
+            >
+              刷新诊断
+            </button>
+            <button
+              type="button"
+              className="btn sm primary"
+              disabled={!c.hasHost || c.busy.has('diagnostic-export')}
+              onClick={() => void exported()}
+            >
+              导出诊断文件
+            </button>
+          </div>
+      }
+    >
+      {body}
     </Card>
   );
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isValidIPv6, splitHostPort, formatHostPort } from '../src/lib/netAddr.ts';
+import { visibleRowRange } from '../src/lib/virtualRows.ts';
 import { flowRuleValues } from '../src/client/flowRule.ts';
 import { parseDnsQueryInput } from '../src/client/dnsInput.ts';
 import {
@@ -200,11 +201,18 @@ test('[FE-P1-1 / FE-P1-2 / FE-P2-1 / FE-P3-1] virtual scroll drag keep-alive, of
 
   const connSrc = readFileSync(resolve(import.meta.dirname, '../src/pages/Connections.tsx'), 'utf8');
   assert.equal(connSrc.includes('tableRef.current.scrollTop = 0'), true);
-  assert.equal(connSrc.includes('idx * 54'), true);
+  assert.equal(connSrc.includes('idx * 52'), true);
 
-  const vRowsSrc = readFileSync(resolve(import.meta.dirname, '../src/lib/virtualRows.ts'), 'utf8');
-  assert.equal(vRowsSrc.includes('justActivated'), true);
-  assert.equal(vRowsSrc.includes('prev.scrollTop === 0 ? prev : { scrollTop: 0'), true);
+  // Remount and scroll listeners are exercised in geometry-gate.mjs. Check
+  // actual ranges here rather than a particular name for the hook's state.
+  const windowAt = (rows: number, scrollTop: number) =>
+    visibleRowRange(rows, 52, {scrollTop, viewHeight: 482}, rows > 80, 12);
+  assert.equal(windowAt(80, 6700).virtual, false);
+  assert.deepEqual(windowAt(81, 0), {virtual:true, start:0, end:22, topPad:0, bottomPad:59*52});
+  assert.equal(windowAt(240, 6700).start, 116);
+  assert.equal(windowAt(240, 0).topPad, 0);
+  assert.equal(windowAt(240, 6700).end, 150);
+  assert.equal(windowAt(81, 6700).end, 81);
 
   const probeSrc = readFileSync(resolve(import.meta.dirname, '../src/components/ProbeSettings.tsx'), 'utf8');
   assert.match(probeSrc, /draft\.reset\(\);\s*setCustom\(false\);\s*setError\(''\);/);

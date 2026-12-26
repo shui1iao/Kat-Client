@@ -54,7 +54,8 @@ func TestSpeedHistoryNonNullJSONAndPersistence(t *testing.T) {
 	}
 
 	// Round-trip save & load in an isolated temp workspace using current wall clock.
-	liveNow := time.Now().Truncate(time.Second)
+	// End exactly on a boundary: previously this test intermittently straddled two buckets.
+	liveNow := time.Now().Truncate(speedCoarseBucketSec * time.Second)
 	hLive := &Host{workspace: t.TempDir()}
 	hLive.speed.record(liveNow.Add(-2*time.Second), 0, 0)
 	hLive.speed.record(liveNow.Add(-1*time.Second), 200, 4000)
@@ -66,5 +67,56 @@ func TestSpeedHistoryNonNullJSONAndPersistence(t *testing.T) {
 	hReload.loadSpeedHistory()
 	if len(hReload.speed.fine) != 2 || len(hReload.speed.coarse) != 1 {
 		t.Fatalf("reloaded counts mismatch: fine=%d coarse=%d", len(hReload.speed.fine), len(hReload.speed.coarse))
+	}
+}
+
+func TestSpeedEdgesAndOfflineGap(t *testing.T) {
+	edge := time.Unix(1795867200, 0)
+	base := edge.Add(-500 * time.Millisecond)
+	var s speedHistory
+	s.record(base, 0, 0)
+	s.record(base.Add(200*time.Microsecond), 10, 100)
+	if len(s.fine) != 0 {
+		t.Fatal("zero-length interval")
+	}
+	end := base.Add(2 * time.Second)
+	s.record(end, 200, 2000)
+	snap := s.snapshot(end, 0)
+	if len(snap.Fine) != 1 || len(snap.Coarse) != 2 || snap.Coarse[0].From != base.UnixMilli() || snap.Coarse[0].At != edge.UnixMilli() || snap.Coarse[1].From != edge.UnixMilli() || snap.Coarse[1].At != end.UnixMilli() || snap.Coarse[1].Down != 1000 {
+		t.Fatalf("unexpected split: %+v", snap)
+	}
+	s.resetBaseline()
+	restart := edge.Add(5 * time.Second)
+	s.record(restart, 0, 0)
+	s.record(restart.Add(2*time.Second), 100, 300)
+	gapEnd := restart.Add(20001 * time.Millisecond)
+	s.record(gapEnd, 300, 500)
+	if s.latest.At != 0 {
+		t.Fatal("rate bridged offline gap")
+	}
+	s.record(gapEnd.Add(2*time.Second), 400, 700)
+	snap = s.snapshot(gapEnd.Add(2*time.Second), end.UnixMilli())
+	if len(snap.Coarse) != 2 || len(snap.Fine) != 2 || snap.Coarse[0].From != restart.UnixMilli() || snap.Coarse[1].From != gapEnd.UnixMilli() || snap.Fine[1].From != gapEnd.UnixMilli() {
+		t.Fatalf("bridged gap or non-exclusive since: %+v", snap)
+	}
+	s.record(edge, 500, 800) // Rollback: no synthetic +1ms and no old rate.
+	if s.latest.At != 0 {
+		t.Fatal("stale rate after clock rollback")
+	}
+	s.record(edge.Add(2*time.Second), 600, 900)
+	snap = s.snapshot(edge.Add(time.Minute), 0)
+	if len(snap.Fine) != 1 || len(snap.Coarse) != 2 || snap.Coarse[1].From != edge.UnixMilli() || snap.Coarse[1].At != edge.Add(2*time.Second).UnixMilli() {
+		t.Fatalf("unordered speed points: %+v", snap)
+	}
+}
+
+func TestSpeedLegacyIntervalStaysUnknown(t *testing.T) {
+	samples := filterLoadedSpeedSamples([]speedSample{{At: 1000, Down: 10}, {At: 2000, From: 2000}, {At: 3000, From: 2000}}, 0, 4000, 10)
+	if len(samples) != 2 || samples[1].From != 2000 {
+		t.Fatalf("interval filtering: %+v", samples)
+	}
+	b, err := json.Marshal(samples[0])
+	if err != nil || strings.Contains(string(b), `"from"`) {
+		t.Fatalf("fabricated legacy start: %s", b)
 	}
 }

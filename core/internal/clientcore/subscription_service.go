@@ -88,6 +88,7 @@ type subscriptionPending struct {
 	Format                 DocumentFormat
 	Refresh                bool
 	Created                time.Time
+	activation             *fullSubscription // Original inactive declaration, for commit-time verification only.
 }
 type subscriptionPreview struct {
 	Token             string         `json:"token,omitempty"`
@@ -160,8 +161,10 @@ func sourceJSON(d document) (map[string]json.RawMessage, error) {
 	return m, e
 }
 func subscriptionsOf(root map[string]json.RawMessage) ([]fullSubscription, error) {
-	var s []fullSubscription
-	if b := root["subscriptions"]; b != nil {
+	// Older native imports wrote null when replacing the last subscription.
+	// Accept that representation on input only; never marshal a nil list.
+	s := []fullSubscription{}
+	if b := root["subscriptions"]; b != nil && !bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
 		d := json.NewDecoder(bytes.NewReader(b))
 		d.DisallowUnknownFields()
 		if d.Decode(&s) != nil || len(s) > 16 {
@@ -1170,6 +1173,30 @@ var (
 	subscriptionRuleTypeRx        = regexp.MustCompile(`^[A-Z][A-Z0-9-]{0,40}$`)
 )
 
+// The document IPC carries text and format only. A new live preview can have
+// exactly the bytes of a canceled one. A tombstone must not hide that preview,
+// but stays in force once the new candidate has gone away.
+func (h *Host) subscriptionCandidateLocked(text string, format DocumentFormat) (*subscriptionPending, *Error) {
+	var latest *subscriptionPending
+	matched := false
+	for _, p := range h.fullCandidates {
+		if p.Text != text {
+			continue
+		}
+		matched = true
+		if p.Base != h.doc.text || p.Format != h.doc.format || p.Format != format || time.Since(p.Created) > 30*time.Minute {
+			continue
+		}
+		if latest == nil || p.Created.After(latest.Created) {
+			latest = p
+		}
+	}
+	if latest == nil && (matched || h.expiredFullTexts[sha256.Sum256([]byte(text))]) {
+		return nil, fail("candidate_expired", "subscription", "候选已失效，请重新预览")
+	}
+	return latest, nil
+}
+
 func (h *Host) expireFullPendingLocked(p *subscriptionPending) {
 	if h.expiredFullTexts == nil || len(h.expiredFullTexts) >= 64 {
 		h.expiredFullTexts = map[[32]byte]bool{}
@@ -1626,35 +1653,36 @@ func snapshotIsEmpty(s fullSnapshot) bool {
 	return len(s.Outbounds) == 0 && len(s.Groups) == 0 && len(s.Rules) == 0 && len(s.RuleSets) == 0 && s.Final == "" && len(s.GeoIP) == 0 && len(s.ASN) == 0
 }
 
-func (h *Host) hydrateSubscription(s *fullSubscription) {
+func snapshotCounts(s fullSnapshot) subscriptionReadCounts {
+	return subscriptionReadCounts{Outbounds: len(s.Outbounds), Groups: len(s.Groups), Rules: len(s.Rules), RuleSets: len(s.RuleSets)}
+}
+
+// Readers and refresh can work with a missing cache. Activation cannot: the
+// empty inline placeholder is not a usable profile, even if the rest of the
+// document would validate with all the previous profile's objects removed.
+func (h *Host) hydrateSubscription(s *fullSubscription) bool {
 	if s == nil {
-		return
+		return false
 	}
-	if !snapshotIsEmpty(s.Snapshot) {
-		if s.Counts == nil {
-			s.Counts = &subscriptionReadCounts{
-				Outbounds: len(s.Snapshot.Outbounds),
-				Groups:    len(s.Snapshot.Groups),
-				Rules:     len(s.Snapshot.Rules),
-				RuleSets:  len(s.Snapshot.RuleSets),
-			}
+	snap := s.Snapshot
+	if snapshotIsEmpty(snap) {
+		sf := s.SnapshotFile
+		if sf == nil || sf.Path == "" || h.resourceDir(sf.Path) == "" || safeCacheDir(filepath.Dir(sf.Path)) != nil {
+			return false
 		}
-		return
-	}
-	sf := s.SnapshotFile
-	if sf == nil || sf.Path == "" || h.resourceDir(sf.Path) == "" || safeCacheDir(filepath.Dir(sf.Path)) != nil {
-		return
-	}
-	b, err := readSubscriptionResource(sf.Path, 16<<20)
-	if err != nil {
-		return
-	}
-	sum := sha256.Sum256(b)
-	if sf.SHA256 != "" && hex.EncodeToString(sum[:]) != sf.SHA256 {
-		return
-	}
-	var snap fullSnapshot
-	if json.Unmarshal(b, &snap) == nil {
+		b, err := readSubscriptionResource(sf.Path, 16<<20)
+		if err != nil {
+			return false
+		}
+		sum := sha256.Sum256(b)
+		if sf.SHA256 != "" && hex.EncodeToString(sum[:]) != sf.SHA256 {
+			return false
+		}
+		d := json.NewDecoder(bytes.NewReader(b))
+		d.DisallowUnknownFields()
+		if !json.Valid(b) || d.Decode(&snap) != nil || snapshotIsEmpty(snap) {
+			return false
+		}
 		if snap.Outbounds == nil {
 			snap.Outbounds = []json.RawMessage{}
 		}
@@ -1667,14 +1695,57 @@ func (h *Host) hydrateSubscription(s *fullSubscription) {
 		if snap.RuleSets == nil {
 			snap.RuleSets = []json.RawMessage{}
 		}
-		s.Snapshot = snap
-		s.Counts = &subscriptionReadCounts{
-			Outbounds: len(snap.Outbounds),
-			Groups:    len(snap.Groups),
-			Rules:     len(snap.Rules),
-			RuleSets:  len(snap.RuleSets),
+	}
+	counts := snapshotCounts(snap)
+	if s.Counts != nil && counts != *s.Counts {
+		return false
+	}
+	s.Snapshot, s.Counts = snap, &counts
+	return true
+}
+
+func (h *Host) prepareSubscriptionActivation(s *fullSubscription, current kernel.Config) *Error {
+	invalid := func() *Error {
+		return fail("subscription_conflict", "subscriptions.snapshot", "订阅快照或资源缺失或无效，请先更新订阅；原配置已保留")
+	}
+	if !h.hydrateSubscription(s) {
+		return invalid()
+	}
+	// Resource declarations are cache references, not proof that the content
+	// still exists. Check provenance where available, then parse the actual
+	// dependencies with the same validators as a downloaded preview.
+	for url := range s.Resources {
+		limit := int64(16 << 20)
+		if url == subscriptionGeoURL || url == subscriptionASNURL {
+			limit = 64 << 20
+		}
+		if b, _ := h.subscriptionLocalBytes(s, url, limit); len(b) == 0 {
+			return invalid()
 		}
 	}
+	cfg := kernel.Config{GeoIP: current.GeoIP, ASN: current.ASN, Geosite: current.Geosite}
+	for _, raw := range s.Snapshot.RuleSets {
+		var rs kernel.RuleSetConfig
+		if json.Unmarshal(raw, &rs) != nil || rs.Name == "" || rs.Path == "" {
+			return invalid()
+		}
+		cfg.RuleSets = append(cfg.RuleSets, rs)
+	}
+	if raw := s.Snapshot.GeoIP; len(raw) != 0 {
+		var g kernel.GeoIPConfig
+		if json.Unmarshal(raw, &g) != nil || g.Path == "" {
+			return invalid()
+		}
+		cfg.GeoIP = &g
+	}
+	if raw := s.Snapshot.ASN; len(raw) != 0 {
+		var a kernel.ASNConfig
+		if json.Unmarshal(raw, &a) != nil || a.Path == "" {
+			return invalid()
+		}
+		cfg.ASN = &a
+	}
+	return validateSubscriptionResources(cfg, *s)
 }
 
 func dehydrateInactiveSubscriptions(subs []fullSubscription) {
@@ -1697,7 +1768,7 @@ func dehydrateInactiveSubscriptions(subs []fullSubscription) {
 func (h *Host) externalizeInactiveSnapshots(base document, subs []fullSubscription) {
 	for i := range subs {
 		s := &subs[i]
-		if subActive(*s) || snapshotIsEmpty(s.Snapshot) || (s.SnapshotFile != nil && s.SnapshotFile.Path != "") {
+		if subActive(*s) || snapshotIsEmpty(s.Snapshot) {
 			continue
 		}
 		snapBytes, err := json.Marshal(s.Snapshot)
@@ -1706,6 +1777,16 @@ func (h *Host) externalizeInactiveSnapshots(base document, subs []fullSubscripti
 		}
 		snapSum := sha256.Sum256(snapBytes)
 		snapHex := hex.EncodeToString(snapSum[:])
+		// A resource refresh may have updated the inline active snapshot, or
+		// its old file may have disappeared. Never drop the only good copy.
+		if sf := s.SnapshotFile; sf != nil {
+			if sf.SHA256 == snapHex && h.resourceDir(sf.Path) != "" && safeCacheDir(filepath.Dir(sf.Path)) == nil {
+				if b, err := readSubscriptionResource(sf.Path, 16<<20); err == nil && sha256.Sum256(b) == snapSum {
+					continue
+				}
+			}
+			s.SnapshotFile = nil // Leave it inline if externalization fails.
+		}
 		dirName := "subscription-" + snapHex
 		dir := filepath.Join(h.workspace, dirName)
 		snapPath := filepath.Join(dir, "snapshot.json")

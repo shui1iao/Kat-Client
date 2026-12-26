@@ -5,7 +5,7 @@ import { importKind } from '../client/subscription';
 import { LocalError } from '../components/Editors';
 import { CodeWorkbench, type CodeWorkbenchHandle } from '../components/CodeWorkbench';
 import { KState } from '../components/labels';
-import { CopyButton, Segmented, Select, StableText } from '../components/ui';
+import { CopyButton, Segmented, Select } from '../components/ui';
 import { errorText, errorLocation } from '../lib/errors';
 import { useConfirmation } from '../components/Confirm';
 import { host } from '../client/ipc';
@@ -20,16 +20,16 @@ import {
   savedDocumentFilename,
 } from '../client/daily';
 import type { DocumentFormat, DocumentSource, ImportedDocument, SaveReply } from '../client/types';
+import { MenuField, PageBar } from '../components/PageBar';
 import { Icon, type IconName } from '../components/Icon';
-import { editDocument, locatePath, parseDocument } from '../client/document';
+import { editDocument, locatePath } from '../client/document';
 import type { Client } from '../client/useClient';
 
 type ConfigViewMode = 'mihomo' | 'json';
 
 function parseCore(
   text: string,
-): { ok: true; doc: DocumentSource | null } | { ok: false; error: string; line: number; doc: DocumentSource | null } {
-  if (!text) return { ok: true, doc: null };
+): { ok: true; doc: DocumentSource } | { ok: false; error: string; line: number; doc: null } {
   try {
     const core = parseCoreJSON(text);
     return { ok: true, doc: { schema_version: 1, client: core.client, kernel: core.kernel } };
@@ -41,46 +41,47 @@ function parseCore(
 
 export function Config({ c }: { c: Client }) {
   const { confirm, dialog } = useConfirmation();
-  const [viewMode, setViewMode] = useState<ConfigViewMode>('mihomo');
+  const [viewMode, setViewMode] = useState<ConfigViewMode>(() => c.doc.dirty || c.doc.draftFilename ? 'json' : 'mihomo');
   const [fullText, setFullText] = useState<string | null>(null);
   const [saveError, setSaveError] = useState('');
   const filesBusy = c.busy.has('files');
+  const mounted = useRef(false);
 
   const baseCoreJSON = useMemo(() => {
     if (!c.doc.draft) return '';
     try {
       return extractCoreJSON(c.doc.draft, c.doc.draftFormat);
     } catch {
-      return c.doc.draft;
+      return ''; // Never fall back to displaying the full subscription document.
     }
   }, [c.doc.draft, c.doc.draftFormat]);
 
-  const [coreDraft, setCoreDraft] = useState(baseCoreJSON);
-  const syncedRevRef = useRef(-1);
-  if (syncedRevRef.current !== c.doc.revision) {
-    syncedRevRef.current = c.doc.revision;
-    if (coreDraft !== baseCoreJSON) setCoreDraft(baseCoreJSON);
-  }
-
-  const legacyYAML = c.doc.saved !== null && c.doc.savedFormat !== 'json';
-  const coreDirty = c.doc.saved !== null && (coreDraft !== baseCoreJSON || c.doc.dirty || legacyYAML);
+  const revision = c.doc.revision;
+  const coreDraft = c.doc.coreDraft ?? baseCoreJSON;
+  const legacyYAML = c.doc.saved !== null && c.doc.draftFormat !== 'json';
+  const hasDraft = c.doc.dirty || !!c.doc.draftFilename;
+  const coreDirty = hasDraft || legacyYAML;
 
   const importFile = () =>
     c.run('files', async () => {
-      const revision = c.doc.revision;
+      const before = c.doc.revision, accepted = c.doc.source;
       const imported = await host<ImportedDocument | null>('document_import');
-      if (!imported) return;
+      if (!mounted.current || !imported || c.doc.installing) return;
       if (importKind(imported.text, imported.format ?? 'json') !== 'native') {
         setFullText(imported.text);
         return;
       }
-      if (c.doc.revision !== revision && !(await confirm('文件对话框期间草稿已变化，仍载入文件？'))) return;
-      setViewMode('json');
-      await stageDraft(
-        c.doc,
-        async () => imported,
-        () => confirm('替换未保存草稿？'),
-      );
+      const current = c.doc.revision, source = c.doc.source;
+      const changed = current !== before || source !== accepted;
+      const replace = () => confirm(changed ? '文件对话框期间草稿已变化，仍载入文件？' : '替换未保存草稿？');
+      // stageDraft confirms dirty documents and rechecks the revision. Also
+      // guard typing followed by undo (clean again) while the picker was open.
+      if (!c.doc.dirty && (changed || c.doc.draftFilename) && !(await replace())) return;
+      if (c.doc.revision !== current || c.doc.source !== source || c.doc.installing) return;
+      if (await stageDraft(c.doc, async () => imported, replace)) {
+        resetFeedback();
+        setViewMode('json');
+      }
     });
 
   const exportFile = () =>
@@ -95,7 +96,14 @@ export function Config({ c }: { c: Client }) {
   const parsed = useMemo(() => parseCore(deferredCore), [deferredCore]);
   const v = parsed.doc;
   const mihomoDoc = v ?? c.source;
-  const mihomoText = useMemo(() => (mihomoDoc ? toMihomoYAML(mihomoDoc) : ''), [mihomoDoc]);
+  const mihomoText = useMemo(() => {
+    if (!mihomoDoc) return '';
+    try {
+      return toMihomoYAML(mihomoDoc);
+    } catch {
+      return ''; // An incomplete nested rule must not unmount the JSON editor.
+    }
+  }, [mihomoDoc]);
 
   const activeText = viewMode === 'mihomo' ? mihomoText : coreDraft;
   const activeFormat: DocumentFormat = viewMode === 'mihomo' ? 'yaml' : 'json';
@@ -113,50 +121,59 @@ export function Config({ c }: { c: Client }) {
   const [dnsServers, setDNSServers] = useState('');
   const [dnsError, setDNSError] = useState('');
 
+  const resetFeedback = () => {
+    setHl(null);
+    setSaveError('');
+    setDNSError('');
+    setDNSChoice('');
+    setDNSServers('');
+  };
+  const onEditCore = (next: string) => {
+    c.doc.setCoreDraft(next === baseCoreJSON ? null : next);
+    setSaveError('');
+    setDNSError('');
+  };
+  const editCore = (edit: (d: DocumentSource) => void) => {
+    // Edit the visible JSON, not an older full draft. The session owns the
+    // complete file and merges only when the user explicitly saves.
+    const projected = mergeCoreJSON('', 'json', coreDraft);
+    onEditCore(extractCoreJSON(editDocument(projected, edit), 'json'));
+  };
+
   const advancedDNS = !!v && networkDraft(v).advanced_dns;
-  const resolveDNS = async () => {
+  const current = deferredCore === coreDraft;
+  const canAttemptSave = coreDirty && !filesBusy && !c.busy.has('save') && !c.doc.saving &&
+    !c.doc.installing && !c.doc.uncertain && !dialog && fullText === null;
+  const canSave = canAttemptSave && current && parsed.ok;
+  const saveDraft = async () => {
+    if (!canAttemptSave || c.doc.editing || c.doc.revision !== revision) return;
+    // Ctrl+S can arrive before the deferred preview catches up.
+    const latest = current ? parsed : parseCore(coreDraft);
+    if (!latest.ok) return;
+    const resolveDNS = networkDraft(latest.doc).advanced_dns;
+    setSaveError('');
     setDNSError('');
     try {
-      if (!dnsChoice) throw new Error('此配置包含已停用的高级 DNS，请选择系统 DNS 或自定义 DNS 后保存');
-      const original = c.doc.draft;
-      const curFormat = c.doc.draftFormat;
-      const revision = c.doc.revision;
-      const value = networkDraft(parseDocument(original, curFormat));
-      value.advanced_dns = false;
-      value.dns_mode = dnsChoice;
-      value.servers = dnsServers
-        .split('\n')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const changed = new Set<keyof typeof value>(['dns_mode', 'servers', 'advanced_dns']);
-      const next = editDocument(original, (d) => patchNetwork(d, value, changed), curFormat);
-      if (c.doc.revision !== revision) throw new Error('草稿已变化，请重新选择 DNS');
-      c.doc.setDraft(next, curFormat);
-      await c.save((e) => setDNSError(errorText(e)));
-    } catch (e) {
-      setDNSError(errorText(e));
-    }
-  };
-
-  const saveDraft = () => {
-    setSaveError('');
-    try {
-      if (coreDraft !== baseCoreJSON || legacyYAML) {
-        const merged = mergeCoreJSON(c.doc.draft, c.doc.draftFormat, coreDraft);
-        c.doc.setDraft(merged, 'json');
+      if (resolveDNS) {
+        if (!dnsChoice) throw new Error('此配置包含已停用的高级 DNS，请选择系统 DNS 或自定义 DNS 后保存');
+        const value = networkDraft(latest.doc);
+        value.advanced_dns = false;
+        value.dns_mode = dnsChoice;
+        value.servers = dnsServers.split('\n').map((s) => s.trim()).filter(Boolean);
+        const changed = new Set<keyof typeof value>(['dns_mode', 'servers', 'advanced_dns']);
+        editCore((d) => patchNetwork(d, value, changed));
+      } else if (legacyYAML && c.doc.coreDraft === null) {
+        c.doc.setCoreDraft(coreDraft);
       }
     } catch (e) {
-      setSaveError(errorText(e, coreDraft));
+      (resolveDNS ? setDNSError : setSaveError)(errorText(e, coreDraft));
       return;
     }
-    void c.save((e) => setSaveError(errorText(e)));
+    await c.save((e) => setSaveError(errorText(e)));
   };
 
-  const canSave = parsed.ok && !c.doc.saving && !filesBusy && coreDirty;
   const saveFnRef = useRef<() => void>(() => {});
-  saveFnRef.current = () => {
-    if (canSave) void (advancedDNS ? resolveDNS() : saveDraft());
-  };
+  saveFnRef.current = () => void saveDraft();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -165,31 +182,20 @@ export function Config({ c }: { c: Client }) {
         saveFnRef.current();
       }
     };
+    mounted.current = true;
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
-  const onEditCore = (next: string) => {
-    setCoreDraft(next);
-    if (saveError) setSaveError('');
-  };
-
   const updateLogLevel = (level: string) => {
+    if (!current || !parsed.ok || c.doc.revision !== revision || c.doc.installing) return;
     try {
-      let baseText = c.doc.draft;
-      let baseFmt = c.doc.draftFormat;
-      if (coreDraft !== baseCoreJSON) {
-        baseText = mergeCoreJSON(baseText, baseFmt, coreDraft);
-        baseFmt = 'json';
-      }
-      const nextFull = editDocument(
-        baseText,
-        (o) => {
-          o.kernel.log = { ...(o.kernel.log ?? {}), level };
-        },
-        baseFmt,
-      );
-      c.doc.setDraft(nextFull, baseFmt);
+      editCore((o) => {
+        o.kernel.log = { ...(o.kernel.log ?? {}), level };
+      });
     } catch (e) {
       setSaveError(errorText(e));
     }
@@ -224,8 +230,8 @@ export function Config({ c }: { c: Client }) {
       ]
     : [];
 
-  const fileLabel = c.doc.dirty
-    ? filenameOnly(c.doc.draftFilename || 'kat-client.json')
+  const fileLabel = c.doc.draftFilename
+    ? filenameOnly(c.doc.draftFilename)
     : savedDocumentFilename(c.doc);
 
   return (
@@ -235,24 +241,136 @@ export function Config({ c }: { c: Client }) {
         <SubscriptionImport c={c} initialText={fullText} initialMode="local" close={() => setFullText(null)} />
       )}
 
-      {/* Compact File Tools & Wrapping Document Outline */}
-      <section className="card cfg-tools" aria-label="配置导航与文件工具">
+      <PageBar
+        tabs={
+          <Segmented
+            value={viewMode}
+            options={[
+              { value: 'mihomo', label: 'Mihomo' },
+              { value: 'json', label: 'JSON' },
+            ]}
+            onChange={(m) => {
+              setViewMode(m);
+              setHl(null);
+            }}
+          />
+        }
+        menu={
+          <>
+            {v && (
+              <MenuField label="日志级别">
+              <Select
+                ariaLabel="内核日志级别"
+                disabled={!current || c.doc.installing}
+                value={v.kernel.log?.level ?? 'info'}
+                onChange={(val) => updateLogLevel(val)}
+                options={['debug', 'info', 'warn', 'error'].map((x) => ({ value: x, label: x }))}
+              />
+              </MenuField>
+            )}
+            <CopyButton text={activeText} icon="copy" iconSize={16} label="复制全文" copiedLabel="已复制" />
+            <button
+              type="button"
+              className="btn"
+              {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
+              disabled={isMihomo || !current || !parsed.ok || c.doc.saving || c.doc.installing}
+              onClick={() => {
+                if (isMihomo || !parsed.ok || c.doc.revision !== revision) return;
+                try {
+                  onEditCore(formatCoreJSON(coreDraft));
+                } catch (e) {
+                  setSaveError(errorText(e, coreDraft));
+                }
+              }}
+            >
+              <Icon name="rules" size={16} />
+              格式化
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={c.doc.saving || filesBusy || c.doc.installing || !hasDraft}
+              onClick={() => {
+                c.doc.cancel();
+                resetFeedback();
+              }}
+            >
+              <Icon name="undo" size={16} />
+              取消更改
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!c.connected || filesBusy || c.doc.saving}
+              onClick={() => void importFile()}
+            >
+              <Icon name="upload" size={16} />
+              导入配置 / Clash YAML
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!c.hasHost || !c.connected || filesBusy || c.doc.saving}
+              onClick={() => void exportFile()}
+            >
+              <Icon name="download" size={16} />
+              导出已保存配置
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={!c.hasHost || c.busy.has('workspace')}
+              onClick={() =>
+                void c.run('workspace', async () => {
+                  await host<{ opened: boolean }>('workspace_open');
+                })
+              }
+            >
+              <Icon name="folder" size={16} />
+              打开配置目录
+            </button>
+          </>
+        }
+        action={
+          <button
+            type="button"
+            className="btn primary"
+            {...tip('快捷键 Ctrl+S')}
+            disabled={!canSave}
+            onClick={() => void saveDraft()}
+          >
+            <Icon name="check" size={14} />
+            {c.doc.saving ? '保存中…' : '保存'}
+          </button>
+        }
+      />
+      <div className="split">
+      <section className="card cfg-tools" aria-label="配置导航">
         <div className="cfg-doc-box">
           <div className="cfg-doc-name" {...tip(fileLabel, true)}>
-            <Icon name="doc" size={14} />
             <span className="ell">{fileLabel}</span>
+            <span className="card-note num">{lineCount} 行</span>
           </div>
-          <div className="cfg-doc-meta">
-            <KState
-              tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
-              label={c.doc.saved === null ? '未连接' : !parsed.ok ? '语法错误' : coreDirty ? '未保存' : '已保存'}
-            />
-            <span className="num">{lineCount} 行</span>
-          </div>
+          <KState
+            tone={c.doc.saved === null ? 'muted' : !parsed.ok ? 'bad' : coreDirty ? 'warn' : 'ok'}
+              label={
+                c.doc.saved === null
+                  ? '未连接配置文档'
+                  : !parsed.ok
+                    ? `第 ${parsed.line + 1} 行语法错误`
+                    : legacyYAML
+                      ? '保存后转为 JSON'
+                      : coreDirty
+                        ? '按 Ctrl+S 保存'
+                        : isMihomo
+                          ? '生效配置 · 只读'
+                          : '核心配置 · 可编辑'
+              }
+              title={c.doc.saved !== null && !parsed.ok ? `第 ${parsed.line + 1} 行：${parsed.error}` : undefined}
+          />
         </div>
         {outlineDoc && (
           <nav className="cfg-outline" aria-label="结构大纲">
-            <div className="cfg-outline-label">结构大纲</div>
             <div className="cfg-outline-list">
               {sections.map((s) => (
                 <button
@@ -266,143 +384,22 @@ export function Config({ c }: { c: Client }) {
                   }}
                 >
                   <span className="vsec-label">
-                    <Icon name={s.icon} size={15} />
+                    <span className="lead">
+                      <Icon name={s.icon} size={20} />
+                    </span>
                     <span>{s.label}</span>
                   </span>
                   {s.count !== undefined && <b className="num">{s.count}</b>}
-                  <span className="vsec-go" aria-hidden="true">
-                    <Icon name="chevRight" size={13} />
-                  </span>
                 </button>
               ))}
             </div>
           </nav>
         )}
-        <div className="cfg-tools-foot">
-          {v && (
-            <label className="cfg-inline-field">
-              <span>日志级别</span>
-              <Select
-                className="inp sm"
-                ariaLabel="内核日志级别"
-                value={v.kernel.log?.level ?? 'info'}
-                onChange={(val) => updateLogLevel(val)}
-                options={['debug', 'info', 'warn', 'error'].map((x) => ({ value: x, label: x }))}
-              />
-            </label>
-          )}
-          <div className="cfg-file-btns">
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={!c.connected || filesBusy || c.doc.saving}
-              onClick={() => void importFile()}
-            >
-              <Icon name="upload" size={13} />
-              导入配置 / Clash YAML
-            </button>
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={!c.hasHost || !c.connected || filesBusy || c.doc.saving}
-              onClick={() => void exportFile()}
-            >
-              <Icon name="download" size={13} />
-              导出已保存配置
-            </button>
-            <button
-              type="button"
-              className="btn sm ghost"
-              disabled={!c.hasHost || c.busy.has('workspace')}
-              onClick={() =>
-                void c.run('workspace', async () => {
-                  await host<{ opened: boolean }>('workspace_open');
-                })
-              }
-            >
-              <Icon name="folder" size={13} />
-              打开配置目录
-            </button>
-          </div>
-        </div>
       </section>
 
       {/* Full-Width Syntax-Highlighted Code Workbench */}
       <section className="card cfg-editor-card">
-        <header className="cfg-editor-tb">
-          <div
-            className={'cfg-valid-status ' + (c.doc.saved === null ? 'muted' : parsed.ok ? 'ok' : 'bad')}
-            {...tip(!parsed.ok ? `第 ${parsed.line + 1} 行：${parsed.error}` : undefined)}
-          >
-            {c.doc.saved === null ? (
-              <span className="ell">未连接配置文档</span>
-            ) : !parsed.ok ? (
-              <span className="ell">
-                ● 第 {parsed.line + 1} 行语法错误：{parsed.error}
-              </span>
-            ) : (
-              <span className="ell">
-                ● {isMihomo ? '当前生效配置（Mihomo 只读视图）' : '核心配置（JSON 可编辑）'}
-                {legacyYAML ? ' · 保存后转为 JSON' : coreDirty ? ' · 按 Ctrl+S 保存' : ''}
-              </span>
-            )}
-          </div>
-
-          <div className="cfg-editor-actions">
-            <Segmented
-              value={viewMode}
-              options={[
-                { value: 'mihomo', label: 'Mihomo 格式' },
-                { value: 'json', label: 'JSON' },
-              ]}
-              onChange={(m) => {
-                setViewMode(m);
-                setHl(null);
-              }}
-            />
-            <CopyButton text={activeText} label="复制" copiedLabel="已复制" />
-            <button
-              type="button"
-              className="btn sm"
-              {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
-              disabled={isMihomo || !parsed.ok || c.doc.saving}
-              onClick={() => {
-                if (isMihomo || !parsed.ok) return;
-                try {
-                  onEditCore(formatCoreJSON(coreDraft));
-                } catch (e) {
-                  setSaveError(errorText(e, coreDraft));
-                }
-              }}
-            >
-              格式化
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={c.doc.saving || filesBusy || !coreDirty}
-              onClick={() => {
-                c.doc.cancel();
-                setCoreDraft(baseCoreJSON);
-                setHl(null);
-                setSaveError('');
-              }}
-            >
-              取消更改
-            </button>
-            <button
-              type="button"
-              className="btn sm primary"
-              {...tip('快捷键 Ctrl+S')}
-              disabled={!canSave}
-              onClick={() => void (advancedDNS ? resolveDNS() : saveDraft())}
-            >
-              <StableText current={c.doc.saving ? '保存中…' : '保存'} items={['保存', '保存中…']} />
-            </button>
-          </div>
-        </header>
-
-        <LocalError text={saveError} inset />
+        <LocalError text={saveError || (c.doc.coreChangedExternally ? '配置已更新。保存时只合并不冲突的修改；取消更改可查看最新配置。' : '')} inset />
 
         {advancedDNS && (
           <div className="cfg-legacy-dns">
@@ -446,7 +443,7 @@ export function Config({ c }: { c: Client }) {
           value={activeText}
           format={activeFormat}
           readOnly={viewMode === 'mihomo'}
-          disabled={c.doc.saved === null}
+          disabled={c.doc.saved === null || c.doc.installing}
           onChange={(next) => {
             onEditCore(next);
             setHl(null);
@@ -456,6 +453,7 @@ export function Config({ c }: { c: Client }) {
           ariaLabel="配置原文"
         />
       </section>
+      </div>
     </div>
   );
 }

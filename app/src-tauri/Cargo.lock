@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "kat-windows-host"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "ed25519-dalek",
  "hex",

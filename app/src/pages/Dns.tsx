@@ -6,9 +6,10 @@ import { canClearDnsCache, useClearDnsCache } from '../client/dnsCacheAction';
 import { useSeqLogStream } from '../client/seqLogStream';
 import { useClipboardCopy } from '../lib/clipboard';
 import { useVirtualRows } from '../lib/virtualRows';
+import { MenuField, PageBar } from '../components/PageBar';
 import { NetworkSettings } from '../components/NetworkSettings';
 import { Icon } from '../components/Icon';
-import { CopyButton, Empty, SearchInput, Segmented, Select, StableText, StreamControls } from '../components/ui';
+import { CopyButton, Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
 import { KState, KTag } from '../components/labels';
 import { tip } from '../components/Tooltip';
 import { core } from '../client/ipc';
@@ -209,8 +210,8 @@ export function Dns({
       : [];
   const isCustom = rawServers.length > 0 && !(rawServers.length === 1 && rawServers[0] === 'system');
   const tunOn = !!c.network?.tun?.enabled;
-  const vRecent = useVirtualRows(recentScrollRef, shownRecent.length, 40);
-  const vCache = useVirtualRows(cacheScrollRef, shownCache.length, 40);
+  const vRecent = useVirtualRows(recentScrollRef, shownRecent.length, 52);
+  const vCache = useVirtualRows(cacheScrollRef, shownCache.length, 52);
   const ipv6On = !!c.source?.client?.ipv6;
 
   const toggleAddrPop = (key: string, domain: string, qtype: string, addrs: string[], anchor: HTMLElement) => {
@@ -219,8 +220,8 @@ export function Dns({
 
   return (
     <div className="dns-page">
-      <section ref={dnsCardRef} className="card table-card dns-table-card">
-        <header className="table-toolbar dns-unified-toolbar">
+      <PageBar
+        tabs={
           <Segmented
             value={activeTab}
             onChange={switchTab}
@@ -230,89 +231,80 @@ export function Dns({
               { value: 'settings', label: 'DNS 设置' },
             ]}
           />
-
-          {activeTab === 'recent' && (
+        }
+        search={
+          activeTab === 'recent' ? (
+            <SearchInput value={recentQ} onChange={setRecentQ} ariaLabel="搜索最近解析" />
+          ) : activeTab === 'cache' ? (
+            <SearchInput value={cacheQ} onChange={setCacheQ} ariaLabel="搜索解析缓存" />
+          ) : undefined
+        }
+        resume={activeTab === 'recent' && paused ? toggleRecentPause : undefined}
+        filtered={activeTab === 'recent' && filter !== 'all'}
+        menu={
+          activeTab === 'recent' ? (
             <>
-              <SearchInput value={recentQ} onChange={setRecentQ} ariaLabel="搜索最近解析" />
-              <Segmented role="radiogroup" ariaLabel="解析筛选" value={filter} onChange={setFilter} options={RECENT_PILLS} />
-              <span className="sp" />
-              <span className="muted num toolbar-count">{shownRecent.length} 条</span>
-              <button
-                ref={queryBtnRef}
-                type="button"
-                className={'btn sm' + (queryOpen ? ' is-on' : '')}
-                disabled={!running}
-                aria-pressed={queryOpen}
-                onClick={() => setQueryOpen((v) => !v)}
-              >
-                <Icon name="bolt" size={13} />
-                解析
-              </button>
-              <StreamControls
-                paused={paused}
-                onTogglePause={toggleRecentPause}
-                onClear={clearRecent}
-                clearDisabled={!entries.length}
-              />
-            </>
-          )}
-
-          {activeTab === 'cache' && (
-            <>
-              <SearchInput value={cacheQ} onChange={setCacheQ} ariaLabel="搜索解析缓存" />
-              <span className="sp" />
-              <span className="muted num toolbar-count">
-                {cacheData ? `${cacheItems.length} / ${cacheData.capacity ?? 0} 条` : '0 条'}
-              </span>
-              <button type="button" className="btn sm btn-fixed-sm" disabled={!running} onClick={() => void loadCache()}>
-                <Icon name="refresh" size={13} />
-                刷新
-              </button>
-              <button
-                type="button"
-                className="btn sm danger btn-fixed-md"
-                disabled={!canClearDnsCache(running, c.busy)}
-                onClick={() => void clearAllCache()}
-              >
-                <StableText current={cleared !== null ? `已清除 ${cleared} 条` : '清除缓存'} items={['清除缓存', '已清除 4096 条']} />
+              <MenuField label="结果">
+                <Select ariaLabel="解析筛选" value={filter} onChange={setFilter} options={RECENT_PILLS} />
+              </MenuField>
+              <MenuField label="暂停刷新">
+                <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={toggleRecentPause} />
+              </MenuField>
+              <button type="button" className="btn" disabled={!entries.length} onClick={clearRecent}>
+                <Icon name="trash" size={16} />
+                清空记录
               </button>
             </>
-          )}
-
-          {activeTab === 'settings' && (
-            <>
-              <span className="dns-toolbar-sub">
-                {isCustom ? `自定义上游 (${rawServers.length})` : '系统 DNS'}
-                {' · '}
-                {tunOn ? 'TUN 已接管 DNS' : 'TUN 未开启'}
-                {' · '}
-                {ipv6On ? 'IPv6 已开启' : 'IPv6 已关闭'}
-              </span>
-              <span className="sp" />
-              <button
-                type="button"
-                className="btn sm btn-fixed-md"
-                disabled={!canClearDnsCache(running, c.busy)}
-                onClick={() => void clearAllCache()}
-              >
-                <StableText current={cleared !== null ? `已清除 ${cleared} 条` : '清除缓存'} items={['清除缓存', '已清除 4096 条']} />
-              </button>
-            </>
-          )}
-        </header>
+          ) : undefined
+        }
+        action={
+          activeTab === 'recent' ? (
+            <button
+              ref={queryBtnRef}
+              type="button"
+              className="btn primary"
+              disabled={!running}
+              aria-pressed={queryOpen}
+              onClick={() => setQueryOpen((v) => !v)}
+            >
+              <Icon name="bolt" size={14} />
+              解析
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={!canClearDnsCache(running, c.busy)}
+              onClick={() => void clearAllCache()}
+            >
+              {cleared !== null ? `已清除 ${cleared}` : '清除缓存'}
+            </button>
+          )
+        }
+      />
+      <section ref={dnsCardRef} className="card table-card dns-table-card">
+        <Swap id={activeTab} order={['recent', 'cache', 'settings'].indexOf(activeTab)}>
+        {activeTab === 'settings' && (
+          <header className="card-h">
+            <span className="card-note">
+              {isCustom ? `自定义上游 (${rawServers.length})` : '系统 DNS'}
+              {' · '}
+              {tunOn ? 'TUN 已接管 DNS' : 'TUN 未开启'}
+              {' · '}
+              {ipv6On ? 'IPv6 已开启' : 'IPv6 已关闭'}
+            </span>
+          </header>
+        )}
 
         {activeTab === 'recent' && (
           <>
             <LocalError text={recentError} inset />
             <div className="log-scroll" ref={recentScrollRef} role="table" aria-label="最近 DNS 解析">
-              <div className="dns-log-grid dns-grid-head" role="row">
-                <span>时间</span>
-                <span>查询域名</span>
-                <span>类型</span>
-                <span>解析结果</span>
-                <span>上游 / 来源</span>
+              <div className="flow-head" role="row">
+                <span />
+                <span>域名 · 时间</span>
+                <span>解析结果 · 上游</span>
                 <span className="r">耗时</span>
-                <span className="r">状态</span>
               </div>
 
               {vRecent.topPad > 0 && <div style={{ height: vRecent.topPad }} aria-hidden="true" />}
@@ -322,23 +314,15 @@ export function Dns({
                 const srcLabel = SOURCE_LABEL[e.source] ?? e.source ?? '路由';
                 const qtype = e.qtype || 'A';
                 return (
-                  <div key={e.seq} className="dns-log-grid dns-grid-row" role="row">
-                    <span className="num muted" role="cell">
-                      {clockStr(e.time)}
-                    </span>
-
-                    <span className="dns-domain-cell" role="cell">
-                      <DomainIcon domain={e.name || ''} size="sm" />
-                      <span className="dns-domain-name" {...tip(e.name, true)}>
-                        {e.name || '—'}
+                  <div key={e.seq} className="row flow-row" role="row">
+                    <DomainIcon domain={e.name || ''} />
+                    <span className="row-text" role="cell">
+                      <span className="row-t" {...tip(e.name, true)}>{e.name || '—'}</span>
+                      <span className="row-s num">
+                        {clockStr(e.time)} · {qtype} · {srcLabel}
                       </span>
-                      <KTag size="xs" label={srcLabel} />
                     </span>
-
-                    <span className="dns-qtype-cell" role="cell">
-                      <KTag label={qtype} color="var(--text-2)" />
-                    </span>
-
+                    <span className="row-text">
                     <DnsAddrCell
                       addrs={addrs}
                       popKey={`recent:${e.seq}`}
@@ -357,20 +341,10 @@ export function Dns({
                               : '解析未返回地址'
                       }
                     />
-
-                    <span className="dns-server-cell" role="cell" {...tip(e.server || serverText, true)}>
-                      <span className="dns-server-txt">{serverText}</span>
+                      <span className="row-s" {...tip(e.server || serverText, true)}>{serverText}</span>
                     </span>
-
-                    <span className="r num" role="cell">
-                      {e.cached ? (
-                        <span className="dns-cache-hit">缓存 0 ms</span>
-                      ) : (
-                        <span className="muted">{e.duration_ms ?? 0} ms</span>
-                      )}
-                    </span>
-
-                    <span className="r" role="cell">
+                    <span className="row-num" role="cell">
+                      <span className="row-t num">{e.cached ? '缓存' : `${e.duration_ms ?? 0} ms`}</span>
                       <KState
                         tone={e.outcome === 'ok' ? 'ok' : e.outcome === 'error' ? 'bad' : 'muted'}
                         label={
@@ -404,12 +378,11 @@ export function Dns({
           <>
             <LocalError text={cacheError} inset />
             <div className="log-scroll" ref={cacheScrollRef} role="table" aria-label="DNS 解析缓存">
-              <div className="dns-cache-grid dns-grid-head" role="row">
-                <span>缓存域名</span>
-                <span>类型</span>
-                <span>缓存地址</span>
-                <span>来源上游</span>
-                <span className="r">剩余 TTL</span>
+              <div className="flow-head" role="row">
+                <span />
+                <span>域名 · 类型</span>
+                <span>缓存地址 · 上游</span>
+                <span className="r">剩余</span>
               </div>
 
               {vCache.topPad > 0 && <div style={{ height: vCache.topPad }} aria-hidden="true" />}
@@ -420,18 +393,13 @@ export function Dns({
                 const rowKey = `${it.name || idx}:${qtype}:${idx}`;
                 const serverText = formatServer(it.server);
                 return (
-                  <div key={rowKey} className="dns-cache-grid dns-grid-row" role="row">
-                    <span className="dns-domain-cell" role="cell">
-                      <DomainIcon domain={it.name || ''} size="sm" />
-                      <span className="dns-domain-name" {...tip(it.name, true)}>
-                        {it.name || '—'}
-                      </span>
+                  <div key={rowKey} className="row flow-row" role="row">
+                    <DomainIcon domain={it.name || ''} />
+                    <span className="row-text" role="cell">
+                      <span className="row-t" {...tip(it.name, true)}>{it.name || '—'}</span>
+                      <span className="row-s">{qtype}</span>
                     </span>
-
-                    <span className="dns-qtype-cell" role="cell">
-                      <KTag label={qtype} color="var(--text-2)" />
-                    </span>
-
+                    <span className="row-text">
                     <DnsAddrCell
                       addrs={addrs}
                       popKey={`cache:${rowKey}`}
@@ -442,14 +410,9 @@ export function Dns({
                       onTogglePop={toggleAddrPop}
                       emptyText={`${qtype} 缓存已就绪`}
                     />
-
-                    <span className="dns-server-cell" role="cell" {...tip(it.server || serverText, true)}>
-                      <span className="dns-server-txt">{serverText}</span>
+                      <span className="row-s" {...tip(it.server || serverText, true)}>{serverText}</span>
                     </span>
-
-                    <span className="r num dns-ttl-cell" role="cell">
-                      <span className="dns-ttl-pill">{formatTTL(it.ttl_sec)}</span>
-                    </span>
+                    <span className="row-num num" role="cell">{formatTTL(it.ttl_sec)}</span>
                   </div>
                 );
               })}
@@ -475,6 +438,7 @@ export function Dns({
             <NetworkSettings c={c} section="dns" bare />
           </div>
         )}
+        </Swap>
       </section>
       <DnsQueryPopover
         open={activeTab === 'recent' && queryOpen}

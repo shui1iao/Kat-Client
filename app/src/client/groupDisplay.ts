@@ -6,11 +6,11 @@ export function groupTypeLabel(type:string){return ({select:'Select',smart:'Smar
 export function groupSummary(type:string,current:string){return `${groupTypeLabel(type)} · ${current&&current!=='—'?current:'无可用节点'}`;}
 // Read only the runtime's actual current, never a configured selection/fixed
 // preference or guessed first member. Missing groups, cycles and leaves fail closed.
-export function resolveGroupPath(name:string,groups:readonly {name:string;current:string|null}[],nodes:readonly string[],knownGroups:readonly string[]=groups.map(g=>g.name)):{via:string[];node:string|null}{
+export function resolveGroupPath(name:string,groups:readonly {name:string;current:string|null;members?:readonly {name:string}[]|null}[],nodes:readonly string[],knownGroups:readonly string[]=groups.map(g=>g.name)):{via:string[];node:string|null}{
  const seen=new Set<string>(),via:string[]=[];let current=name;
  while(!seen.has(current)){
   seen.add(current);const group=groups.find(g=>g.name===current);
-  if(!group||!group.current)return {via:[],node:null};
+  if(!group?.current||!group.members?.some(m=>m.name===group.current))return {via:[],node:null};
   const next=group.current;
   if(knownGroups.includes(next)||groups.some(g=>g.name===next)){via.push(next);current=next;continue}
   return nodes.includes(next)||next==='direct'||next==='reject'?{via,node:next}:{via:[],node:null};

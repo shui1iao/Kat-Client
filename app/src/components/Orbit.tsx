@@ -1,0 +1,117 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { orbitPins } from '../client/orbit';
+import { MAIN_WINDOW_SHOWN_EVENT, type Client } from '../client/useClient';
+import { Globe, type GlobeState } from '../lib/globe';
+import { bareName, isoToFlag } from '../lib/region';
+import { showRate } from '../client/display';
+import { tip } from './Tooltip';
+
+const TEXTURES: [string, string, string] = ['./orbit/night.jpg', './orbit/water.jpg', './orbit/relief.jpg'];
+// No location lookup: the clock's offset is enough to place "here" on the right side of the planet.
+const HOME = { lat: 31, lon: -new Date().getTimezoneOffset() / 4 };
+
+/** The planet behind every page; 概览 leaves it open, with routes and labels, to be turned by hand. */
+export const Orbit = memo(function Orbit({
+  c,
+  open: home,
+  animated,
+  collapsed,
+}: {
+  c: Client;
+  open: boolean;
+  animated: boolean;
+  collapsed: boolean;
+}) {
+  const base = useRef<HTMLCanvasElement>(null);
+  const fx = useRef<HTMLCanvasElement>(null);
+  const fallback = useRef<HTMLCanvasElement>(null);
+  const labels = useRef(new Map<string, HTMLElement>());
+  const globe = useRef<Globe | null>(null);
+
+  const [shown, setShown] = useState<string | null>(null);
+
+  const pins = home ? orbitPins(c) : [];
+  const picked = pins.some((p) => p.id === shown) ? shown : null;
+  const state: GlobeState = {
+    view: home ? 'home' : 'page',
+    focus: picked,
+    left: collapsed ? 64 : 206,
+    light: document.documentElement.dataset.theme === 'light',
+    animated,
+    flow: (c.status?.traffic?.down_rate ?? 0) / 1048576,
+    home: HOME,
+    pins,
+  };
+  const latest = useRef(state);
+  latest.current = state;
+
+  useLayoutEffect(() => {
+    if (!base.current || !fx.current || !fallback.current) return;
+    const g = new Globe(
+      base.current, fx.current, fallback.current, TEXTURES,
+      (id) => labels.current.get(id) ?? null, () => setShown(null), latest.current,
+    );
+    globe.current = g;
+    const root = document.documentElement;
+    const visibility = () => g.setVisible(!document.hidden && root.dataset.katWindowHidden !== 'true');
+    const theme = () => g.set({ ...latest.current, light: root.dataset.theme === 'light' });
+    const observer = new MutationObserver(() => {
+      visibility();
+      theme();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-kat-window-hidden'] });
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
+    visibility();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
+      g.dispose();
+      globe.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => globe.current?.set(state));
+
+  useEffect(() => setShown(null), [home]);
+  useEffect(() => {
+    if (!picked) return;
+    const close = (e: KeyboardEvent) => e.key === 'Escape' && setShown(null);
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [picked]);
+
+  return (
+    <div className="orbit">
+      <canvas ref={base} aria-hidden="true" />
+      <canvas ref={fx} className="orbit-routes" aria-hidden="true" />
+      <canvas ref={fallback} className="orbit-static" aria-hidden="true" hidden />
+      {pins.map((p) => (
+        <button
+          key={p.id}
+          type="button"
+          // The same facts are in the panels; the planet stays out of the tab order.
+          tabIndex={-1}
+          className={'orbit-pin' + (picked === p.id ? ' is-open' : '')}
+          aria-label={`${p.id}，主要节点 ${p.label}，节点延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}，地区速率 ${p.rate == null ? '未知' : showRate(p.rate)}，地区连接 ${p.connections}`}
+          {...tip(picked === p.id ? undefined : `主要节点 ${p.label}，延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}`)}
+          aria-expanded={picked === p.id}
+          onClick={() => setShown(picked === p.id ? null : p.id)}
+          ref={(el) => {
+            if (el) labels.current.set(p.id, el);
+            else labels.current.delete(p.id);
+          }}
+        >
+          <span className="op-line op-head">
+            <span>{isoToFlag(p.id)} {p.id}</span>
+            <b className="num">{picked === p.id && '节点延迟 '}{p.probe == null ? '—' : `${p.probe} ms`}</b>
+          </span>
+          <span className="op-line"><span>主要节点</span><b {...tip(picked === p.id ? p.label : undefined, true)}>{bareName(p.label)}</b></span>
+          <span className="op-line"><span>地区速率</span><b className="num">{showRate(p.rate)}</b></span>
+          <span className="op-line"><span>地区连接</span><b className="num">{p.connections}</b></span>
+        </button>
+      ))}
+    </div>
+  );
+});

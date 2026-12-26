@@ -207,20 +207,20 @@ export async function stageDraft(
 ) {
   if (doc.saving) throw new Error('正在保存');
   if (doc.saved === null) throw new Error('配置未连接');
-  const initial = doc.revision;
+  const initial = doc.revision, accepted = doc.source;
   if (doc.dirty) {
     if (!(await confirm())) return false;
-    if (doc.revision !== initial) return false;
+    if (doc.revision !== initial || doc.source !== accepted) return false;
   }
   if (doc.saving) throw new Error('正在保存');
   const before = doc.revision;
   const result = await read();
   if (result === null) return false;
   if (doc.saving) throw new Error('正在保存');
-  if (doc.revision !== before) {
-    const current = doc.revision;
+  if (doc.revision !== before || doc.source !== accepted) {
+    const current = doc.revision, source = doc.source;
     if (!(await confirm())) return false;
-    if (doc.revision !== current) return false;
+    if (doc.revision !== current || doc.source !== source) return false;
   }
   if (doc.saving) throw new Error('正在保存');
   doc.setDraft(result.text, replyFormat(result.format), result.filename ?? '');

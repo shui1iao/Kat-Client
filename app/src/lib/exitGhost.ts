@@ -4,8 +4,8 @@
 // back for the length of its exit animation and then removed. The real node is
 // gone at once, so focus, events and state never see the ghost.
 const LEAVING: { selector: string; ms: number }[] = [
-  { selector: '.modal-mask', ms: 150 },
-  { selector: '.kat-pop, .rule-judge-pop', ms: 120 },
+  { selector: '.modal-mask', ms: 220 },
+  { selector: '.kat-pop, .filter-pop, .rule-judge-pop', ms: 160 },
   { selector: '.kat-tip', ms: 90 },
 ];
 const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');

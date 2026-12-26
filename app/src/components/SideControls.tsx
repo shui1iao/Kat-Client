@@ -6,11 +6,12 @@ import { Segmented, Switch } from './ui';
 import { measureDropdown, useDismissablePopup } from '../lib/floating';
 import { MODE_LABEL, type Mode } from '../client/types';
 import { resolveGroupPath } from '../client/groupDisplay';
+import { tunControl } from '../client/tray';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
 
-export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, collapsed = false }: { c: Client; onOpenGlobalGroup?: (groupName?: string) => void; collapsed?: boolean }) {
-  const mode = c.status?.mode ?? c.source?.client.mode;
+/** System proxy and TUN switches; icon buttons when the sidebar is collapsed. */
+export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c: Client; collapsed?: boolean }) {
   const network = c.network;
   const sys = network?.system_proxy;
   const tun = network?.tun;
@@ -19,17 +20,7 @@ export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, c
   const running = c.status?.runtime.state === 'running';
   const sysReady = running && Boolean(c.status?.local?.http?.ready);
   const tunReady = running && Boolean(c.status?.local?.socks?.ready);
-  const modes: Mode[] = ['rule', 'global', 'direct'];
-
-  const [pending, setPending] = useState<Mode | null>(null);
   const [netPending, setNetPending] = useState<{ key: 'sysproxy' | 'tun'; enabled: boolean } | null>(null);
-  const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number; width: number; maxHeight: number; up: boolean } | null>(null);
-  const pillRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  // Collapsed rail: compact mode menu anchored to the right of the rail button.
-  const [railMenu, setRailMenu] = useState<{ left: number; top: number } | null>(null);
-  const railModeRef = useRef<HTMLButtonElement>(null);
-  const railPopRef = useRef<HTMLDivElement>(null);
 
   const toggle = (key: 'sysproxy' | 'tun', enabled: boolean) => {
     if (netPending || busy) return;
@@ -38,122 +29,20 @@ export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, c
   };
 
   const sysShown = netPending?.key === 'sysproxy' ? netPending.enabled : !!sys?.enabled;
-  const tunShown = netPending?.key === 'tun' ? netPending.enabled : !!(tun?.intent ?? tun?.enabled);
+  const { on: tunOn, cleaning } = tunControl(tun);
+  const tunShown = netPending?.key === 'tun' ? netPending.enabled : tunOn;
+  const tunDisabled = !tun || busy || !!netPending || cleaning || (!tun.error && !tunOn && (!tunReady || !service?.installed));
+  const cleanupHint = cleaning ? '正在清理 TUN，请稍后再切换' : '';
   const tunState = netPending?.key === 'tun' ? (netPending.enabled ? 'starting' : 'stopping') : tun?.state;
-  const tunTransition = ['cleanup_pending', 'waiting_network', 'recovering', 'starting', 'stopping'].includes(tunState ?? '');
-
-  const shown = pending ?? mode;
-  const pick = (m: Mode) => {
-    setRailMenu(null);
-    if (mode === m || pending || !c.connected || c.doc.saving) return;
-    setMenuPos(null);
-    setPending(m);
-    void c.edit((d) => {
-      d.client.mode = m;
-      if (m === 'global') {
-        const gs = d.kernel.groups ?? [];
-        if (gs.length && (!d.client.global_group || !gs.some((g) => g.name === d.client.global_group))) {
-          d.client.global_group = gs[0].name;
-        }
-      }
-    }, c.reportOperationError).finally(() => setPending(null));
-  };
+  const tunTransition = cleaning || ['waiting_network', 'recovering', 'starting', 'stopping'].includes(tunState ?? '');
 
   const sysError = sys?.error ? errorText({ code: sys.error }) : '';
   const tunError = tun?.error ? errorText({ code: tun.error }) : '';
-  const groups = c.source?.kernel.groups ?? [];
-  const globalGroup = c.source?.client.global_group || groups[0]?.name;
-  const runningGroups = running ? c.status?.groups ?? [] : [];
-  const runtimeNodeNames = (c.status?.nodes ?? []).map((n) => n.name);
-  const groupNames = groups.map((g) => g.name);
-  const resolvedGlobalNode = globalGroup
-    ? resolveGroupPath(globalGroup, runningGroups, runtimeNodeNames, groupNames).node
-    : null;
-
-  useEffect(() => {
-    if (!collapsed) setRailMenu(null);
-  }, [collapsed]);
-
-  useDismissablePopup(!!railMenu, railModeRef, railPopRef, () => setRailMenu(null));
-  useDismissablePopup(!!menuPos, pillRef, popRef, () => setMenuPos(null));
-
-  // Keyboard model of a listbox popup: focus enters the current option, arrows
-  // move, Home/End jump, Enter/Space choose (native button), Tab/Escape close.
-  useEffect(() => {
-    if (!menuPos) return;
-    const pop = popRef.current;
-    const target = pop?.querySelector<HTMLElement>('.kat-opt[aria-selected="true"]') ?? pop?.querySelector<HTMLElement>('.kat-opt');
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
-  }, [!!menuPos]);
-  useEffect(() => {
-    if (!railMenu) return;
-    const pop = railPopRef.current;
-    const target = pop?.querySelector<HTMLElement>('.kat-opt[aria-selected="true"]') ?? pop?.querySelector<HTMLElement>('.kat-opt');
-    target?.focus({ preventScroll: true });
-  }, [!!railMenu]);
-  const onRailPopKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = [...(railPopRef.current?.querySelectorAll<HTMLElement>('.kat-opt:not(:disabled)') ?? [])];
-    if (!items.length) return;
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    const go = (n: number) => { e.preventDefault(); items[(n + items.length) % items.length].focus(); };
-    if (e.key === 'ArrowDown') go(i + 1);
-    else if (e.key === 'ArrowUp') go(i < 0 ? items.length - 1 : i - 1);
-    else if (e.key === 'Home') go(0);
-    else if (e.key === 'End') go(items.length - 1);
-    else if (e.key === 'Tab' || e.key === 'Escape') { e.preventDefault(); setRailMenu(null); railModeRef.current?.focus({ preventScroll: true }); }
-  };
-  const onPopKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = [...(popRef.current?.querySelectorAll<HTMLElement>('.kat-opt:not(:disabled)') ?? [])];
-    if (!items.length) return;
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    const go = (n: number) => { e.preventDefault(); items[(n + items.length) % items.length].focus(); };
-    if (e.key === 'ArrowDown') go(i + 1);
-    else if (e.key === 'ArrowUp') go(i < 0 ? items.length - 1 : i - 1);
-    else if (e.key === 'Home') go(0);
-    else if (e.key === 'End') go(items.length - 1);
-    else if (e.key === 'Tab' || e.key === 'Escape') { e.preventDefault(); setMenuPos(null); pillRef.current?.focus({ preventScroll: true }); }
-  };
-
-  const toggleGlobalMenu = () => {
-    if (menuPos || !pillRef.current) {
-      setMenuPos(null);
-      return;
-    }
-    setMenuPos(measureDropdown(pillRef.current, { gap: 6, margin: 10, minBelow: 220, minMaxH: 120, capMaxH: 300 }));
-  };
-
-  const selectGlobalGroup = (name: string) => {
-    setMenuPos(null);
-    pillRef.current?.focus({ preventScroll: true });
-    if (name === c.source?.client.global_group || c.doc.saving) return;
-    void c.edit((d) => {
-      d.client.global_group = name;
-    }, c.reportOperationError);
-  };
 
   if (collapsed) {
     const sysDisabled = !sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady);
-    const tunDisabled = !tun || busy || !!netPending || (!tun.error && !tun.intent && !tun.enabled && (!tunReady || !service?.installed));
     return (
-      <div className="side-rail-controls" aria-label="代理模式与接管开关">
-        <button
-          ref={railModeRef}
-          type="button"
-          className={'rail-btn rail-mode' + (railMenu ? ' is-open' : '') + (shown === 'global' ? ' is-global' : '')}
-          aria-haspopup="listbox"
-          aria-expanded={!!railMenu}
-          disabled={!c.connected}
-          onClick={() => {
-            if (railMenu) { setRailMenu(null); return; }
-            const r = railModeRef.current?.getBoundingClientRect();
-            if (r) setRailMenu({ left: Math.round(r.right + 8), top: Math.round(r.top) });
-          }}
-          {...tip('代理模式：' + (shown ? MODE_LABEL[shown] : '—'))}
-          aria-label={'代理模式：' + (shown ? MODE_LABEL[shown] : '未连接')}
-        >
-          {shown ? MODE_LABEL[shown].slice(0, 1) : '—'}
-        </button>
+      <div className="side-rail-controls" role="group" aria-label="入站接管开关">
         <button
           type="button"
           className={'rail-btn' + (sysShown ? ' on' : '') + (sysError ? ' has-error' : '')}
@@ -170,64 +59,158 @@ export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, c
           type="button"
           className={'rail-btn' + (tunShown ? ' on' : '') + (tunTransition ? ' is-transition' : '') + (tunError ? ' has-error' : '')}
           disabled={tunDisabled}
-          onClick={() => toggle('tun', !(tun?.intent ?? tun?.enabled))}
+          onClick={() => toggle('tun', !tunOn)}
           aria-pressed={tunShown}
-          aria-label="TUN"
+          aria-label={cleanupHint || 'TUN'}
           data-toggle="tun"
-          {...tip(tunError || (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
+          {...tip(cleanupHint || tunError || (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
         >
           <Icon name="shield" size={17} />
         </button>
-        {railMenu &&
-          createPortal(
-            <div ref={railPopRef} className="kat-pop rail-mode-pop" role="listbox" aria-label="代理模式" style={{ left: railMenu.left, top: railMenu.top }} onKeyDown={onRailPopKey}>
-              {modes.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="option"
-                  aria-selected={shown === m}
-                  className={'kat-opt' + (shown === m ? ' cur' : '')}
-                  onClick={() => pick(m)}
-                >
-                  <span>{MODE_LABEL[m]}</span>
-                </button>
-              ))}
-            </div>,
-            document.body,
-          )}
       </div>
     );
   }
 
   return (
-    <div className="side-controls" aria-label="代理模式与接管开关">
-      <Segmented
-        block
-        role="radiogroup"
-        ariaLabel="代理模式"
-        className="mode-seg"
-        busy={c.doc.saving || !!pending}
-        disabled={!c.connected}
-        value={shown}
-        onChange={pick}
-        options={modes.map((m) => ({
-          value: m,
-          label: MODE_LABEL[m],
-          checked: mode === m,
-          itemProps: { 'data-mode': m },
-        }))}
-      />
+      <div className="net-toggles" role="group" aria-label="入站接管开关">
+        <button
+          type="button"
+          className={'net-switch' + (sysShown ? ' on' : '') + (sysError ? ' has-error' : '')}
+          disabled={!sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady)}
+          onClick={() => toggle('sysproxy', !sys?.enabled)}
+          aria-pressed={sysShown}
+          data-toggle="sysproxy"
+          {...tip(sysError || null)}
+        >
+          {sysError && (
+            <span className="net-warning" {...tip(sysError)}>
+              <Icon name="alert" size={13} />
+            </span>
+          )}
+          <span className="ns-label">系统代理</span>
+          <Switch on={sysShown} />
+        </button>
 
-      <div className={'global-reveal' + (shown === 'global' ? ' open' : '')} inert={shown !== 'global'}>
-        <div className="global-reveal-inner">
+        <button
+          type="button"
+          className={
+            'net-switch' +
+            (tunShown ? ' on' : '') +
+            (tunTransition ? ' is-transition' : '') +
+            (tunError ? ' has-error' : '')
+          }
+          disabled={tunDisabled}
+          onClick={() => toggle('tun', !tunOn)}
+          aria-pressed={tunShown}
+          data-toggle="tun"
+          {...tip(
+            cleanupHint || tunError ||
+              (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : null),
+          )}
+        >
+          {tunError && (
+            <span className="net-warning" {...tip(tunError)}>
+              <Icon name="alert" size={13} />
+            </span>
+          )}
+          <span className="ns-label">{cleaning ? 'TUN 清理中' : 'TUN'}</span>
+          <Switch on={tunShown} />
+        </button>
+      </div>
+  );
+});
+
+/** Proxy mode, always at the same place in the title bar; global mode adds its exit group to the left. */
+export const ModeControl = memo(function ModeControl({ c, onOpenGlobalGroup }: { c: Client; onOpenGlobalGroup?: (groupName?: string) => void }) {
+  const mode = c.status?.mode ?? c.source?.client.mode;
+  const running = c.status?.runtime.state === 'running';
+  const modes: Mode[] = ['rule', 'global', 'direct'];
+  const [pending, setPending] = useState<Mode | null>(null);
+  const [menuPos, setMenuPos] = useState<ReturnType<typeof measureDropdown>>(null);
+  const pillRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+
+  const shown = pending ?? mode;
+  const saving = !!pending || c.doc.saving || c.busy.has('save');
+  const locked = !c.connected || saving || c.doc.installing || c.doc.uncertain || c.appRestarting;
+  useEffect(() => {
+    if (locked || shown !== 'global') setMenuPos(null);
+  }, [locked, shown]);
+  const pick = (m: Mode) => {
+    if (mode === m || locked) return;
+    setMenuPos(null);
+    setPending(m);
+    void c.edit((d) => {
+      d.client.mode = m;
+      if (m === 'global') {
+        const gs = d.kernel.groups ?? [];
+        if (gs.length && (!d.client.global_group || !gs.some((g) => g.name === d.client.global_group))) {
+          d.client.global_group = gs[0].name;
+        }
+      }
+    }, c.reportOperationError).finally(() => setPending(null));
+  };
+
+  const groups = c.source?.kernel.groups ?? [];
+  const globalGroup = c.source?.client.global_group || groups[0]?.name;
+  const runningGroups = running ? c.status?.groups ?? [] : [];
+  const runtimeNodeNames = (c.status?.nodes ?? []).map((n) => n.name);
+  const groupNames = groups.map((g) => g.name);
+  const resolvedGlobalNode = globalGroup
+    ? resolveGroupPath(globalGroup, runningGroups, runtimeNodeNames, groupNames).node
+    : null;
+
+  useDismissablePopup(!!menuPos, pillRef, popRef, () => setMenuPos(null));
+
+  // Keyboard model of a listbox popup: focus enters the current option, arrows
+  // move, Home/End jump, Enter/Space choose (native button), Tab/Escape close.
+  useEffect(() => {
+    if (!menuPos) return;
+    const pop = popRef.current;
+    const target = pop?.querySelector<HTMLElement>('.kat-opt[aria-selected="true"]') ?? pop?.querySelector<HTMLElement>('.kat-opt');
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [!!menuPos]);
+  const onPopKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = [...(popRef.current?.querySelectorAll<HTMLElement>('.kat-opt:not(:disabled)') ?? [])];
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const go = (n: number) => { e.preventDefault(); items[(n + items.length) % items.length].focus(); };
+    if (e.key === 'ArrowDown') go(i + 1);
+    else if (e.key === 'ArrowUp') go(i < 0 ? items.length - 1 : i - 1);
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(items.length - 1);
+    else if (e.key === 'Tab' || e.key === 'Escape') { e.preventDefault(); setMenuPos(null); pillRef.current?.focus({ preventScroll: true }); }
+  };
+
+  const toggleGlobalMenu = () => {
+    if (locked || menuPos || !pillRef.current) {
+      setMenuPos(null);
+      return;
+    }
+    setMenuPos(measureDropdown(pillRef.current, { gap: 6, margin: 10, minBelow: 220, minMaxH: 120, capMaxH: 300 }));
+  };
+
+  const selectGlobalGroup = (name: string) => {
+    if (locked || c.doc.saving) return;
+    setMenuPos(null);
+    pillRef.current?.focus({ preventScroll: true });
+    if (name === c.source?.client.global_group) return;
+    void c.edit((d) => {
+      d.client.global_group = name;
+    }, c.reportOperationError);
+  };
+
+  return (
+    <div className="mode-control">
+      {shown === 'global' && (
         <button
           ref={pillRef}
           type="button"
           className={'global-group-pill' + (menuPos ? ' is-open' : '')}
           aria-haspopup="listbox"
           aria-expanded={!!menuPos}
-          disabled={!c.connected}
+          disabled={locked}
           onClick={toggleGlobalMenu}
           onKeyDown={(e) => {
             if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !menuPos) {
@@ -247,10 +230,23 @@ export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, c
           </span>
           <Icon name="chevDown" size={12} />
         </button>
-        </div>
-      </div>
-
-      {shown === 'global' &&
+      )}
+      <Segmented
+        role="radiogroup"
+        ariaLabel="代理模式"
+        className="mode-seg"
+        busy={saving}
+        disabled={locked}
+        value={shown}
+        onChange={pick}
+        options={modes.map((m) => ({
+          value: m,
+          label: MODE_LABEL[m],
+          checked: mode === m,
+          itemProps: { 'data-mode': m },
+        }))}
+      />
+      {shown === 'global' && !locked &&
         menuPos &&
         createPortal(
           <div
@@ -300,52 +296,6 @@ export const SideControls = memo(function SideControls({ c, onOpenGlobalGroup, c
           </div>,
           document.body,
         )}
-
-      <div className="net-toggles" role="group" aria-label="入站接管开关">
-        <button
-          type="button"
-          className={'net-switch' + (sysShown ? ' on' : '') + (sysError ? ' has-error' : '')}
-          disabled={!sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady)}
-          onClick={() => toggle('sysproxy', !sys?.enabled)}
-          aria-pressed={sysShown}
-          data-toggle="sysproxy"
-          {...tip(sysError || null)}
-        >
-          {sysError && (
-            <span className="net-warning" {...tip(sysError)}>
-              <Icon name="alert" size={13} />
-            </span>
-          )}
-          <span className="ns-label">系统代理</span>
-          <Switch on={sysShown} />
-        </button>
-
-        <button
-          type="button"
-          className={
-            'net-switch' +
-            (tunShown ? ' on' : '') +
-            (tunTransition ? ' is-transition' : '') +
-            (tunError ? ' has-error' : '')
-          }
-          disabled={!tun || busy || !!netPending || (!tun.error && !tun.intent && !tun.enabled && (!tunReady || !service?.installed))}
-          onClick={() => toggle('tun', !(tun?.intent ?? tun?.enabled))}
-          aria-pressed={tunShown}
-          data-toggle="tun"
-          {...tip(
-            tunError ||
-              (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : null),
-          )}
-        >
-          {tunError && (
-            <span className="net-warning" {...tip(tunError)}>
-              <Icon name="alert" size={13} />
-            </span>
-          )}
-          <span className="ns-label">TUN</span>
-          <Switch on={tunShown} />
-        </button>
-      </div>
     </div>
   );
 });

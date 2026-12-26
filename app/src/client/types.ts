@@ -31,7 +31,7 @@ export interface DocumentSource extends SourceObject {
   kernel: SourceObject & { outbounds?: Outbound[]; groups?: Group[]; providers?: LegacyProvider[]; routing?: SourceObject & { rules?: SourceObject[]; final?: string } };
 }
 interface ScoreParts {response_ms:number;failure_ms:number;jitter_ms:number;probe_ms:number|null;real_ms:number|null;real_share:number;weight:number}
-export interface MemberStatus {decision_score_ms?:number|null; score_parts?:ScoreParts; effective_samples?:number;sample_count?:number;success_rate?:number|null;health_state?:string;cooldown_until?:string;confirm_progress?:number;confirm_required?:number;dial_ms?:number; probe_error?:string; name: string; protocol?: string; probe_ms: number | null; probe_at?: string | null; weight: number; available: boolean; selected: boolean }
+export interface MemberStatus {decision_score_ms?:number|null; score_parts?:ScoreParts; effective_samples?:number;sample_count?:number;success_rate?:number|null;health_state?:string;cooldown_until?:string;confirm_progress?:number;confirm_required?:number;dial_ms?:number; probe_error?:string; name: string; protocol?: string; probe_ms: number | null; probe_at?: string | null; weight: number; available: boolean | null; selected: boolean }
 export interface GroupStatus {selection_mode?:"site"|"group";algorithm_version?:number;most_used_member?:string;learned_sites?:number;selection_reason?:string;candidate?:string;confirm_progress?:number;confirm_required?:number;remaining_dwell_ms?:number;default_member?:string; name: string; type: string; current: string | null; fixed?: string; members: MemberStatus[] }
 export interface ProbeResult {cold_ms?:number|null; name: string; probe_ms: number | null; at: string; error?: string; error_code?: string; error_stage?: 'queue' | 'dependency' | 'target' }
 export interface FlowDetails {process_name?:string;process_path?:string;domain_suffix?:string;flow_id?:string;inbound_kind?:'tun'|'system_proxy'|'socks'|'http';source_addr?:string;dest_host?:string;sniffed?:boolean;dest_ip?:string;dest_ips?:string[];remote_dns?:boolean;dns_ms?:number;dial_ms?:number;handshake_ms?:number;error_text?:string;error_stage?:'dns'|'connect'|'tls'|'proxy_handshake'|'rule_reject'|'canceled'|'process'}
@@ -39,7 +39,7 @@ export interface KernelLogEntry {seq:number;time:string;level:'debug'|'info'|'wa
 export interface KernelLogsReply { instance:number;entries:KernelLogEntry[];next_seq:number;dropped:number}
 export interface ConnectionInfo extends FlowDetails { process_name?:string; id:number; member_ids?:number[]; network:string; inbound:string; source:string; target:string; host?:string; rule:string; chain:string[]; start:string; duration_ms:number; up:number; down:number }
 export interface ClosedConnection extends ConnectionInfo { end:string }
-export interface ConnectionsReply { connection_instance?:string; active:ConnectionInfo[]; closed:ClosedConnection[]; total:number|null }
+export interface ConnectionsReply { connection_instance?:string; sampled_at?:number; active:ConnectionInfo[]; closed:ClosedConnection[]; total:number|null }
 interface RuleHits { name:string; hits:number; up:number; down:number }
 export interface SniffSettings { enabled:boolean; override_destination:boolean; tcp_ports?:string; udp_ports?:string; timeout?:string; skip_domain?:string[] }
 export interface ConnLogEntry extends FlowDetails { start?:string;end?:string;up?:number;down?:number;duration_ms?:number;ended?:boolean; seq:number; time:string; network:string; source:string; target:string; host?:string; rule:string; chain:string[]; outcome:'ok'|'error'|'rejected'|'idle'; code?:string }
@@ -66,6 +66,7 @@ export interface CoreStatus {
   groups: GroupStatus[];
   nodes: { name: string; type: string; source?: string; probe_ms: number | null; probe_at?: string | null; probe_error?:string }[];
   traffic: {
+    rate_sample?: (SpeedSample & { from: number }) | null;
     up_rate: number | null;
     down_rate: number | null;
     total_up: number | null;
@@ -135,7 +136,7 @@ export interface DNSCacheListReply {
   entries: DNSCacheItem[];
 }
 export type CoreMethod = 'routing.previewTarget' | 'diagnostics.network' | 'icon.cached' | 'icon.get' | 'group.filter_preview' | 'hello' | 'document.get' | 'document.validate' | 'document.apply' | 'core.start' | 'core.stop' | 'core.reload' | 'status' | 'probe.node' | 'probe.group' | 'import.parse' | 'subscription.preview' | 'subscription.cancel' | 'subscription.select' | 'subscription.read' | 'subscription.status' | 'subscription.migrate' | 'probe.all' | 'connections.close' | 'logs.get' | 'connections.list' | 'logs.connections' | 'logs.kernel' | 'dns.query' | 'dns.cache.clear' | 'dns.cache.list' | 'logs.dns' | 'resources.list' | 'resources.read' | 'resources.refresh' | 'traffic.speed_history';
-export interface SpeedSample { at: number; down: number; up: number }
+export interface SpeedSample { from?: number; at: number; down: number; up: number }
 export interface SpeedHistoryReply { fine: SpeedSample[]; coarse: SpeedSample[] }
 export type HostCommand = 'lan_addresses' | 'update_recover' | 'update_state' | 'update_check' | 'update_download' | 'update_install' | 'update_cancel' | 'update_settings' | 'update_handoff_reply' | 'update_dismiss' | 'tray_sync' | 'core_restart' | 'network_status' | 'system_proxy_set' | 'tun_set' | 'network_service_install' | 'network_service_uninstall' | 'window_action' | 'desktop_settings_get' | 'desktop_settings_set' | 'document_import' | 'document_export' | 'workspace_open' | 'diagnostics_get' | 'diagnostics_export';
 const STATE_LABEL: Record<string, string> = { cleanup_pending:'关闭，清理待完成',waiting_network:'等待网络',recovering:'正在恢复',off: '关闭', on: '开启', stopping: '关闭中', absent: '未安装', installing: '安装中', uninstalling: '卸载中', stopped: '已停止', starting: '启动中', running: '运行中', error: '错误', uninstalled: '未安装', installed: '已安装', unsupported: '不支持', foreign: '启动项冲突', disabled: '已禁用', enabled: '开启' };
@@ -177,7 +178,15 @@ interface ElevationLaunchState {last:ElevationObservation;failure?:ElevationObse
 interface ElevationReport {gui?:ElevationObservation;service?:ElevationLaunchState;helper_exit?:number;control_connected?:boolean;status_error?:ElevationObservation;}
 
 type UpdateKind = 'client' | 'core';
+export interface UpdateTask {
+  id: string;
+  offer: string;
+  step: 'download' | 'install';
+  status: 'running' | 'cancelling' | 'cancelled' | 'failed' | 'succeeded';
+  message: string;
+}
 export interface UpdateRow {
+  task?: UpdateTask | null;
   kind: UpdateKind;
   current: string;
   latest: string | null;
@@ -192,7 +201,7 @@ export interface UpdateRow {
 }
 export interface UpdateProposal {
   nonce: string;
-  kind: UpdateKind | 'rollback' | 'rollback-core';
+  kind: UpdateKind | 'rollback' | 'rollback-core' | 'uninstall';
   version: string;
 }
 export interface UpdateState {

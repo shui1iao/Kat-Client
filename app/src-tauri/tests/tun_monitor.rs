@@ -23,12 +23,46 @@ use std::{
 use tokio::sync::{oneshot, watch, Mutex as AsyncMutex};
 
 mod identity {
-    pub fn workspace() -> kat_host::error::Result<std::path::PathBuf> {
-        let dir = std::env::temp_dir().join(format!("kat-tun-monitor-test-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        Ok(dir)
+    use std::{fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
+
+    struct Workspace(PathBuf);
+    impl Workspace {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            loop {
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("kat-tun-monitor-test-{}-{id}", std::process::id()));
+                match fs::create_dir(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => panic!("cannot create TUN test workspace: {e}"),
+                }
+            }
+        }
+    }
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // These current-thread Tokio tests must not replace another test's open
+    // intent file. Keep a stable root per thread, like the mock service report.
+    thread_local! { static ROOT: Workspace = Workspace::new(); }
+    pub fn workspace() -> kat_host::error::Result<PathBuf> {
+        Ok(ROOT.with(|root| root.0.clone()))
     }
 }
+
+#[test]
+fn concurrent_tests_keep_distinct_stable_workspaces() {
+    let root = identity::workspace().unwrap();
+    let other = std::thread::spawn(|| identity::workspace().unwrap()).join().unwrap();
+    assert_ne!(root, other);
+    assert_eq!(identity::workspace().unwrap(), root);
+    assert!(root.is_dir());
+}
+
 mod proxy {
     pub fn restore() -> kat_host::error::Result<()> {
         Ok(())

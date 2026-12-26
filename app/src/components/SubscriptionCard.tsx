@@ -28,7 +28,7 @@ export function SubscriptionCard({
   const editable = c.connected && !c.doc.saving;
   const result = c.subscriptionResults[s.id];
   const notice = c.subscriptionNotices[s.id];
-  const needsConfirm = !!notice?.includes('订阅变化需要确认');
+  const needsConfirm = !!c.subscriptionReviews[s.id];
   const failure = needsConfirm ? undefined : notice ?? (result && !result.success ? subscriptionFailureText(result) : undefined);
   const updated = s.updated ? shortDateTimeStr(s.updated * 1000) : '—';
   const active = s.active !== false;
@@ -152,7 +152,7 @@ export function SubscriptionCard({
               className="sub-failure"
               onClick={() => c.showSubscriptionFailure(notice ? failure : result && !result.success ? result : failure)}
             >
-              更新失败：{subscriptionFailureShort(failure)}
+              {failure.startsWith('配置已提交') ? '已提交，请检查网络' : failure.startsWith('配置提交后') ? '正在核对配置' : `更新失败：${subscriptionFailureShort(failure)}`}
             </button>
           ) : (
             <span className="sub-updated num">

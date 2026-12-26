@@ -2,10 +2,10 @@ import { readDocument } from './document';
 import type { DocumentFormat, DocumentSource, SubscriptionPreview, SubscriptionStatus } from './types';
 import type { DocumentSession } from './session';
 export function importKind(text:string, format:DocumentFormat='yaml'):'native'|'clash'|'nodes' {
- try {const d=readDocument(text,format);if(d?.schema_version===1&&d.client&&d.kernel)return 'native';if(d&&typeof d==='object'&&['proxies','proxy-groups','rule-providers','rules'].some(k=>Object.hasOwn(d,k)))return 'clash';}catch { /* core returns the authoritative safe error */ }
+ try {const d=readDocument(text,format);if(d?.schema_version===1)return 'native';if(d&&typeof d==='object'&&['proxies','proxy-groups','rule-providers','rules'].some(k=>Object.hasOwn(d,k)))return 'clash';}catch { /* core returns the authoritative safe error */ }
  return 'nodes';
 }
-function assertSubscriptionWritable(doc:DocumentSession) {
+export function assertSubscriptionWritable(doc:DocumentSession) {
  if(doc.saved===null)throw new Error('配置未连接');
  if(doc.dirty||doc.draftFilename)throw new Error('请先保存或取消原文草稿；导入不会覆盖草稿');
  if(doc.saving||doc.installing||doc.uncertain)throw new Error('请等待当前保存或安装完成');
@@ -16,37 +16,83 @@ export async function acceptSubscription(doc:DocumentSession,p:SubscriptionPrevi
  if(!p.token||!p.text||!p.format||(p.issues??[]).length)throw new Error('没有可接纳的完整候选');
  await doc.save(p.text,p.format);
 }
-export function dueSubscriptions(source:DocumentSource|null,now:number,attempts:Map<string,number>,statuses:Record<string,SubscriptionStatus>={},busy:Set<string>=new Set()) {
- return (source?.subscriptions??[]).filter(s=>{
-  const finished=attempts.get(s.id),state=statuses[s.id];
-  const deadline=state?.next_due??(finished===undefined?s.updated+s.interval:finished+Math.min(s.interval,1800));
-  return s.url&&s.auto_update!==false&&!busy.has('subscription:'+s.id)&&now>=deadline;
- });
+export function dueSubscriptions(source: DocumentSource | null, now: number, attempts: Map<string, number>,
+  statuses: Record<string, SubscriptionStatus> = {}, busy: Set<string> = new Set(), pending: ReadonlySet<string> = new Set()) {
+  return (source?.subscriptions ?? []).filter(s => {
+    if (!s.url || s.auto_update === false || busy.has('subscription:' + s.id) || pending.has(s.id)) return false;
+    const state = statuses[s.id], retry = Math.min(s.interval, 1800);
+    // A preview/transport failure may not have reached the persisted ledger.
+    // Its earlier next_due must not override the latest local completion.
+    const local = attempts.get(s.id);
+    // Saving settings alone does not record a new download. Recalculate from
+    // its real completion so changing a 24h interval to 1h takes effect now.
+    const deadline = state && Number.isFinite(state.finished) && state.finished > 0
+      ? state.finished + (state.success ? s.interval : retry)
+      : state?.next_due ?? (local === undefined ? s.updated + s.interval : 0);
+    return now >= Math.max(deadline, local === undefined ? 0 : local + retry);
+  }).sort((a, b) => (attempts.get(a.id) ?? 0) - (attempts.get(b.id) ?? 0));
 }
-export function intervalLabel(seconds:number){const minutes=seconds/60;return '每 '+(minutes>=1440&&minutes%1440===0?minutes/1440+' 天':minutes>=60&&minutes%60===0?minutes/60+' 小时':minutes+' 分钟');}
+export function intervalLabel(seconds:number){
+  if (seconds % 60 !== 0) return `每 ${seconds} 秒`;
+  const minutes=seconds/60;
+  return '每 '+(minutes>=1440&&minutes%1440===0?minutes/1440+' 天':minutes>=60&&minutes%60===0?minutes/60+' 小时':minutes+' 分钟');
+}
 
 interface SubscriptionTransport{preview(params:Record<string,unknown>):Promise<SubscriptionPreview>;cancel(token:string):Promise<unknown>}
-// Network work never owns DocumentSession.saving. One optimistic remerge
-// handles intervening accepted edits; a second conflict remains explicit.
-export async function backgroundSubscription(doc:DocumentSession,api:SubscriptionTransport,params:Record<string,unknown>,approved?:{preview:SubscriptionPreview;revision:number}){
- if(doc.saved===null||doc.installing||doc.uncertain)throw new Error('请先连接并完成当前安装或配置核对');
- for(let attempt=0;attempt<2;attempt++){
-  while(doc.saving)await new Promise(r=>setTimeout(r,20));
-  const revision=doc.revision;let p:SubscriptionPreview|undefined;
-  try{
-   p=approved&&approved.revision===revision?approved.preview:await api.preview(params);
-   if(doc.revision!==revision){if(attempt===0)continue;throw new Error('配置再次变化，请重新更新订阅；原配置已保留');}
-   if(p.kind==='native')throw {code:'subscription_native_config'};
-   if(p.kind&&p.kind!=='full')throw {code:'subscription_format_unsupported'};
-   if(p.issues?.length)throw new Error(p.issues[0]);
-   if(p.needs_confirmation&&!(approved?.preview===p&&approved.revision===revision)){const review={preview:p,revision};p=undefined;return {confirmation:review};}
-   if(!p.token||!p.text||!p.format)throw new Error('没有可接纳的完整候选');
-   if(doc.installing||doc.uncertain)throw new Error('请等待安装或配置核对完成后重新更新');
-   await doc.save(p.text,p.format,true);return {done:true};
-  }catch(e){if(attempt===0&&['subscription_stale','candidate_expired'].includes((e as any)?.code)){approved=undefined;continue;}throw e;}
-  finally{if(p?.token)await api.cancel(p.token).catch(()=>{});}
- }
- throw new Error('配置变化，请重新更新订阅；原配置已保留');
+export interface SubscriptionReview {
+  readonly preview: SubscriptionPreview;
+  readonly revision: number;
+  readonly params: Readonly<Record<string, unknown>>;
+}
+// Only the exact review returned to the UI is redeemable, once. Never infer
+// approval from a shared modal key, matching document text or revision alone.
+const reviews = new WeakMap<SubscriptionReview, { source: DocumentSource | null; request: string; token: string }>();
+export function releaseReview(review: SubscriptionReview) {
+  const issued = reviews.get(review);
+  reviews.delete(review);
+  return issued?.token;
+}
+
+export async function backgroundSubscription(doc: DocumentSession, api: SubscriptionTransport,
+  params: Record<string, unknown>, approved?: SubscriptionReview) {
+  const request = Object.freeze(structuredClone(params));
+  const issued = approved && reviews.get(approved);
+  const token = approved && releaseReview(approved);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    while (doc.saving) await new Promise(r => setTimeout(r, 20));
+    const revision = doc.revision, source = doc.source;
+    const authorized = attempt === 0 && approved && issued && issued.source === source && approved.revision === revision &&
+      issued.request === stableSubscriptionKey(request) && token === approved.preview.token;
+    let p = authorized ? approved?.preview : undefined;
+    try {
+      if (attempt === 0 && token && !authorized) await api.cancel(token).catch(() => {});
+      if (doc.saved === null || doc.installing || doc.uncertain) throw new Error('请先连接并完成当前安装或配置核对');
+      p ??= await api.preview(request);
+      if (doc.revision !== revision || doc.source !== source) {
+        if (attempt === 0) continue;
+        throw new Error('配置再次变化，请重新更新订阅；原配置已保留');
+      }
+      if (p.kind === 'native') throw {code:'subscription_native_config'};
+      if (p.kind && p.kind !== 'full') throw {code:'subscription_format_unsupported'};
+      if (p.issues?.length) throw new Error(p.issues[0]);
+      if (typeof p.token !== 'string' || !p.token || typeof p.text !== 'string' || !p.text || !p.format) throw new Error('没有可接纳的完整候选');
+      if (request.id && p.id && request.id !== p.id) throw new Error('订阅与预览不匹配，请重新预览');
+      if (!authorized && (p.needs_confirmation || approved)) {
+        const review = Object.freeze({ preview: Object.freeze({...p, changes: [...(p.changes ?? [])]}), revision, params: request });
+        reviews.set(review, { source, request: stableSubscriptionKey(request), token: p.token });
+        p = undefined; // transfer cancellation to the review owner
+        return {confirmation: review};
+      }
+      await doc.save(p.text, p.format, true);
+      return {done:true};
+    } catch (e) {
+      if (attempt === 0 && ['subscription_stale', 'candidate_expired'].includes((e as any)?.code)) continue;
+      throw e;
+    } finally {
+      if (p?.token) await api.cancel(p.token).catch(() => {});
+    }
+  }
+  throw new Error('配置变化，请重新更新订阅；原配置已保留');
 }
 
 export function routeLabel(route?:string){return route==='kernel_rules'?'经 Kat 内核下载':route==='windows_static_http'?'经第三方系统代理下载':route==='direct'?'直连下载':'尚无成功路线';}

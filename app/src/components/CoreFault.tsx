@@ -18,22 +18,25 @@ export function CoreFaultBanner({ c }: { c: Client }) {
     c.kernelRestarting ||
     c.appRestarting ||
     c.busy.has('core') ||
-    c.busy.has('connect') ||
     c.status?.runtime.state === 'starting';
 
-  if (startupGrace || starting || !c.coreUnreachable) return null;
-  const reason = c.statusError || c.error || '内核没有响应状态请求';
+  if (startupGrace || starting || !(c.coreUnreachable || c.networkStale || c.rateStale)) return null;
+  const title = c.coreUnreachable ? 'Kat 内核未响应' : c.networkStale ? '网络状态已过期' : '速率数据已过期';
+  const reason = c.coreUnreachable ? c.statusError || c.error || '内核没有响应状态请求'
+    : c.networkStale ? '正在重新读取系统代理和 TUN 状态' : '正在等待内核返回新的速率样本';
   const retrying = c.busy.has('connect');
   return (
     <div className="core-fault" role="alert">
       <span className="core-fault-dot" aria-hidden="true" />
       <div className="core-fault-text">
-        <b>无法连接 Kat 内核</b>
+        <b>{title}</b>
         <span className="core-fault-reason" {...tip(reason, true)}>{reason}</span>
       </div>
-      <button type="button" className="btn sm" disabled={retrying} onClick={() => void c.connect()}>
-        {retrying ? '连接中…' : '重新连接'}
-      </button>
+      {c.coreUnreachable && (
+        <button type="button" className="btn sm" disabled={retrying} onClick={() => void c.connect()}>
+          {retrying ? '连接中…' : '重新连接'}
+        </button>
+      )}
     </div>
   );
 }

@@ -6,8 +6,10 @@ import (
 	"github.com/shui1iao/Kat/internal/kernel"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type ConnectionEntry struct {
@@ -133,33 +135,86 @@ func lanSubnetTarget(target string) string {
 	}
 	return ""
 }
-func connGroupTarget(c kernel.ConnInfo) string {
-	if c.DestHost == "" && c.Host == "" {
-		if sub := lanSubnetTarget(c.Target); sub != "" {
-			return sub
+
+// Keep separate fields: rules, paths and node names may themselves contain '|'.
+type connectionKey struct {
+	network, host, target, rule, chain, process string
+}
+
+type connectionSlot struct {
+	row     int
+	unnamed bool
+}
+
+type connectionIndex map[connectionKey]connectionSlot
+
+// The empty process key always points to the first row for a base key. An
+// unnamed first row is promoted once; subsequent unnamed rows still match
+// that row, never a later process. Missing targets are not groupable.
+func (idx connectionIndex) locate(c kernel.ConnInfo, next int) int {
+	key := connectionKey{network: c.Network, host: c.DestHost, target: c.Target, rule: c.Rule}
+	if key.host == "" {
+		key.host = c.Host
+	}
+	if key.host == "" {
+		if key.target == "" {
+			return next
+		}
+		if sub := lanSubnetTarget(key.target); sub != "" {
+			key.target = sub
 		}
 	}
-	if c.DestHost != "" {
-		return c.DestHost + "|" + c.Target
+	var encoded []byte
+	for _, part := range c.Chain {
+		encoded = strconv.AppendInt(encoded, int64(len(part)), 10)
+		encoded = append(encoded, ':')
+		encoded = append(encoded, part...)
 	}
-	if c.Host != "" {
-		return c.Host + "|" + c.Target
+	key.chain = string(encoded)
+	first, exists := idx[key]
+	if !exists {
+		first = connectionSlot{row: next, unnamed: c.ProcessName == ""}
+		idx[key] = first
+	} else if c.ProcessName != "" && first.unnamed {
+		first.unnamed = false
+		idx[key] = first
+		key.process = c.ProcessName
+		idx[key] = first
+		return first.row
 	}
-	return c.Target
+	if c.ProcessName == "" {
+		return first.row
+	}
+	key.process = c.ProcessName
+	if slot, ok := idx[key]; ok {
+		return slot.row
+	}
+	idx[key] = connectionSlot{row: next}
+	return next
 }
-func connBaseKey(c kernel.ConnInfo) string {
-	t := connGroupTarget(c)
-	if t == "" {
-		return ""
+
+func normalizeConnSlices(c *kernel.ConnInfo) {
+	if c.Chain == nil {
+		c.Chain = []string{}
 	}
-	return c.Network + "|" + t + "|" + c.Rule + "|" + strings.Join(c.Chain, "|")
+	if c.DestIPs == nil {
+		c.DestIPs = []string{}
+	}
 }
-func sameConnGroup(a, b kernel.ConnInfo) bool {
-	ka, kb := connBaseKey(a), connBaseKey(b)
-	if ka == "" || ka != kb {
-		return false
+
+func addConnection(dst *kernel.ConnInfo, c kernel.ConnInfo) {
+	if dst.Target != c.Target {
+		if sub := lanSubnetTarget(c.Target); sub != "" {
+			dst.Target = sub
+		}
 	}
-	return a.ProcessName == b.ProcessName || a.ProcessName == "" || b.ProcessName == ""
+	dst.Up += c.Up
+	dst.Down += c.Down
+	if dst.ProcessName == "" && c.ProcessName != "" {
+		dst.ProcessName = c.ProcessName
+		dst.ProcessPath = c.ProcessPath
+		dst.ProcessStatus = c.ProcessStatus
+	}
 }
 
 type activeConnection struct {
@@ -169,74 +224,53 @@ type activeConnection struct {
 
 func mergeActiveConns(in []kernel.ConnInfo) []activeConnection {
 	out := make([]activeConnection, 0, len(in))
+	idx := make(connectionIndex, len(in))
 	for _, c := range in {
-		found := -1
-		for i := range out {
-			if sameConnGroup(out[i].ConnInfo, c) {
-				found = i
-				break
-			}
-		}
-		if found >= 0 {
-			if out[found].Target != c.Target {
-				if sub := lanSubnetTarget(c.Target); sub != "" {
-					out[found].Target = sub
-				}
-			}
-			out[found].MemberIDs = append(out[found].MemberIDs, c.ID)
-			out[found].Up += c.Up
-			out[found].Down += c.Down
-			if out[found].ProcessName == "" && c.ProcessName != "" {
-				out[found].ProcessName = c.ProcessName
-				out[found].ProcessPath = c.ProcessPath
-				out[found].ProcessStatus = c.ProcessStatus
-			}
-			if c.DurationMS > out[found].DurationMS {
-				out[found].DurationMS = c.DurationMS
-				out[found].Start = c.Start
-			}
+		i := idx.locate(c, len(out))
+		if i == len(out) {
+			normalizeConnSlices(&c)
+			out = append(out, activeConnection{ConnInfo: c, MemberIDs: []uint64{c.ID}})
 			continue
 		}
-		out = append(out, activeConnection{ConnInfo: c, MemberIDs: []uint64{c.ID}})
+		dst := &out[i]
+		addConnection(&dst.ConnInfo, c)
+		dst.MemberIDs = append(dst.MemberIDs, c.ID)
+		if c.DurationMS > dst.DurationMS {
+			dst.DurationMS = c.DurationMS
+			dst.Start = c.Start
+		}
 	}
 	return out
 }
 func mergeClosedConns(in []kernel.ClosedConn) []kernel.ClosedConn {
-	if len(in) <= 1 {
-		return in
-	}
 	out := make([]kernel.ClosedConn, 0, len(in))
+	idx := make(connectionIndex, len(in))
 	for _, c := range in {
-		found := -1
-		for i := range out {
-			if sameConnGroup(out[i].ConnInfo, c.ConnInfo) {
-				found = i
-				break
-			}
-		}
-		if found >= 0 {
-			if out[found].Target != c.Target {
-				if sub := lanSubnetTarget(c.Target); sub != "" {
-					out[found].Target = sub
-				}
-			}
-			out[found].Up += c.Up
-			out[found].Down += c.Down
-			out[found].DurationMS += c.DurationMS
-			if out[found].ProcessName == "" && c.ProcessName != "" {
-				out[found].ProcessName = c.ProcessName
-				out[found].ProcessPath = c.ProcessPath
-				out[found].ProcessStatus = c.ProcessStatus
-			}
-			if c.End.After(out[found].End) {
-				out[found].End = c.End
-			}
+		i := idx.locate(c.ConnInfo, len(out))
+		if i == len(out) {
+			normalizeConnSlices(&c.ConnInfo)
+			out = append(out, c)
 			continue
 		}
-		out = append(out, c)
+		dst := &out[i]
+		addConnection(&dst.ConnInfo, c.ConnInfo)
+		dst.DurationMS += c.DurationMS
+		if c.End.After(dst.End) {
+			dst.End = c.End
+		}
 	}
 	return out
 }
+
+func observeConnection(c kernel.ConnInfo) {
+	rememberObservedProcess(c.ProcessName, c.ProcessPath)
+	if c.DestHost != "" {
+		rememberObservedIPHost(c.DestIP, c.DestHost)
+	} else if c.Host != "" {
+		rememberObservedIPHost(c.DestIP, c.Host)
+	}
+}
+
 func (h *Host) listConnections(raw json.RawMessage) (any, *Error) {
 	var p struct {
 		Limit json.RawMessage `json:"closed_limit"`
@@ -249,31 +283,25 @@ func (h *Host) listConnections(raw json.RawMessage) (any, *Error) {
 		return nil, e
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	active, closed := []kernel.ConnInfo{}, []kernel.ClosedConn{}
+	instance := h.connectionInstance
+	var active []kernel.ConnInfo
+	var closed []kernel.ClosedConn
 	var total any
 	if h.server != nil {
 		active, closed = h.server.ClientConnections(limit)
-		for i := range active {
-			rememberObservedProcess(active[i].ProcessName, active[i].ProcessPath)
-			if active[i].DestHost != "" {
-				rememberObservedIPHost(active[i].DestIP, active[i].DestHost)
-			} else if active[i].Host != "" {
-				rememberObservedIPHost(active[i].DestIP, active[i].Host)
-			}
-		}
-		for i := range closed {
-			rememberObservedProcess(closed[i].ProcessName, closed[i].ProcessPath)
-			if closed[i].DestHost != "" {
-				rememberObservedIPHost(closed[i].DestIP, closed[i].DestHost)
-			} else if closed[i].Host != "" {
-				rememberObservedIPHost(closed[i].DestIP, closed[i].Host)
-			}
-		}
-		closed = mergeClosedConns(closed)
 		total = h.server.TotalConnections()
 	}
-	return map[string]any{"connection_instance": h.connectionInstance, "active": mergeActiveConns(active), "closed": closed, "total": total}, nil
+	sampledAt := time.Now().UnixMilli()
+	h.mu.Unlock()
+	// ClientConnections detached both lists. Neither aggregation nor the
+	// observation caches need to block lifecycle or traffic sampling.
+	for _, c := range active {
+		observeConnection(c)
+	}
+	for _, c := range closed {
+		observeConnection(c.ConnInfo)
+	}
+	return map[string]any{"connection_instance": instance, "sampled_at": sampledAt, "active": mergeActiveConns(active), "closed": mergeClosedConns(closed), "total": total}, nil
 }
 
 func (h *Host) closeConnections(raw json.RawMessage) (any, *Error) {

@@ -35,8 +35,8 @@ export function clock(sec: number, withSec = true): string {
 
 export function latencyTone(ms: number | null | undefined): 'ok' | 'mid' | 'bad' | 'off' {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return 'off';
-  if (ms < 500) return 'ok';
-  if (ms < 1200) return 'mid';
+  if (ms < 200) return 'ok';
+  if (ms < 500) return 'mid';
   return 'bad';
 }
 

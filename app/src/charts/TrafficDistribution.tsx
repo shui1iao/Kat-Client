@@ -81,17 +81,18 @@ export function TrafficDistribution({ items, running = false }: { items: Traffic
 }
 
 export function DomainRankList({ items }: { items: DomainRankItem[] }) {
-  const top = items.filter((x) => x.total > 0).slice(0, 5);
+  const recorded = (items ?? []).filter((x) => x?.total > 0);
+  const top = recorded.slice(0, 5);
   const maxVal = Math.max(1, ...top.map((x) => x.total));
-  const totalAll = items.reduce((s, x) => s + x.total, 0);
+  const totalAll = recorded.reduce((s, x) => s + x.total, 0);
 
   if (!top.length) {
-    return <Empty icon="traffic" title="今天还没有域名流量" hint="有流量经过后，这里按用量列出前 5 个域名" />;
+    return <Empty icon="traffic" title="这段时间没有域名记录" hint="仅按已记录的流量列出前 5 个域名" />;
   }
 
   return (
     <div className="rank-wrap">
-      <ul className="rank-list" role="list" aria-label="域名流量排行">
+      <ul className="rank-list" role="list" aria-label="已记录域名流量排行">
         {top.map((d) => {
           const safeTotal = Number.isFinite(d.total) && d.total > 0 ? d.total : 0;
           const safeProxy = Number.isFinite(d.proxy) && d.proxy > 0 ? Math.min(safeTotal, d.proxy) : 0;
@@ -99,7 +100,7 @@ export function DomainRankList({ items }: { items: DomainRankItem[] }) {
           const widthPct = safeTotal > 0 ? Math.min(100, Math.max(4, (safeTotal / safeMax) * 100)) : 0;
           const proxyRatio = safeTotal > 0 ? Math.min(100, Math.max(0, (safeProxy / safeTotal) * 100)) : 0;
           const directRatio = Math.max(0, 100 - proxyRatio);
-          const detail = `代理 ${showBytes(d.proxy)} · 直连 ${showBytes(d.direct)} · ↓ ${showBytes(d.down)} · ↑ ${showBytes(d.up)} (${trafficPercent(d.total, totalAll)})`;
+          const detail = `代理 ${showBytes(d.proxy)} · 直连 ${showBytes(d.direct)} · ↓ ${showBytes(d.down)} · ↑ ${showBytes(d.up)} （占已记录流量 ${trafficPercent(d.total, totalAll)}）`;
           return (
             <li
               key={d.name}

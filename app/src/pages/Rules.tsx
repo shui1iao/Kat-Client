@@ -4,11 +4,12 @@ import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
 import { flowRuleValues, type FlowRuleSource } from '../client/flowRule';
-import { Checkbox, Empty, MoveButtons, SearchInput, Segmented, Select, StableText } from '../components/ui';
+import { Checkbox, Empty, SearchInput, Segmented, Select, StableText, Swap } from '../components/ui';
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
 import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
-import { KState, KTag, PolicyPill, RuleTag } from '../components/labels';
+import { KState, PolicyPill, RuleTag } from '../components/labels';
+import { MenuField, PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { tip } from '../components/Tooltip';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
@@ -47,6 +48,21 @@ const RULE_EXAMPLE: Record<string, string> = {
   rule_set: '规则集名称',
   protocol: 'tls / http / quic',
 };
+
+function OverlaySummary({ patch, index }: { patch: SourceObject; index: number }) {
+  const rule = patch.value ?? patch.original ?? {};
+  const field = simpleMatch(rule);
+  const match = field ? `${ruleType(rule)} · ${rule[field]}` : '组合规则';
+  const target = targetOf(rule);
+  const summary = target ? `${match} → ${target}` : match;
+  const state = patch.disabled ? '已禁用' : patch.deleted ? '已删除' : patch.original ? '已修改 / 排序' : '本地新增';
+  return (
+    <span className="row-text">
+      <span className="row-t" {...tip(summary, true)}>{summary}</span>
+      <span className="row-s">规则 {index + 1} · {state}</span>
+    </span>
+  );
+}
 
 interface Draft {
   index: number | null;
@@ -252,7 +268,7 @@ export function Rules({
       const sc = ruleScrollRef.current;
       if (!sc || rowIdx < 0) return;
       if (!sc.querySelector(selector)) {
-        sc.scrollTop = Math.max(0, rowIdx * 40 - Math.max(0, (sc.clientHeight - 40) / 2));
+        sc.scrollTop = Math.max(0, rowIdx * 52 - Math.max(0, (sc.clientHeight - 52) / 2));
       }
     };
     if (inVisible) preScroll();
@@ -330,15 +346,14 @@ export function Rules({
   );
   visibleRef.current = visible;
   indexedRulesRef.current = indexedRules;
-  const vRules = useVirtualRows(ruleScrollRef, visible.length, 40);
+  const vRules = useVirtualRows(ruleScrollRef, visible.length, 52);
   const dragVisIdx = dragging !== null ? visible.findIndex((item) => item.i === dragging) : -1;
   const pinnedBefore = vRules.virtual && dragVisIdx >= 0 && dragVisIdx < vRules.start ? visible[dragVisIdx] : null;
   const pinnedAfter = vRules.virtual && dragVisIdx >= vRules.end ? visible[dragVisIdx] : null;
-  const effectiveTopPad = pinnedBefore ? Math.max(0, (vRules.start - 1) * 40) : vRules.topPad;
-  const effectiveBottomPad = pinnedAfter ? Math.max(0, (visible.length - vRules.end - 1) * 40) : vRules.bottomPad;
+  const effectiveTopPad = pinnedBefore ? Math.max(0, (vRules.start - 1) * 52) : vRules.topPad;
+  const effectiveBottomPad = pinnedAfter ? Math.max(0, (visible.length - vRules.end - 1) * 52) : vRules.bottomPad;
   const isRuleDrag = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('application/x-kat-rule');
 
-  const badge = (type: string) => <RuleTag type={type} />;
   const policy = (target: string) => (
     <PolicyPill label={c.label(target)} color={policyColor(target, c.status, c.label)} />
   );
@@ -354,8 +369,8 @@ export function Rules({
 
   return (
     <div className="rules-page">
-      <section ref={rulesCardRef} className="card table-card rules-card">
-        <header className="table-toolbar">
+      <PageBar
+        tabs={
           <Segmented
             value={activeView}
             onChange={switchView}
@@ -364,75 +379,72 @@ export function Rules({
               { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
             ]}
           />
-
-          {activeView === 'rules' ? (
+        }
+        search={activeView === 'rules' ? <SearchInput value={q} onChange={setQ} ariaLabel="搜索规则" /> : undefined}
+        filtered={activeView === 'rules' && ft !== '全部'}
+        menu={
+          activeView === 'rules' ? (
             <>
-              <SearchInput value={q} onChange={setQ} ariaLabel="搜索规则" />
-              <Select
-                className="inp sm rule-type-select"
-                ariaLabel="规则类型筛选"
-                value={ft}
-                onChange={(v) => setFt(v)}
-                options={[{ value: '全部', label: '全部类型' }, ...types.map((t) => ({ value: t, label: t }))]}
-              />
-              <span className="sp" />
+              <MenuField label="类型">
+                <Select
+                  ariaLabel="规则类型筛选"
+                  value={ft}
+                  onChange={(v) => setFt(v)}
+                  options={[{ value: '全部', label: '全部类型' }, ...types.map((t) => ({ value: t, label: t }))]}
+                />
+              </MenuField>
+              <button type="button" className="btn" disabled={!c.connected} onClick={() => setJudgeOpen(true)}>
+                <Icon name="target" size={16} />
+                判定网址走哪条规则
+              </button>
               {overlayOwner && (
-                <button type="button" className="btn sm" onClick={() => setShowOverlay(true)}>
+                <button type="button" className="btn" onClick={() => setShowOverlay(true)}>
+                  <Icon name="edit" size={16} />
                   本地修改 {overlayOwner.overlay?.rules?.length}
                 </button>
               )}
-              <button
-                ref={judgeBtnRef}
-                type="button"
-                className={'btn sm' + (judgeOpen ? ' is-on' : '')}
-                disabled={!c.connected}
-                aria-pressed={judgeOpen}
-                onClick={() => setJudgeOpen((v) => !v)}
-              >
-                <Icon name="target" size={13} />
-                判定
-              </button>
-              <button
-                type="button"
-                className="btn sm primary"
-                disabled={!c.connected || c.doc.saving}
-                onClick={() => setDraft({ index: null, value: { domain_suffix: '', action: 'direct' } })}
-                data-action="add-rule"
-              >
-                <Icon name="plus" size={13} />
-                新增规则
-              </button>
             </>
+          ) : undefined
+        }
+        action={
+          activeView === 'rules' ? (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!c.connected || c.doc.saving}
+              onClick={() => setDraft({ index: null, value: { domain_suffix: '', action: 'direct' } })}
+              data-action="add-rule"
+            >
+              <Icon name="plus" size={14} />
+              新增
+            </button>
           ) : (
-            <>
-              <span className="sp" />
-              <span className="muted num">{resItems ? `${resItems.length} 项` : '—'}</span>
-              <button
-                type="button"
-                className={'btn sm primary' + (resUpdating ? ' spin' : '')}
-                disabled={resUnavailable || resBusy || !resItems?.length}
-                onClick={() => void refreshResources(resItems ?? [])}
-              >
-                <Icon name="refresh" size={13} />
-                <StableText current={resUpdating ? '更新中…' : '更新全部资源'} items={['更新全部资源', '更新中…']} />
-              </button>
-            </>
-          )}
-        </header>
+            <button
+              type="button"
+              className={'btn' + (resUpdating ? ' spin' : '')}
+              disabled={resUnavailable || resBusy || !resItems?.length}
+              onClick={() => void refreshResources(resItems ?? [])}
+            >
+              <Icon name="refresh" size={14} />
+              {resUpdating ? '更新中…' : '全部更新'}
+            </button>
+          )
+        }
+      />
+      <section ref={rulesCardRef} className="card table-card rules-card">
+        <Swap id={activeView} order={activeView === 'rules' ? 0 : 1}>
 
         {activeView === 'rules' ? (
           <>
 
 
             <div className="rule-table-scroll" ref={ruleScrollRef}>
-              <div className="live-rule-head">
-                <span className="rule-idx-head">#</span>
-                <span>类型</span>
-                <span>匹配内容</span>
-                <span>策略</span>
-                <span>来源</span>
+              <div className="flow-head has-acts">
+                <span />
+                <span>匹配内容 · 类型</span>
+                <span>策略 · 来源</span>
+                <span />
                 <span className="r">命中</span>
-                <span className="r">操作</span>
               </div>
               <div className="live-rules-body">
                 {(() => {
@@ -443,7 +455,7 @@ export function Rules({
                     const srcLabel = subOwn ? (subOwn.patch >= 0 ? '本地修改' : subOwn.owner.name) : '手动';
                     return (
                       <div
-                        className={'live-rule-row' + (isHit ? ' is-hit' : '')}
+                        className={'row flow-row has-acts' + (isHit ? ' on' : '')}
                         key={i}
                         data-rule={i}
                         onDragOver={(e) => {
@@ -466,8 +478,20 @@ export function Rules({
                         <span className="rule-idx-cell">
                           <span
                             className="rule-grip"
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`调整第 ${i + 1} 条规则的顺序`}
                             draggable={!c.doc.saving}
-                            {...tip('拖动排序')}
+                            {...tip('拖动排序，或按 ↑ ↓ 移动')}
+                            onKeyDown={(e) => {
+                              const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+                              if (!dir) return;
+                              e.preventDefault();
+                              const next = i + dir;
+                              if (c.doc.saving || next < 0 || next >= rules.length) return;
+                              move(i, dir);
+                              ruleScrollRef.current?.querySelector<HTMLElement>(`[data-rule="${next}"] .rule-grip`)?.focus();
+                            }}
                             onDragStart={(e) => {
                               setDragging(i);
                               e.dataTransfer.effectAllowed = 'move';
@@ -480,18 +504,36 @@ export function Rules({
                           </span>
                           <span className="muted num">{i + 1}</span>
                         </span>
-                        <span>{badge(ruleType(r))}</span>
-                        <span className="rule-value" {...tip(match ? String(r[match]) : JSON.stringify(r), !!match)}>
-                          <span className="ell">{match ? r[match] : '复杂条件'}</span>
-                          {r.no_resolve && <KTag className="rule-param" label="no-resolve" color="#64748B" />}
+                        <span className="row-text">
+                          <span className="row-t" {...tip(match ? String(r[match]) : JSON.stringify(r), !!match)}>
+                            {match ? r[match] : '复杂条件'}
+                          </span>
+                          <span className="row-s">
+                            {ruleType(r)}
+                            {r.no_resolve ? ' · no-resolve' : ''}
+                          </span>
                         </span>
-                        <span>{policy(targetOf(r))}</span>
-                        <span className={'rule-origin ell' + (subOwn && subOwn.patch >= 0 ? ' is-modified' : '')} {...tip(srcLabel, true)}>
-                          {srcLabel}
+                        <span className="row-text">
+                          <span className="row-t">{policy(targetOf(r))}</span>
+                          <span className={'row-s' + (subOwn && subOwn.patch >= 0 ? ' is-modified' : '')}>{srcLabel}</span>
                         </span>
-                        <span className="rule-hit-count num">{countStr(hits.get(keys[i]))}</span>
                         <div className="row-actions">
-                          <MoveButtons subject="规则" index={i} count={rules.length} disabled={c.doc.saving} onMove={(dir) => move(i, dir)} />
+                          <span className="row-more">
+                            <button
+                              type="button"
+                              className="ib danger"
+                              {...tip('删除规则')}
+                              disabled={c.doc.saving}
+                              onClick={() =>
+                                void c.edit((d) => {
+                                  d.kernel.routing!.rules!.splice(i, 1);
+                                })
+                              }
+                              aria-label="删除规则"
+                            >
+                              <Icon name="trash" size={14} />
+                            </button>
+                          </span>
                           <button
                             type="button"
                             className="ib"
@@ -502,21 +544,8 @@ export function Rules({
                           >
                             <Icon name="edit" size={14} />
                           </button>
-                          <button
-                            type="button"
-                            className="ib danger"
-                            {...tip('删除规则')}
-                            disabled={c.doc.saving}
-                            onClick={() =>
-                              void c.edit((d) => {
-                                d.kernel.routing!.rules!.splice(i, 1);
-                              })
-                            }
-                            aria-label="删除规则"
-                          >
-                            <Icon name="trash" size={14} />
-                          </button>
                         </div>
+                        <span className="row-num num">{countStr(hits.get(keys[i]))}</span>
                       </div>
                     );
                   };
@@ -533,16 +562,18 @@ export function Rules({
                 {!visible.length && <Empty>{c.connected ? '没有匹配的规则' : '未连接'}</Empty>}
               </div>
 
-              <div className={'live-rule-row final-route' + (hitIsFinal ? ' is-hit' : '')} data-rule="final">
+              <div className={'row flow-row has-acts' + (hitIsFinal ? ' on' : '')} data-rule="final">
                 <span className="rule-idx-cell">
-                  <span className="rule-grip-spacer" />
                   <span className="muted num">{rules.length + 1}</span>
                 </span>
-                <span>{badge('MATCH')}</span>
-                <span className="muted">其余全部流量</span>
-                <span>{policy(final)}</span>
-                <span className="rule-origin muted">默认兜底</span>
-                <span className="rule-hit-count num">{countStr(hits.get('final->' + final))}</span>
+                <span className="row-text">
+                  <span className="row-t">其余全部流量</span>
+                  <span className="row-s">MATCH</span>
+                </span>
+                <span className="row-text">
+                  <span className="row-t">{policy(final)}</span>
+                  <span className="row-s">默认兜底</span>
+                </span>
                 <div className="row-actions">
                   <button
                     type="button"
@@ -556,6 +587,7 @@ export function Rules({
                     <Icon name="edit" size={14} />
                   </button>
                 </div>
+                <span className="row-num num">{countStr(hits.get('final->' + final))}</span>
               </div>
             </div>
           </>
@@ -570,41 +602,35 @@ export function Rules({
             )}
             {resItems && resItems.length > 0 && (
               <div className="res-list">
-                <div className="res-row res-th">
-                  <span>类型</span>
-                  <span>名称</span>
-                  <span>状态</span>
-                  <span className="r">条目数</span>
-                  <span className="r">缓存大小</span>
-                  <span>更新时间</span>
-                  <span className="r">操作</span>
+                <div className="flow-head has-acts">
+                  <span />
+                  <span>规则集 · 更新时间</span>
+                  <span>状态 · 缓存大小</span>
+                  <span />
+                  <span className="r">条目</span>
                 </div>
                 {resItems.map((x) => (
-                  <div className="res-row" key={x.kind + ':' + x.name} data-resource={x.kind + ':' + x.name}>
-                    <span>
-                      <KTag label={RES_KIND[x.kind]} color={x.kind === 'rule_set' ? '#8B5CF6' : '#B7791F'} />
+                  <div className="row flow-row has-acts" key={x.kind + ':' + x.name} data-resource={x.kind + ':' + x.name}>
+                    <span className="lead">
+                      <Icon name="layers" size={17} />
                     </span>
-                    <span className="res-name-cell">
-                      <b className="res-name" {...tip(x.name, true)}>
-                        {x.name}
-                      </b>
-                      {x.state === 'error' && resourceStateReason(x.code) && (
-                        <small className="res-reason" {...tip(resourceStateReason(x.code), true)}>
-                          {resourceStateReason(x.code)}
-                        </small>
+                    <span className="row-text">
+                      <span className="row-t" {...tip(x.name, true)}>{x.name}</span>
+                      {x.state === 'error' && resourceStateReason(x.code) ? (
+                        <span className="row-s is-modified" {...tip(resourceStateReason(x.code), true)}>{resourceStateReason(x.code)}</span>
+                      ) : (
+                        <span className="row-s" {...tip(x.updated_at ?? '—')}>{shortDateTimeStr(x.updated_at)}</span>
                       )}
                     </span>
-                    <span>
+                    <span className="row-text">
+                      <span className="row-t">
                       <KState
                         tone={x.state === 'ok' ? 'ok' : x.state === 'pending' ? 'warn' : 'bad'}
                         label={x.state === 'ok' ? '已就绪' : x.state === 'pending' ? '更新中' : x.state === 'missing' ? '未下载' : '异常'}
                         title={x.code}
                       />
-                    </span>
-                    <span className="num r">{countStr(x.entries)}</span>
-                    <span className="num r">{showBytes(x.size_bytes)}</span>
-                    <span className="num res-time" {...tip(x.updated_at ?? '—')}>
-                      {shortDateTimeStr(x.updated_at)}
+                      </span>
+                      <span className="row-s num">{showBytes(x.size_bytes)}</span>
                     </span>
                     <div className="row-actions">
                       <button
@@ -628,6 +654,7 @@ export function Rules({
                         <Icon name="refresh" size={14} />
                       </button>
                     </div>
+                    <span className="row-num num">{countStr(x.entries)}</span>
                   </div>
                 ))}
               </div>
@@ -636,6 +663,7 @@ export function Rules({
             {!resItems && !resErrors.length && <Empty>{c.hasHost && c.connected ? '加载中…' : '未连接'}</Empty>}
           </>
         )}
+        </Swap>
       </section>
 
       <ToolPopover
@@ -763,9 +791,7 @@ export function Rules({
           <ul className="sub-invalid-list">
             {overlayOwner.overlay?.rules?.map((p, i) => (
               <li key={i}>
-                <span>
-                  规则 {i + 1} · {p.disabled ? '已禁用' : p.deleted ? '已删除' : p.original ? '已修改 / 排序' : '本地新增'}
-                </span>
+                <OverlaySummary patch={p} index={i} />
                 <div className="row-actions">
                   {!p.deleted && (
                     <button

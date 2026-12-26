@@ -5,6 +5,7 @@ import (
 	"github.com/shui1iao/Kat/internal/kernel"
 	anytlsout "github.com/shui1iao/Kat/internal/outbound/anytls"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -100,6 +101,7 @@ func (h *Host) Status() any {
 				"nodes":  []any{},
 				"traffic": map[string]any{
 					"up_rate":           float64(0),
+					"rate_sample":       nil,
 					"down_rate":         float64(0),
 					"total_up":          snap.totalUp,
 					"total_down":        snap.totalDown,
@@ -127,7 +129,7 @@ func (h *Host) Status() any {
 					"udp":    nil,
 				},
 				"providers": []kernel.ProviderView{},
-				"local": localStatusMap(snap.allowLAN, snap.httpPort, snap.socksPort, snap.mixedPort, false),
+				"local":     localStatusMap(snap.allowLAN, snap.httpPort, snap.socksPort, snap.mixedPort, false),
 			}
 		}
 	}
@@ -136,15 +138,13 @@ func (h *Host) Status() any {
 	return h.statusLocked()
 }
 func (h *Host) statusLocked() any {
-	h.sampleLocked(time.Now())
 	currentRound := h.allRound
 	if currentRound != nil && (currentRound.server != h.server || currentRound.epoch != h.manualCtx || currentRound.epoch.Err() != nil || h.server.GenerationID() != currentRound.generation) {
 		currentRound = nil
 	}
 	progress, liveProbes := currentRound.projection()
-	if liveProbes == nil {
-		liveProbes = map[string]kernel.ProbeResult{}
-	}
+	// Keep concurrent rounds separate until their target criteria are known.
+	measurements := []map[string]kernel.ProbeResult{h.probes, liveProbes}
 	groupProgress := map[string]any{}
 	for name, round := range h.groupRounds {
 		if round.server != h.server || round.epoch != h.manualCtx || round.epoch.Err() != nil || h.server.GenerationID() != round.generation {
@@ -152,11 +152,7 @@ func (h *Host) statusLocked() any {
 		}
 		p, probes := round.projection()
 		groupProgress[name] = p
-		for n, r := range probes {
-			if !r.At.Before(liveProbes[n].At) {
-				liveProbes[n] = r
-			}
-		}
+		measurements = append(measurements, probes)
 	}
 	groups := []any{}
 	trafficGroups := []any{}
@@ -273,82 +269,85 @@ func (h *Host) statusLocked() any {
 		items = details
 		cfg := h.server.CurrentConfig()
 		types := map[string]string{"direct": "direct", "reject": "reject"}
-		// Preserve real automatic failures (not merely available=false), and
-		// never let an older manual record overwrite newer health evidence.
-		latest := map[string]kernel.ProbeResult{}
-		for name, p := range h.probes {
-			latest[name] = p
+		// The node list reports the last target measurement. Group rows may
+		// share a delay only for the same URL and expected response. Neither
+		// table is an authority for an automatic group's health.
+		type probeKey struct {
+			name  string
+			scope kernel.ProbeScope
 		}
-		for name, p := range liveProbes {
-			if p.At.After(latest[name].At) {
-				latest[name] = p
+		latest := map[string]kernel.ProbeResult{}
+		scoped := map[probeKey]kernel.ProbeResult{}
+		record := func(p kernel.ProbeResult) {
+			if p.At.IsZero() || p.ErrorStage == "queue" || p.ErrorStage == "dependency" || p.ErrorCode == "PROBE_CANCELED" || (p.ProbeMS == nil && p.ErrorCode == "") {
+				return // no target observation
 			}
+			if p.At.After(latest[p.Name].At) {
+				latest[p.Name] = p
+			}
+			key := probeKey{p.Name, p.Scope}
+			if p.At.After(scoped[key].At) {
+				scoped[key] = p
+			}
+		}
+		for _, results := range measurements {
+			for _, p := range results {
+				record(p)
+			}
+		}
+		scopes := map[string]kernel.ProbeScope{}
+		for _, g := range cfg.Groups {
+			types[g.Name] = g.Type
+			scope := kernel.ProbeScope{URL: h.doc.client.ProbeURL}
+			if g.Probe != nil {
+				scope.URL, scope.Expected = g.Probe.URL, g.Probe.ExpectedStatus
+			}
+			scopes[g.Name] = scope
 		}
 		groupSnapshots := h.server.GroupSnapshots()
 		for _, snap := range groupSnapshots {
 			for _, m := range snap.Members {
-				if !m.Probed || m.ProbeAt.IsZero() || !m.ProbeAt.After(latest[m.Name].At) {
+				if !m.Probed || m.ProbeAt.IsZero() {
 					continue
 				}
-				p := kernel.ProbeResult{Name: m.Name, At: m.ProbeAt}
-				if m.ProbeOK {
+				p := kernel.ProbeResult{Name: m.Name, At: m.ProbeAt, Scope: scopes[snap.Name]}
+				if m.ProbeFailed {
+					p.ErrorCode = "PROBE_FAILED"
+				} else {
 					x := float64(m.ProbeLatency) / float64(time.Millisecond)
 					p.ProbeMS = &x
-				} else {
-					p.ErrorCode = "PROBE_FAILED"
 				}
-				latest[m.Name] = p
+				record(p)
 			}
 		}
 
 		for _, o := range cfg.Outbounds {
 			types[o.Name] = o.Type
-			var ms *float64
+			p := latest[o.Name]
 			var at any
-			p, ok := latest[o.Name]
-			if live, yes := liveProbes[o.Name]; yes && !live.At.Before(p.At) {
-				p, ok = live, true
+			if !p.At.IsZero() {
+				at = p.At
 			}
-			if ok {
-				ms = p.ProbeMS
-				if !p.At.IsZero() {
-					at = p.At
-				}
-			}
-			nodes = append(nodes, map[string]any{"name": o.Name, "type": o.Type, "probe_ms": ms, "probe_at": at, "probe_error": p.ErrorCode})
-		}
-		for _, g := range cfg.Groups {
-			types[g.Name] = g.Type
+			nodes = append(nodes, map[string]any{"name": o.Name, "type": o.Type, "probe_ms": p.ProbeMS, "probe_at": at, "probe_error": p.ErrorCode})
 		}
 		for _, g := range groupSnapshots {
 			members := []any{}
 			for _, m := range g.Members {
-				var ms *float64
-				if m.Probed && m.ProbeOK {
-					x := float64(m.ProbeLatency) / float64(time.Millisecond)
-					ms = &x
-				}
 				weight := m.Priority
 				if weight == 0 {
 					weight = 1
 				}
+				p, measured := scoped[probeKey{m.Name, scopes[g.Name]}]
 				var available any
 				if m.Probed {
 					available = m.ProbeOK
+				} else if g.Type == "select" && measured {
+					// Select has no background health engine of its own.
+					available = p.ErrorCode == "" && p.ProbeMS != nil
 				}
-				member := map[string]any{"name": m.Name, "protocol": types[m.Name], "probe_ms": ms, "weight": weight, "available": available, "selected": m.Name == g.Current}
-				if !m.ProbeAt.IsZero() {
-					member["probe_at"] = m.ProbeAt
-				}
-				p, ok := latest[m.Name]
-				if live, yes := liveProbes[m.Name]; yes && !live.At.Before(p.At) {
-					p, ok = live, true
-				}
-				if ok && !p.At.IsZero() {
-					member["probe_ms"] = p.ProbeMS
+				member := map[string]any{"name": m.Name, "protocol": types[m.Name], "probe_ms": p.ProbeMS, "probe_error": p.ErrorCode, "weight": weight, "available": available, "selected": m.Name == g.Current}
+				if measured {
 					member["probe_at"] = p.At
-					member["probe_error"] = p.ErrorCode
-					member["available"] = p.ErrorCode == ""
 				}
 				if g.Type == "smart" {
 					if m.DecisionKnown {
@@ -396,29 +395,43 @@ func (h *Host) statusLocked() any {
 			groups = append(groups, gv)
 		}
 	}
-	todayUp, todayDown := uint64(0), uint64(0)
-	todayDirectUp, todayDirectDown := uint64(0), uint64(0)
-	todayProxyUp, todayProxyDown := uint64(0), uint64(0)
-	date := time.Now().Format("2006-01-02")
-	for _, d := range h.history.Daily {
+	now := time.Now()
+	view := h.history.snapshot()
+	runtimeDomains := []kernel.DomainTrafficView{}
+	var runtimeDirectUp, runtimeDirectDown uint64
+	var rateSample any
+	if h.server != nil {
+		up, down, du, dd := h.server.TrafficBreakdown()
+		runtimeDirectUp, runtimeDirectDown = du, dd
+		if up != view.lastUp || down != view.lastDown {
+			view.addDetailed(now, up, down, du, dd, nil)
+		}
+		runtimeDomains = h.server.DomainTraffic()
+		if h.speed.latest.At > 0 {
+			rateSample = h.speed.latest
+		}
+	}
+	date := now.Format(time.DateOnly)
+	var today daily
+	for _, d := range view.Daily {
 		if d.Date == date {
-			todayUp += d.Up
-			todayDown += d.Down
-			todayDirectUp += d.DirectUp
-			todayDirectDown += d.DirectDown
-			todayProxyUp += d.ProxyUp
-			todayProxyDown += d.ProxyDown
+			today = d
+			break
 		}
 	}
 	todayHourly := []hourly{}
-	if h.history.HourlyDate == date && len(h.history.Hourly) > 0 {
-		todayHourly = append(todayHourly, h.history.Hourly...)
+	if view.HourlyDate == date {
+		todayHourly = view.Hourly
 	}
-	runtimeDomains := []kernel.DomainTrafficView{}
-	runtimeDirectUp, runtimeDirectDown := uint64(0), uint64(0)
-	if h.server != nil {
-		runtimeDomains = h.server.DomainTraffic()
-		_, _, runtimeDirectUp, runtimeDirectDown = h.server.TrafficBreakdown()
+	traffic := map[string]any{
+		"up_rate": upRate, "down_rate": downRate, "rate_sample": rateSample,
+		"total_up": view.TotalUp, "total_down": view.TotalDown,
+		"today_up": today.Up, "today_down": today.Down,
+		"today_direct_up": today.DirectUp, "today_direct_down": today.DirectDown,
+		"today_proxy_up": today.ProxyUp, "today_proxy_down": today.ProxyDown,
+		"direct_up": runtimeDirectUp, "direct_down": runtimeDirectDown,
+		"hourly": todayHourly, "domains": runtimeDomains, "daily": view.Daily,
+		"groups": trafficGroups, "rules": trafficRules, "rule_targets": policyHits, "rules_since": rulesSince,
 	}
-	return map[string]any{"probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": h.groupProbeOutcomes, "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": map[string]any{"up_rate": upRate, "down_rate": downRate, "total_up": h.history.TotalUp, "total_down": h.history.TotalDown, "today_up": todayUp, "today_down": todayDown, "today_direct_up": todayDirectUp, "today_direct_down": todayDirectDown, "today_proxy_up": todayProxyUp, "today_proxy_down": todayProxyDown, "direct_up": runtimeDirectUp, "direct_down": runtimeDirectDown, "hourly": todayHourly, "domains": runtimeDomains, "daily": h.history.Daily, "groups": trafficGroups, "rules": trafficRules, "rule_targets": policyHits, "rules_since": rulesSince}, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": localStatusMap(h.doc.client.AllowLAN, h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.MixedPort, h.server != nil && h.localReady)}
+	return map[string]any{"probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": maps.Clone(h.groupProbeOutcomes), "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": traffic, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": localStatusMap(h.doc.client.AllowLAN, h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.MixedPort, h.server != nil && h.localReady)}
 }

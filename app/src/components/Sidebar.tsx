@@ -1,6 +1,7 @@
 import { Fragment, memo, type ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { Icon, type IconName } from './Icon';
+import { GlideThumb } from './ui';
 
 export type PageId =
   | 'overview'
@@ -107,12 +108,11 @@ export const Sidebar = memo(function Sidebar({
       </div>
       {controls}
       <div className="nav-list">
+        <GlideThumb dep={page} calm />
         {NAV.map((group) => (
           <Fragment key={group.section}>
             <div className="nav-sec" role="group" aria-label={group.section}>
-              <div className="nav-sec-title" aria-hidden="true">
-                {group.section}
-              </div>
+              <div className="nav-sec-title" aria-hidden="true">{group.section}</div>
               {group.items.map((it) => {
                 const showConnBadge = it.id === 'connections' && activeConnections != null && activeConnections > 0;
                 const showDirtyDot = it.id === 'config' && !!configDirty;
@@ -125,6 +125,7 @@ export const Sidebar = memo(function Sidebar({
                     onClick={() => onGo(it.id)}
                     aria-current={page === it.id ? 'page' : undefined}
                     data-page={it.id}
+                    data-picked={page === it.id || undefined}
                     {...tip(collapsed ? it.label : undefined)}
                     aria-label={it.label}
                   >

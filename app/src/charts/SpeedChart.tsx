@@ -64,8 +64,8 @@ export function SpeedChart({
   const validWindowSamples = windowed
     ? (samples ?? []).filter(
         (s) =>
-          Number.isFinite(s.at) &&
-          s.at >= windowStart &&
+          Number.isFinite(s?.at) &&
+          s.at > windowStart &&
           s.at <= windowEnd &&
           Number.isFinite(s.down) &&
           s.down >= 0 &&
@@ -128,8 +128,22 @@ export function SpeedChart({
             height={height}
             onMouseMove={onMove}
             onMouseLeave={() => setHover(null)}
+            tabIndex={columns.length ? 0 : undefined}
+            onFocus={() => setHover(columns.length ? columns.length - 1 : null)}
+            onBlur={() => setHover(null)}
+            onKeyDown={e => {
+              if (!columns.length) return;
+              const i = hover ?? columns.length - 1;
+              if (e.key === 'ArrowLeft') setHover(Math.max(0, i - 1));
+              else if (e.key === 'ArrowRight') setHover(Math.min(columns.length - 1, i + 1));
+              else if (e.key === 'Home') setHover(0);
+              else if (e.key === 'End') setHover(columns.length - 1);
+              else if (e.key === 'Escape') setHover(null);
+              else return;
+              e.preventDefault();
+            }}
             role="img"
-            aria-label="实时速率柱状图"
+            aria-label="实时速率柱状图，使用左右方向键查看各时段的下载和上传速率"
             data-axis-unit={downAxis.label}
             data-axis-max={downMax}
             data-down-axis-unit={downAxis.label}
@@ -226,6 +240,7 @@ export function SpeedChart({
         <div
           ref={tipRef}
           className="tip speed-tip num"
+          role="status"
           style={{ left: Math.max(0, Math.min(center - tipWidth / 2, w - tipWidth)), top: 2 }}
         >
           {timedCol ? (

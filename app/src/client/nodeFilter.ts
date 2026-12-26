@@ -31,6 +31,7 @@ export function useHideUnavailable(): [boolean, (v: boolean) => void] {
 
 export function shouldHideMember(args: {
   name: string;
+  available?: boolean | null;
   probeError?: string;
   isSelected?: boolean;
   isPinned?: boolean;
@@ -38,7 +39,8 @@ export function shouldHideMember(args: {
 }): boolean {
   if (args.name === 'direct' || args.name === 'reject') return false;
   if (args.isGroup || args.isSelected || args.isPinned) return false;
-  return Boolean(args.probeError);
+  // Legacy callers may pass only a probe error. Explicit unknown is never down.
+  return 'available' in args ? args.available === false : Boolean(args.probeError);
 }
 
 export function shouldHideNodeRow(args: {

@@ -2,6 +2,7 @@ import { formatHostPort } from '../lib/netAddr';
 import { SoftwareUpdateCard, type SoftwareUpdateController } from '../components/SoftwareUpdates';
 import { showBytes, showUptime } from '../client/display';
 import { useEffect, useRef, useState } from 'react';
+import { PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ProbeSettings } from '../components/ProbeSettings';
 import { ProxyBypass } from '../components/ProxyBypass';
@@ -118,6 +119,8 @@ export function Settings({
   c,
   theme,
   onTheme,
+  motion,
+  onMotion,
   updates,
   section,
   onSection,
@@ -126,6 +129,8 @@ export function Settings({
   updates: SoftwareUpdateController;
   theme: Theme;
   onTheme: (t: Theme) => void;
+  motion: boolean;
+  onMotion: (on: boolean) => void;
   section?: SettingsSection;
   onSection?: (s: SettingsSection) => void;
 }) {
@@ -145,7 +150,7 @@ export function Settings({
     const el = container?.querySelector<HTMLElement>(`[data-sec-id="${target}"]`);
     if (container && el) {
       programmaticScrollUntil.current = Date.now() + 450;
-      const top = Math.max(0, el.offsetTop - container.offsetTop - 12);
+      const top = Math.max(0, el.offsetTop - container.offsetTop);
       container.scrollTo({ top, behavior: instant ? 'instant' : 'smooth' });
     }
   };
@@ -158,7 +163,7 @@ export function Settings({
       const el = container?.querySelector<HTMLElement>(`[data-sec-id="${section}"]`);
       if (container && el) {
         programmaticScrollUntil.current = Date.now() + 300;
-        const top = Math.max(0, el.offsetTop - container.offsetTop - 12);
+        const top = Math.max(0, el.offsetTop - container.offsetTop);
         container.scrollTo({ top, behavior: 'instant' });
       }
     });
@@ -202,9 +207,7 @@ export function Settings({
   return (
     <div className="settings-page-v2">
       {/* Top Horizontal Quick-Jump Bar */}
-      <header className="settings-topbar" aria-label="设置分区导航">
-        <Segmented value={activeSection} onChange={(v) => jumpTo(v)} options={SECTIONS} />
-      </header>
+      <PageBar tabs={<Segmented value={activeSection} onChange={(v) => jumpTo(v)} options={SECTIONS} />} />
 
       {/* Single-Column Full-Width Card Stream */}
       <div className="settings-scroll" ref={scrollRef} onScroll={onScroll}>
@@ -228,6 +231,14 @@ export function Settings({
                     { value: 'light', label: '浅色' },
                   ]}
                 />
+              </div>
+
+              <div className="set-row">
+                <span className="set-row-copy">
+                  <b>动态背景</b>
+                  <small>关闭后地球和航线保持静止，更省电</small>
+                </span>
+                <SettingSwitch ariaLabel="动态背景" on={motion} onToggle={onMotion} />
               </div>
 
               <div className="set-row">

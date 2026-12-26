@@ -1,10 +1,14 @@
 // The GUI only expresses intent. OS/data lifecycle lives in the high-core Manager.
+fn tun_withdrawn(status:&Value)->bool {
+ status["cleanup_complete"]==true && status["cleanup_pending"]!=true && status["enabled"]==false
+}
+
 impl NetworkController {
  pub async fn tun_set(&self,enabled:bool)->Result<NetworkStatus>{let _lock=self.operation.lock().await;self.tun_attempt.fetch_add(1,Ordering::SeqCst);let result=self.tun_set_unlocked(enabled).await;if let Err(e)=&result{if e.code!="RECOVERY_PENDING"{self.tun_failure(if enabled{Phase::ExplicitEnable}else{Phase::ExplicitDisable},e,if enabled{Stage::EnablePrepare}else{Stage::Cleanup});}}result}
  async fn tun_set_unlocked(&self,enabled:bool)->Result<NetworkStatus>{
   self.ensure_core_mutation_settled().await?;
-  if enabled&&self.desired_tun.load(Ordering::SeqCst)&&self.tun_engaged.load(Ordering::SeqCst)&&!self.tun_safety_stop.load(Ordering::SeqCst){return self.status_unlocked().await;}
   if !enabled&&!self.desired_tun.load(Ordering::SeqCst)&&!self.tun_engaged.load(Ordering::SeqCst)&&!self.core.as_ref().is_some_and(|c|c.elevated()){return self.status_unlocked().await;}
+  if enabled && !self.before_tun_enable_unlocked().await? {return self.status_unlocked().await;}
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
   self.desired_tun.store(enabled,Ordering::SeqCst);self.tun_safety_stop.store(false,Ordering::SeqCst);
   let result=if enabled{self.tun_enable_unlocked().await}else{self.tun_disable_unlocked().await};
@@ -17,6 +21,33 @@ impl NetworkController {
    if !enabled {if let Err(recovery)=self.tun_cleared_base_unlocked().await{self.tun_failure(Phase::Cleanup,&recovery,Stage::BaseRecovery);}}
   }else{*self.tun_error.lock().unwrap()=None;if !enabled{self.restore_base_proxy_unlocked().await?;}}
   result?;self.status_unlocked().await
+ }
+ // Called under operation, BEFORE publishing the next intent. An accepted OFF
+ // is not a completed withdrawal. In particular, network_clear alone does not
+ // release the old journal. Only retry retained failures, never race its worker.
+ // Ok(false) is an idempotent request for a confirmed active tunnel.
+ async fn before_tun_enable_unlocked(&self)->Result<bool>{
+  let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
+  let owned=self.tun_engaged.load(Ordering::SeqCst);
+  if core.elevated(){
+   let s=core.request("network.tun.status",json!({}),Duration::from_secs(5)).await?;
+   if owned && self.desired_tun.load(Ordering::SeqCst) && !self.tun_safety_stop.load(Ordering::SeqCst)
+      && s["enabled"]==true && s["cleanup_pending"]!=true {return Ok(false);}
+   if !tun_withdrawn(&s) {
+    if s["state"]!="error" {return Err(Error::new("RECOVERY_PENDING","上一次 TUN 清理尚未完成，请稍后再开启"));}
+    self.tun_disable_unlocked().await?;
+   }
+  }else if owned{
+   self.tun_disable_unlocked().await?;
+  }
+  // Cleanup finished between OFF and the monitor's next tick. Complete the
+  // same proxy fallback (including its persisted preference) exactly once.
+  if owned && !self.desired_tun.load(Ordering::SeqCst){
+   self.tun_engaged.store(false,Ordering::SeqCst);
+   *self.tun_error.lock().unwrap()=None;
+   self.restore_base_proxy_unlocked().await?;
+  }
+  Ok(true)
  }
  async fn tun_failed_base_unlocked(&self)->Result<()>{
   if let Err(primary)=self.failed_tun_cleanup_unlocked().await{
@@ -78,7 +109,7 @@ impl NetworkController {
   if !self.desired_tun.load(Ordering::SeqCst)&&self.tun_engaged.load(Ordering::SeqCst){
    let Some(core)=&self.core else{return None};
    if core.elevated(){match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await {
-    Ok(s) if s["cleanup_complete"]==true=>{
+    Ok(s) if tun_withdrawn(&s)=>{
      self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;
      if let Err(e)=self.restore_base_proxy_unlocked().await {self.tun_failure(Phase::Cleanup,&e,Stage::BaseRecovery);return Some(e);}
     },
@@ -93,7 +124,7 @@ impl NetworkController {
   match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await{
    Ok(s)=>{
     self.tun_engaged.store(s["cleanup_complete"]!=true,Ordering::SeqCst);
-    if s["state"]=="waiting_network"&&s["cleanup_complete"]==true&&s["enabled"]!=true{
+    if s["state"]=="waiting_network"&&tun_withdrawn(&s){
      match self.tun_enable_unlocked().await{
       Ok(())=>{*self.tun_error.lock().unwrap()=None;return None;},
       Err(e)if e.code=="WAITING_NETWORK"=>{self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return None;},

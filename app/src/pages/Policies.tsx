@@ -2,22 +2,24 @@ import { moveItem } from '../client/presentation';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { weightedProbe, smartProbe, groupSummary, groupTypeLabel, resolveGroupPath } from '../client/groupDisplay';
 import { subscriptionGroup } from '../client/subscription';
-import { Checkbox, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, StableText } from '../components/ui';
+import { Checkbox, GlideThumb, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, SettingSwitch, StableText } from '../components/ui';
 import { durationNumber, smartHeaderMember } from '../client/groupSelection';
 import { protocolInfo } from '../components/ProtocolTag';
 import { Fragment, useState, useEffect, useLayoutEffect, type KeyboardEvent } from 'react';
 import { GroupIcon } from '../components/GroupIcon';
-import { PolicyReveal } from '../components/PolicyReveal';
+import { MenuField, PageBar } from '../components/PageBar';
+import { bareName, isoToFlag, regionOf } from '../lib/region';
 import { core } from '../client/ipc';
-import { policyMemberProbe } from '../client/policyProbe';
+import { policyMemberProbe, scopedMemberProbe } from '../client/policyProbe';
 import { Icon } from '../components/Icon';
+import { PolicyReveal } from '../components/PolicyReveal';
 import { tip } from '../components/Tooltip';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
 import { useDisplaySort } from '../lib/displaySort';
 import { shouldHideMember, useHideUnavailable } from '../client/nodeFilter';
 import { displaySorted, probeTime } from '../client/settings';
-import { latencyTone, probeFailureTitle } from '../lib/format';
+import { latencyTone, probeFailureTitle, probeLabel } from '../lib/format';
 import { errorText } from '../lib/errors';
 import { groupFormValue, groupProbeURLError, groupProbeInterval } from '../client/entityValidation';
 import { groupFormSources, selectGroupSource, previewGroupSource, type GroupPreviewReply } from '../client/groupSource';
@@ -26,6 +28,8 @@ import { setField } from '../client/document';
 import type { Group } from '../client/types';
 import type { Client } from '../client/useClient';
 
+/** Dots drawn per group before the rest become a count. */
+const MAX_DOTS = 12;
 const TYPES = ['select', 'smart', 'url-test', 'fallback'];
 const LABEL: Record<string, string> = { select: 'Select', smart: 'Smart', 'url-test': 'URL Test', fallback: 'Fallback' };
 const PROTOCOL: Record<string, string> = { shadowsocks: 'Shadowsocks', socks5: 'SOCKS5', trojan: 'Trojan', anytls: 'AnyTLS', direct: 'direct', reject: '拒绝' };
@@ -35,6 +39,17 @@ function activate(e: KeyboardEvent, fn: () => void) {
     e.preventDefault();
     fn();
   }
+}
+
+function pickedMember({ g, hasRuntime, runtimeCurrent, activeMember }: {
+  g: Group;
+  hasRuntime: boolean;
+  runtimeCurrent?: string | null;
+  activeMember?: string | null;
+}) {
+  if (g.type === 'select') return hasRuntime ? runtimeCurrent : g.selected;
+  // The kernel leaves an unhealthy pin for a while; the choice itself stays put.
+  return g.fixed || activeMember;
 }
 
 export function Policies({
@@ -49,38 +64,35 @@ export function Policies({
   const [sort, setSort] = useDisplaySort('members');
   const [hideUnavailable, setHideUnavailable] = useHideUnavailable();
   const groups = c.source?.kernel.groups ?? [];
-  // Default collapsed (click-to-expand accordion), matching user preference
-  const [openSet, setOpenSet] = useState<Set<string>>(() => new Set());
+  // Collapsed by default; any number of groups can be open at once.
+  const [openSet, setOpenSet] = useState<ReadonlySet<string>>(() => new Set());
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<{ value: Group; previous: string | null } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
 
-  // If navigated from TopBar Global Group pill, expand and scroll into view
-  useEffect(() => {
+  // Arriving from the global-mode menu opens that group and brings it into view.
+  useLayoutEffect(() => {
     if (!selectedGroup) return;
-    setOpenSet((old) => {
-      if (old.has(selectedGroup)) return old;
-      const next = new Set(old);
-      next.add(selectedGroup);
-      return next;
-    });
-    requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[data-group="${CSS.escape(selectedGroup)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      onSelectGroup?.(null);
-    });
-  }, [selectedGroup]);
+    if (search) setSearch('');
+    if (!openSet.has(selectedGroup)) setOpenSet(old => new Set(old).add(selectedGroup));
+    if (search || !openSet.has(selectedGroup)) return;
+    const target = document.querySelector<HTMLElement>(`[data-group="${CSS.escape(selectedGroup)}"]`);
+    if (target) target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (target || c.source) onSelectGroup?.(null);
+  }, [selectedGroup, search, openSet, c.source, onSelectGroup]);
 
   const toggleGroup = (name: string) =>
     setOpenSet((old) => {
       const next = new Set(old);
-      next.has(name) ? next.delete(name) : next.add(name);
+      if (!next.delete(name)) next.add(name);
       return next;
     });
 
   const editMember = (name: string, member: string, unpin = false) => void c.selectMember(name, member, unpin);
   const runningGroups = c.status?.runtime.state === 'running' ? c.status.groups ?? [] : [];
-  const runtimeGroupByName = new Map((c.status?.groups ?? []).map((s) => [s.name, s]));
+  const runtimeGroupByName = new Map(runningGroups.map((s) => [s.name, s]));
   const runtimeNodeNames = (c.status?.nodes ?? []).map((n) => n.name);
+  const runtimeNodeSet = new Set(runtimeNodeNames);
   const groupNames = groups.map((g) => g.name);
   const groupNameSet = new Set(groupNames);
 
@@ -88,7 +100,7 @@ export function Policies({
   const visibleGroups = needle
     ? groups.filter((g) => {
         const runtime = runtimeGroupByName.get(g.name);
-        const memberNames = [...new Set([...(g.members ?? []), ...(runtime?.members ?? []).map((m) => m.name)])];
+        const memberNames = runtime ? (runtime.members ?? []).map((m) => m.name) : g.members ?? [];
         return (
           g.name.toLowerCase().includes(needle) ||
           c.label(g.name).toLowerCase().includes(needle) ||
@@ -98,368 +110,360 @@ export function Policies({
       })
     : groups;
 
+  const describe = (g: Group) => {
+    const runtime = runtimeGroupByName.get(g.name);
+    const runtimeMembers = new Map((runtime?.members ?? []).map((m) => [m.name, m]));
+    const wt = weighted(g.type);
+    const pin = pinnable(g.type);
+    const busy = c.groupProbing(g.name);
+    const site = g.type === 'smart' && !g.fixed && !runtime?.fixed && (runtime?.selection_mode ?? g.smart?.scope ?? 'site') === 'site';
+    const headerMember = smartHeaderMember(runtime, g);
+    const allMemberNames = runtime ? [...runtimeMembers.keys()] : [...new Set(g.members ?? [])];
+    const filteredMemberNames =
+      needle && !g.name.toLowerCase().includes(needle) && !c.label(g.name).toLowerCase().includes(needle)
+        ? allMemberNames.filter((m) => m.toLowerCase().includes(needle) || c.label(m).toLowerCase().includes(needle))
+        : allMemberNames;
+    const pending = c.pendingSelection?.(g.name);
+    const activeMember = runtime?.current && runtimeMembers.has(runtime.current) ? runtime.current : null;
+    const common = site && headerMember && headerMember === runtime?.most_used_member ? headerMember : null;
+    const memberProbes = new Map(allMemberNames.map((m) => [m, scopedMemberProbe(c.status, g.name, m)]));
+    const currentProbe = headerMember ? memberProbes.get(headerMember) : undefined;
+    const headerLeaf = headerMember && groupNameSet.has(headerMember)
+      ? resolveGroupPath(headerMember, runningGroups, runtimeNodeNames, groupNames).node : headerMember;
+    const headerIssue = headerLeaf && headerMember
+      ? c.nodeProbeFeedback?.(headerLeaf, policyMemberProbe(c.status, g.name, headerMember)?.probe_at)
+      : undefined;
+    const headerWeight = wt && headerMember ? g.priority?.[headerMember] ?? 1 : 1;
+    const visibleMemberNames = hideUnavailable
+      ? filteredMemberNames.filter(
+          (m) =>
+            !shouldHideMember({
+              name: m,
+              available: runtimeMembers.get(m)?.available ?? null,
+              isSelected: m === activeMember || m === common || m === pending?.member || (g.type === 'select' && g.selected === m),
+              isPinned: g.fixed === m,
+              isGroup: groupNameSet.has(m),
+            }),
+        )
+      : filteredMemberNames;
+    const members = displaySorted(
+      visibleMemberNames,
+      sort,
+      (m) => c.label(m),
+      (m) => {
+        const ms = memberProbes.get(m);
+        return ms?.probe_ms == null ? null : ms.probe_ms * (wt ? g.priority?.[m] ?? 1 : 1);
+      },
+    );
+
+    const path = resolveGroupPath(g.name, runningGroups, runtimeNodeNames, groupNames);
+    const currentLabel = path.node ? c.label(path.node) : '无可用节点';
+    const hops = site
+      ? [common ? `常用 ${c.label(common)} · 默认 ${currentLabel}` : `默认 ${currentLabel}`]
+      : [...path.via.map(c.label), !pending && g.fixed && activeMember && g.fixed !== activeMember && path.node ? `暂代 ${currentLabel}` : currentLabel];
+    // Availability belongs to the owning group, not a latency threshold or
+    // a nested leaf's last measurement. Null means it has not been assessed.
+    const health = allMemberNames.map((m) => {
+      const pr = memberProbes.get(m);
+      const available = runtimeMembers.get(m)?.available;
+      return {
+        name: m, available,
+        tone: available === false ? 'bad' : available !== true ? 'off' : latencyTone(pr?.probe_ms) === 'ok' ? 'ok' : 'mid',
+        on: m === activeMember,
+      };
+    });
+    const healthy = health.filter(h => h.available === true).length;
+    const unknown = health.filter(h => typeof h.available !== 'boolean').length;
+    const healthLabel = `${healthy} / ${health.length} 个成员可用` + (unknown ? ` · ${unknown} 个未知` : '');
+    return {
+      g, runtimeMembers, wt, pin, busy, activeMember, memberProbes, currentProbe, headerWeight,
+      allMemberNames, members, hops, health, healthLabel, hasRuntime: !!runtime, runtimeCurrent: activeMember,
+      common, site, pending, headerIssue,
+    };
+  };
+  const probeText = (g: Group, probe: { probe_ms?: number | null; probe_error?: string } | undefined, weight: number) =>
+    g.type === 'smart'
+      ? smartProbe(probe?.probe_ms, probe?.probe_error, weight)
+      : weightedProbe(probe?.probe_ms, probe?.probe_error, weight);
+
   const allOpen = visibleGroups.length > 0 && visibleGroups.every((g) => openSet.has(g.name));
 
-  return (
-    <div className="pol-page-v2">
-      {/* Top Action Strip */}
-      <header className="pol-topbar">
-        <SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" />
-        <span className="sp" />
-        <button
-          type="button"
-          className={'btn sm' + (hideUnavailable ? ' is-on' : '')}
-          aria-pressed={hideUnavailable}
-          onClick={() => setHideUnavailable(!hideUnavailable)}
+  const renderMembers = ({
+    g, runtimeMembers, wt, pin, activeMember, memberProbes, allMemberNames, members, hasRuntime, runtimeCurrent,
+    common, site, pending,
+  }: ReturnType<typeof describe>) => {
+    const chosen = pending?.member || pickedMember({ g, hasRuntime, runtimeCurrent, activeMember });
+    return (
+      <div className="member-grid">
+        <GlideThumb dep={chosen} className="is-solid" />
+        {members.map((m) => {
+          const member = runtimeMembers.get(m);
+          const probe = memberProbes.get(m);
+          const ms = {
+            ...member,
+            probe_ms: probe?.probe_ms,
+            probe_error: probe?.probe_error,
+            probe_at: probe?.probe_at,
+          };
+          const isPinned = g.fixed === m;
+          const picked = chosen === m;
+          const standIn = !!g.fixed && !isPinned && activeMember === m && !pending;
+          const waiting = pending?.member === m || (pending?.unpin && isPinned);
+          const nested = groups.find((x) => x.name === m);
+          const isGroup = !!nested || runtimeGroupByName.has(m);
+          // A nested group shows the latency of the node it currently leaves through: that is the one to measure.
+          const leaf = isGroup ? resolveGroupPath(m, c.probeGroups ?? [], runtimeNodeNames, groupNames).node : m;
+          const target = member && leaf && leaf !== 'direct' && leaf !== 'reject' && runtimeNodeSet.has(leaf) ? leaf : null;
+          const recent = target ? policyMemberProbe(c.status, g.name, m) : undefined;
+          const interruption = target ? c.nodeProbeFeedback?.(target, recent?.probe_at) : undefined;
+          const nodeReading = recent && recent.probe_at !== probe?.probe_at && !interruption
+            ? probeLabel(recent.probe_ms, recent.probe_error) : null;
+          const testing = c.memberProbing(m) || (!!target && c.memberProbing(target));
+          const w = wt ? g.priority?.[m] ?? 1 : 1;
+          const measuredAt = probeTime(ms?.probe_at);
+          const nestedNode = isGroup
+            ? resolveGroupPath(m, runningGroups, runtimeNodeNames, groupNames).node
+            : null;
+          const protoType =
+            ms?.protocol ?? (c.source?.kernel.outbounds ?? []).find((o) => o.name === m)?.type ?? '';
+          const isDirectOrReject = m === 'direct' || m === 'reject';
+          const toggleOrSelect = () => {
+            if (c.doc.saving) return;
+            if (g.type === 'select') editMember(g.name, m);
+            else if (pin) editMember(g.name, isPinned ? '' : m, isPinned);
+          };
+          const region = regionOf(c.label(m)) ?? regionOf(m);
+          return (
+            <div
+              key={m}
+              className={'row member' + (picked ? ' on' : '')}
+              data-picked={picked || undefined}
+              role="button"
+              aria-pressed={picked}
+              aria-disabled={c.doc.saving || (!pin && g.type !== 'select')}
+              tabIndex={0}
+              data-member={m}
+              onClick={(e) => {
+                // Some WebViews bubble clicks on descendants of disabled buttons.
+                if (!(e.target as Element).closest('.nt-test')) toggleOrSelect();
+              }}
+              onKeyDown={(e) => activate(e, toggleOrSelect)}
+            >
+              {region && !isGroup ? (
+                <span className="lead is-flag">{isoToFlag(region.iso)}</span>
+              ) : nested ? (
+                <GroupIcon value={nested.icon} type={nested.type} group={m} running={c.status?.runtime.state === 'running'} />
+              ) : (
+                <span className="lead">
+                  <Icon name={m === 'direct' ? 'direct' : m === 'reject' ? 'shield' : 'nodes'} size={22} />
+                </span>
+              )}
+              <span className="row-text">
+                <span className="row-t">
+                  {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
+                  {isPinned && <Icon name="pin" size={12} />}
+                </span>
+                <span className="row-s">
+                  {isGroup
+                    ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
+                    : isDirectOrReject
+                      ? PROTOCOL[m]
+                      : protoType
+                        ? protocolInfo(protoType).label
+                        : '—'}
+                  {waiting ? ' · 等待确认'
+                    : isPinned ? ' · 已固定'
+                    : standIn ? ' · 暂代'
+                    : site && activeMember === m ? ' · 默认'
+                    : picked && !site && g.type !== 'select' && !isGroup ? ' · 自动选中' : ''}
+                  {common === m && ' · 常用'}
+                  {nodeReading && ` · 节点最近 ${nodeReading}`}
+                </span>
+              </span>
+              <button
+                type="button"
+                className={
+                  'row-num nt-test num' +
+                  (testing
+                    ? ' spin'
+                    : ' lat-' + (interruption ? 'off' : ms?.probe_error ? 'bad' : latencyTone(ms?.probe_ms ?? null)))
+                }
+                data-weight={w}
+                {...tip(
+                  !target
+                    ? undefined
+                    : (interruption ? `${interruption} · 上次 ${probeText(g, ms, w)}` : '单点测速') +
+                        (nodeReading ? ` · 最近节点测速 ${nodeReading} · 组内 ${probeText(g, ms, w)}` : '') +
+                        (ms?.probe_error ? ' · ' + probeFailureTitle(ms.probe_error) : '') +
+                        (measuredAt === '—' ? '' : ' · ' + measuredAt),
+                )}
+                disabled={c.probeLocked || testing || !target}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (target) void c.probe('node', target);
+                }}
+                onKeyDown={(e) => e.stopPropagation()}
+                aria-label={'成员测速 ' + c.label(m) + ' · ' + (interruption ?? probeText(g, ms, w))}
+              >
+                {testing ? (
+                  <Icon name="refresh" size={14} />
+                ) : (
+                  // Keyed by when it was measured: the same number twice still shows that it was measured again.
+                  <span key={ms?.probe_at ?? ''}>{interruption ?? probeText(g, ms, w)}</span>
+                )}
+              </button>
+            </div>
+          );
+        })}
+        {!members.length && <Empty>{hideUnavailable && allMemberNames.length > 0 ? '暂无可用成员' : '暂无成员'}</Empty>}
+      </div>
+    );
+  };
+
+  const renderGroup = (d: ReturnType<typeof describe>) => {
+    const { g, pin, busy, hasRuntime, hops, health, healthLabel, currentProbe, headerWeight } = d;
+    const open = !!needle || openSet.has(g.name);
+    const more = health.length - MAX_DOTS;
+    return (
+      <section key={g.name} className={'card pcard' + (open ? ' is-open' : '')} data-group={g.name}>
+        <div
+          className="pc-head"
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          aria-label={c.label(g.name)}
+          onClick={() => toggleGroup(g.name)}
+          onKeyDown={(e) => activate(e, () => toggleGroup(g.name))}
         >
-          <Icon name={hideUnavailable ? 'eyeOff' : 'eye'} size={13} />
-          隐藏不可用
-        </button>
-        <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="成员显示排序" />
-        {visibleGroups.length > 0 && (
+          <GroupIcon value={g.icon} type={g.type} group={g.name} running={c.status?.runtime.state === 'running'} />
+          <div className="row-text">
+            <div className="pc-name">
+              <span className="row-t">{c.label(g.name)}</span>
+              {pin && g.fixed && (
+                <button
+                  type="button"
+                  className="pc-unpin-chip"
+                  {...tip('已固定到 ' + c.label(g.fixed) + '，点击取消固定')}
+                  disabled={c.doc.saving}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    editMember(g.name, '', true);
+                  }}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  aria-label="取消固定，恢复自动选择"
+                >
+                  <Icon name="pin" size={11} />
+                  取消固定
+                </button>
+              )}
+            </div>
+            <span className="row-s pc-route" {...tip(groupSummary(g.type, hops.join(' → ')), true)}>
+              {groupTypeLabel(g.type)}
+              <i>·</i>
+              {hops.map((hop, i) => (
+                <Fragment key={i}>
+                  {i > 0 && <i>›</i>}
+                  {/* The exit is keyed by name, so a new one arrives instead of blinking. */}
+                  {i === hops.length - 1 ? <b key={hop}>{hop}</b> : hop}
+                </Fragment>
+              ))}
+            </span>
+          </div>
+          <span className="pc-health" aria-label={healthLabel} {...tip(healthLabel)}>
+            {health.slice(0, MAX_DOTS).map((h) => (
+              <i key={h.name} className={'hd-' + h.tone + (h.on ? ' is-current' : '')} />
+            ))}
+            {more > 0 && <em className="num">+{more}</em>}
+          </span>
+          <span
+            className={'pc-lat num lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null))}
+            {...tip([d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, d.site && (d.common ? '常用成员延迟' : '默认成员延迟'), probeFailureTitle(currentProbe?.probe_error)].filter(Boolean).join(' · '))}
+          >
+            {hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—'}
+          </span>
+          <div className="pc-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className={'ib' + (busy ? ' spin' : '')}
+              {...tip('策略组测速')}
+              disabled={c.probeLocked || busy || !health.length}
+              onClick={() => void c.probe('group', g.name)}
+              data-action="test-group"
+              aria-label="策略组测速"
+            >
+              <Icon name={busy ? 'refresh' : 'bolt'} size={15} />
+            </button>
+            <button
+              type="button"
+              className="ib"
+              {...tip('编辑策略组')}
+              disabled={c.doc.saving}
+              onClick={() => setDraft({ value: g, previous: g.name })}
+              data-action="edit-group"
+              aria-label="编辑策略组"
+            >
+              <Icon name="edit" size={15} />
+            </button>
+            <button
+              type="button"
+              className="ib danger"
+              {...tip('删除策略组')}
+              disabled={c.doc.saving}
+              onClick={() => setDeleting(g.name)}
+              aria-label="删除策略组"
+            >
+              <Icon name="trash" size={15} />
+            </button>
+          </div>
+          <span className="pc-chev" aria-hidden="true">
+            <Icon name="chevDown" size={14} stroke={2} />
+          </span>
+        </div>
+        <PolicyReveal open={open}>{renderMembers(d)}</PolicyReveal>
+      </section>
+    );
+  };
+
+  return (
+    <>
+      <PageBar
+        tabs={
           <button
             type="button"
-            className="btn sm"
+            className="btn"
+            disabled={!visibleGroups.length || !!needle}
             onClick={() => setOpenSet(allOpen ? new Set() : new Set(visibleGroups.map((g) => g.name)))}
           >
             <StableText current={allOpen ? '全部收起' : '全部展开'} items={['全部展开', '全部收起']} />
           </button>
-        )}
-        <button
-          type="button"
-          className="btn sm primary"
-          disabled={!c.connected || c.doc.saving}
-          onClick={() => setDraft({ previous: null, value: { name: '', type: 'select', members: [] } })}
-          data-action="new-group"
-        >
-          <Icon name="plus" size={13} />
-          新建策略组
-        </button>
-      </header>
-
-      {/* Click-to-Expand 56px Accordion Cards with Recognizable 32x32 Icons */}
-      <div className="pol-stream">
-        {visibleGroups.map((g) => {
-          const runtime = runtimeGroupByName.get(g.name);
-          const runtimeMembers = new Map((runtime?.members ?? []).map((m) => [m.name, m]));
-          const wt = weighted(g.type);
-          const pin = pinnable(g.type);
-          const busy = c.groupProbing(g.name);
-          const site = g.type === 'smart' && (runtime?.selection_mode ?? g.smart?.scope ?? 'site') === 'site';
-          const headerMember = smartHeaderMember(runtime, g);
-          const allMemberNames = [...new Set([...(g.members ?? []), ...(runtime?.members ?? []).map((m) => m.name)])];
-          const filteredMemberNames =
-            needle && !g.name.toLowerCase().includes(needle) && !c.label(g.name).toLowerCase().includes(needle)
-              ? allMemberNames.filter((m) => m.toLowerCase().includes(needle) || c.label(m).toLowerCase().includes(needle))
-              : allMemberNames;
-          const activeMember = site ? headerMember : runtime?.current;
-          const memberProbes = new Map(allMemberNames.map((m) => [m, policyMemberProbe(c.status, g.name, m)]));
-          const currentProbe = headerMember
-            ? memberProbes.get(headerMember) ?? policyMemberProbe(c.status, g.name, headerMember)
-            : undefined;
-          const headerWeight = wt && headerMember ? g.priority?.[headerMember] ?? 1 : 1;
-          const visibleMemberNames = hideUnavailable
-            ? filteredMemberNames.filter(
-                (m) =>
-                  !shouldHideMember({
-                    name: m,
-                    probeError: memberProbes.get(m)?.probe_error,
-                    isSelected: m === activeMember || (g.type === 'select' && g.selected === m),
-                    isPinned: g.fixed === m,
-                    isGroup: groupNameSet.has(m),
-                  }),
-              )
-            : filteredMemberNames;
-          const members = displaySorted(
-            visibleMemberNames,
-            sort,
-            (m) => c.label(m),
-            (m) => {
-              const ms = memberProbes.get(m);
-              return ms?.probe_ms == null ? null : ms.probe_ms * (wt ? g.priority?.[m] ?? 1 : 1);
-            },
-          );
-
-          const path = resolveGroupPath(g.name, runningGroups, runtimeNodeNames, groupNames);
-          const currentLabel = site
-            ? headerMember
-              ? c.label(headerMember)
-              : '无可用节点'
-            : path.node
-              ? c.label(path.node)
-              : '无可用节点';
-          const routeSummary = site ? currentLabel : [...path.via.map(c.label), currentLabel].join(' → ');
-          const routeHops = site ? [currentLabel] : [...path.via.map(c.label), currentLabel];
-          const isOpen = !!needle || openSet.has(g.name);
-          // Collapsed-state health strip: one dot per member, coloured by its last probe.
-          const health = allMemberNames.map((m) => {
-            const pr = memberProbes.get(m);
-            return {
-              name: m,
-              tone: pr?.probe_error ? 'bad' : latencyTone(pr?.probe_ms ?? null),
-              on: m === activeMember || m === g.fixed,
-            };
-          });
-          const healthy = health.filter((h) => h.tone === 'ok' || h.tone === 'mid').length;
-
-          return (
-            <section key={g.name} className={'card pcard' + (isOpen ? ' open' : '')} data-group={g.name}>
-              <div
-                className="pc-head"
-                role="button"
-                tabIndex={0}
-                aria-expanded={isOpen}
-                onClick={() => toggleGroup(g.name)}
-                onKeyDown={(e) => activate(e, () => toggleGroup(g.name))}
-              >
-                <span className="pc-icon-well">
-                  <GroupIcon value={g.icon} type={g.type} group={g.name} running={c.status?.runtime.state === 'running'} />
-                </span>
-                <div className="pc-title">
-                  <span className="pc-name-row">
-                    <span className="pc-name" {...tip(c.label(g.name), true)}>
-                      {c.label(g.name)}
-                    </span>
-                    {pin && g.fixed && (
-                      <button
-                        type="button"
-                        className="pc-unpin-chip"
-                        {...tip('已固定到 ' + c.label(g.fixed) + '，点击取消固定')}
-                        disabled={c.doc.saving}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          editMember(g.name, '', true);
-                        }}
-                        onKeyDown={(e) => e.stopPropagation()}
-                        aria-label="取消固定，恢复自动选择"
-                      >
-                        <Icon name="pin" size={11} />
-                        取消固定
-                      </button>
-                    )}
-                  </span>
-                  <span className="pc-summary" {...tip(groupSummary(g.type, routeSummary), true)}>
-                    <span className={'pc-type t-' + g.type}>{groupTypeLabel(g.type)}</span>
-                    <i className="pc-type-sep" aria-hidden="true">·</i>
-                    <span className="pc-current">
-                      {routeHops.map((hop, i) => (
-                        <Fragment key={i}>
-                          {i > 0 && <i className="pc-hop-arrow" aria-hidden="true">›</i>}
-                          <span
-                            className={
-                              'pc-hop' +
-                              (i === routeHops.length - 1
-                                ? ' is-leaf'
-                                : [...hop].length >= 5
-                                  ? ' has-min'
-                                  : '')
-                            }
-                          >
-                            {hop}
-                          </span>
-                        </Fragment>
-                      ))}
-                    </span>
-                  </span>
-                </div>
-
-                {(health.length > 0 || runtime) && (
-                  <div className="pc-meta-cluster">
-                    {health.length > 0 && (
-                      <span
-                        className="pc-health"
-                        aria-label={`${healthy} / ${health.length} 个成员可用`}
-                        {...tip(`${healthy} / ${health.length} 个成员可用`)}
-                      >
-                        {health.slice(0, 12).map((h) => (
-                          <i key={h.name} className={'hd-' + h.tone} />
-                        ))}
-                        {health.length > 12 && <em>+{health.length - 12}</em>}
-                      </span>
-                    )}
-
-                    {runtime && (
-                      <span
-                        {...tip(probeFailureTitle(currentProbe?.probe_error))}
-                        className={
-                          'pc-lat num lat-' +
-                          (currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null))
-                        }
-                      >
-                        {g.type === 'smart'
-                          ? smartProbe(currentProbe?.probe_ms, currentProbe?.probe_error, headerWeight)
-                          : weightedProbe(currentProbe?.probe_ms, currentProbe?.probe_error, headerWeight)}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                <span className="pc-head-sep" aria-hidden="true" />
-
-                <div
-                  className="pc-actions"
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    className={'ib' + (busy ? ' spin' : '')}
-                    {...tip('策略组测速')}
-                    disabled={c.probeLocked || busy}
-                    onClick={() => void c.probe('group', g.name)}
-                    data-action="test-group"
-                    aria-label="策略组测速"
-                  >
-                    <Icon name={busy ? 'refresh' : 'bolt'} size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ib"
-                    {...tip('编辑策略组')}
-                    disabled={c.doc.saving}
-                    onClick={() => setDraft({ value: g, previous: g.name })}
-                    data-action="edit-group"
-                    aria-label="编辑策略组"
-                  >
-                    <Icon name="edit" size={14} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ib danger"
-                    {...tip('删除策略组')}
-                    disabled={c.doc.saving}
-                    onClick={() => setDeleting(g.name)}
-                    aria-label="删除策略组"
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
-                </div>
-
-                <span className={'pc-chev' + (isOpen ? ' open' : '')} aria-hidden="true">
-                  <Icon name="chevDown" size={14} stroke={2} />
-                </span>
-              </div>
-
-              <PolicyReveal open={isOpen}>
-                <div className="pc-body">
-                  {members.length > 0 ? (
-                    <div className="node-grid">
-                      {members.map((m) => {
-                        const member = runtimeMembers.get(m);
-                        const probe = memberProbes.get(m);
-                        const ms = {
-                          ...member,
-                          probe_ms: probe?.probe_ms,
-                          probe_error: probe?.probe_error,
-                          probe_at: probe?.probe_at,
-                        };
-                        const isPinned = g.fixed === m;
-                        const manualSelected =
-                          g.type === 'select' ? (runtime ? runtime.current === m : g.selected === m) : isPinned;
-                        const autoSelected = g.type !== 'select' && !isPinned && activeMember === m;
-                        const isGroup = groupNameSet.has(m);
-                        const testing = c.memberProbing(m);
-                        const w = wt ? g.priority?.[m] ?? 1 : 1;
-                        const measuredAt = probeTime(ms?.probe_at);
-                        const nestedNode = isGroup
-                          ? resolveGroupPath(m, runningGroups, runtimeNodeNames, groupNames).node
-                          : null;
-                        const protoType =
-                          ms?.protocol ?? (c.source?.kernel.outbounds ?? []).find((o) => o.name === m)?.type ?? '';
-                        const isDirectOrReject = m === 'direct' || m === 'reject';
-                        const toggleOrSelect = () => {
-                          if (c.doc.saving) return;
-                          if (g.type === 'select') editMember(g.name, m);
-                          else if (pin) editMember(g.name, isPinned ? '' : m, isPinned);
-                        };
-
-                        return (
-                          <div
-                            key={m}
-                            className={
-                              'ntile' +
-                              (wt ? ' wt' : '') +
-                              (manualSelected ? ' sel' : '') +
-                              (autoSelected ? ' auto-sel' : '') +
-                              (isPinned ? ' pinned' : '')
-                            }
-                            role="button"
-                            aria-disabled={c.doc.saving || (!pin && g.type !== 'select')}
-                            tabIndex={0}
-                            data-member={m}
-                            onClick={toggleOrSelect}
-                            onKeyDown={(e) => activate(e, toggleOrSelect)}
-                          >
-                            <span className="nt-text">
-                              <span className="nt-name" {...tip(c.label(m), true)}>
-                                <span className="nt-name-txt">{c.label(m)}</span>
-                                {isPinned && <span className="nt-pin-ico"><Icon name="pin" size={11} /></span>}
-                              </span>
-                              <span
-                                className="nt-sub"
-                                {...tip(
-                                  isGroup
-                                    ? nestedNode
-                                      ? c.label(nestedNode)
-                                      : '无可用节点'
-                                    : PROTOCOL[protoType] ?? protoType ?? '—',
-                                  true,
-                                )}
-                              >
-                                {isGroup
-                                  ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
-                                  : isDirectOrReject
-                                    ? PROTOCOL[m]
-                                    : protoType
-                                      ? protocolInfo(protoType).label
-                                      : '—'}
-                              </span>
-                            </span>
-                            <button
-                              type="button"
-                              className={
-                                'nt-test num' +
-                                (testing
-                                  ? ' spin'
-                                  : ' lat-' + (ms?.probe_error ? 'bad' : latencyTone(ms?.probe_ms ?? null)))
-                              }
-                              data-weight={w}
-                              {...tip(
-                                isDirectOrReject
-                                  ? undefined
-                                  : '单点测速' +
-                                      (ms?.probe_error ? ' · ' + probeFailureTitle(ms.probe_error) : '') +
-                                      (measuredAt === '—' ? '' : ' · ' + measuredAt),
-                              )}
-                              disabled={c.probeLocked || testing || isDirectOrReject}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void c.probe('node', m);
-                              }}
-                              onKeyDown={(e) => e.stopPropagation()}
-                              aria-label={'成员测速 ' + c.label(m)}
-                            >
-                              {testing ? (
-                                <Icon name="refresh" size={13} />
-                              ) : g.type === 'smart' ? (
-                                smartProbe(ms?.probe_ms, ms?.probe_error, w)
-                              ) : (
-                                weightedProbe(ms?.probe_ms, ms?.probe_error, w)
-                              )}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <Empty>{hideUnavailable && allMemberNames.length > 0 ? '暂无可用成员' : '暂无成员'}</Empty>
-                  )}
-                </div>
-              </PolicyReveal>
-            </section>
-          );
-        })}
-
+        }
+        search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" placeholder="搜索" />}
+        filtered={hideUnavailable || sort !== 'config'}
+        menu={
+          <>
+            <MenuField label="成员排序">
+              <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="成员显示排序" />
+            </MenuField>
+            <MenuField label="隐藏不可用">
+              <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
+            </MenuField>
+          </>
+        }
+        action={
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!c.connected || c.doc.saving}
+            onClick={() => setDraft({ previous: null, value: { name: '', type: 'select', members: [] } })}
+            data-action="new-group"
+          >
+            <Icon name="plus" size={14} />
+            新建
+          </button>
+        }
+      />
+      <div className="policies">
+        {visibleGroups.map((g) => renderGroup(describe(g)))}
         {!visibleGroups.length && (
           <section className="card">
             <Empty>{groups.length ? '没有匹配的策略组或节点' : c.connected ? '暂无策略组' : '未连接'}</Empty>
@@ -493,7 +497,7 @@ export function Policies({
           <LocalError text={c.error} />
         </ConfirmModal>
       )}
-    </div>
+    </>
   );
 }
 

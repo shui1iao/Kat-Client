@@ -44,3 +44,81 @@ test('streaming readDocument enforces 64-depth and duplicate key line numbers in
   assert.throws(() => readDocument('{\n  "alpha": 1,\n  "beta": 2,\n  "alpha": 3\n}'), /JSON 重复键: alpha \(line 4\)/);
   assert.throws(() => readDocument('{\n  "\\u0061": 1,\n  "a": 2\n}'), /JSON 重复键: a \(line 3\)/);
 });
+
+import { extractCoreJSON, formatCoreJSON } from '../src/client/configProjection.ts';
+import { errorText, subscriptionFailureText } from '../src/lib/errors.ts';
+const reply = (text: string) => ({text,path:'client.json'});
+const makeEditor = (base = text) => {
+  const s = new DocumentSession({validate: async()=>{}, apply: async t=>reply(t)});
+  s.load(reply(base));
+  return s;
+};
+test('legacy null subscriptions normalize at the document boundary and only there',()=>{
+  const legacy=text.replace('"kernel":','"subscriptions":null,"kernel":');
+  assert.equal(readDocument(legacy).subscriptions,null);
+  assert.deepEqual(parseDocument(legacy).subscriptions,[]);
+  for(const value of ['{}','false','[null]']) assert.throws(()=>parseDocument(legacy.replace('null',value)));
+});
+test('repair invalid imported core without losing hidden fields or rounding number tokens',async()=>{
+  const s=makeEditor();
+  const imported=text.replace('"rule"','"bad"').replace('"client":','"hidden": { "count": 9007199254740997 }, "client":');
+  s.setDraft(imported,'json','chosen.json');
+  const core=formatCoreJSON(extractCoreJSON(imported,'json'));
+  assert.doesNotMatch(core,/hidden/);assert.match(core,/9007199254740993/);
+  s.setCoreDraft(core.replace('"bad"','"direct"').replace('9007199254740993','9007199254740992'));
+  await s.save();
+  assert.match(s.saved!,/"hidden": \{ "count": 9007199254740997 \}/);
+  assert.match(s.saved!,/9007199254740992/);assert.equal(s.source!.client.mode,'direct');
+});
+test('independent changes merge against the first projection; invalid typing and latest remote nodes survive multiple refreshes',async()=>{
+  const base=text.replace('"client":','"subscriptions":[{"id":"one","snapshot":{"outbounds":[{"name":"A"}]}}],"client":');
+  const s=makeEditor(base), core=extractCoreJSON(base,'json');
+  s.setCoreDraft('{');
+  const next=base.replace('127.0.0.1','192.0.2.1');
+  await s.save(next,'json',true);assert.equal(s.coreDraft,'{');
+  s.setCoreDraft(core.replace('"rule"','"direct"'));
+  await s.save(next.replace('192.0.2.1','192.0.2.2').replace('"mode":','"http_port":8888,"mode":'),'json',true);
+  await s.save();
+  assert.equal(s.source!.kernel.outbounds![0].server,'192.0.2.2');
+  assert.equal(s.source!.client.http_port,8888);assert.equal(s.source!.client.mode,'direct');
+  s.setCoreDraft(extractCoreJSON(s.saved!,'json').replace('192.0.2.2','127.0.0.1'));
+  await assert.rejects(s.save(),/订阅/);
+});
+test('concurrent changes to one field refuse the write and retain the exact editor text',async()=>{
+  const s=makeEditor(), draft=extractCoreJSON(text,'json').replace('"rule"','"direct"');
+  s.setCoreDraft(draft);
+  await s.save(text.replace('"rule"','"global"'),'json',true);
+  await assert.rejects(s.save(),/冲突/);assert.equal(s.coreDraft,draft);assert.equal(s.source!.client.mode,'global');
+});
+test('typing or undo during save is relative to the submitted projection, not the old document',async()=>{
+  for (const later of [null,'{']) {
+    const s=makeEditor(), before=extractCoreJSON(text,'json');
+    s.setCoreDraft(before.replace('"rule"','"global"'));
+    const saving=s.save();s.setCoreDraft(later);await saving;
+    assert.equal(s.coreDraft,later??before);assert.equal(s.source!.client.mode,'global');
+    if (later===null) { await s.save();assert.equal(s.source!.client.mode,'rule'); }
+  }
+});
+for(const code of ['CORE_ENTRY_NOT_READY','EGRESS_RELOAD_LOST','DOCUMENT_REPLY_INVALID']) {
+  test(code+' after apply locks writes until stable reread for edits and queued selections',async()=>{
+    for(const select of [true,false]) {
+      let accepted=text,calls=0;
+      const s=new DocumentSession({validate:async()=>{},apply:async t=>{
+        accepted=t;
+        if (++calls>1) return reply(t);
+        if (code==='DOCUMENT_REPLY_INVALID') return reply('{');
+        throw {code};
+      }});
+      s.load(reply(text));
+      const edit=(d:any)=>{d.client.mode='direct'};
+      await assert.rejects(select?s.select(edit):s.edit(edit),e=>{
+        assert.match(errorText(e),/配置已提交|配置提交后/);
+        assert.doesNotMatch(subscriptionFailureText(e),/原配置已保留/);return true;
+      });
+      assert.equal(s.uncertain,true);await assert.rejects(s.save());assert.equal(calls,1);
+      assert.throws(()=>s.reconcileAccepted(reply('{')));assert.equal(s.uncertain,true);
+      assert.equal(s.reconcileAccepted(reply(accepted)),true);
+      await s.edit(d=>{d.client.http_port=8080;});assert.equal(s.source!.client.mode,'direct');
+    }
+  });
+}
