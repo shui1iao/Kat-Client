@@ -921,7 +921,8 @@
                   "enum": [
                     "unlock",
                     "connectivity",
-                    "exit"
+                    "exit",
+                    "origin"
                   ]
                 },
                 "run": {
@@ -942,6 +943,8 @@
               "required": [
                 "kind"
               ],
+              "if": { "properties": { "kind": { "const": "origin" } } },
+              "then": { "not": { "required": ["urls"] } },
               "additionalProperties": false
             }
           },
@@ -3869,6 +3872,16 @@
       ],
       "additionalProperties": false
     },
+    "networkOrigin": {
+      "type": "object",
+      "properties": {
+        "city": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 }
+      },
+      "required": ["city", "lat", "lon"],
+      "additionalProperties": false
+    },
     "networkDiagnosticReply": {
       "type": "object",
       "properties": {
@@ -5058,7 +5071,8 @@
             "enum": [
               "unlock",
               "connectivity",
-              "exit"
+              "exit",
+              "origin"
             ]
           },
           "run": {
@@ -5079,6 +5093,8 @@
         "required": [
           "kind"
         ],
+        "if": { "properties": { "kind": { "const": "origin" } } },
+        "then": { "not": { "required": ["urls"] } },
         "additionalProperties": false
       },
       "result": {
@@ -5087,11 +5103,14 @@
             "type": "null"
           },
           {
+            "$ref": "#/$defs/networkOrigin"
+          },
+          {
             "$ref": "#/$defs/networkDiagnosticReply"
           }
         ]
       },
-      "description": "run=false (default) reads the last cached result without network. Explicit run=true only; one host batch, <=4 workers, each item all endpoints <=8s. HTTPS same-host redirects only; no cookies/login. Local SOCKS and actual final chain node. Exit groups are first five distinct routing targets + final group in rule order; cannot override groups from public params. urls only with connectivity, max16 HTTPS no userinfo/fragment. Results privately persisted (<=1 MiB/kind) until next successful batch, including application restart. No probe history writes."
+      "description": "origin uses a separate single-flight lock from manual diagnostics. origin: run=false (default) always returns null without I/O. run=true requires a running core and verified host egress; direct HTTPS GET https://ipwho.is/?fields=success,city,latitude,longitude only, 5s, no proxy or redirects. Returns networkOrigin or null, never a batch, never logged or cached by the core. Other kinds (unlock, connectivity, exit): run=false (default) reads the last cached result without network. Explicit run=true only; one host batch, <=4 workers, each item all endpoints <=8s. HTTPS same-host redirects only; no cookies/login. Local SOCKS and actual final chain node. Exit groups are first five distinct routing targets + final group in rule order; cannot override groups from public params. urls only with connectivity, max16 HTTPS no userinfo/fragment. Results privately persisted (<=1 MiB/kind) until next successful batch, including application restart. No probe history writes."
     },
     "subscription.select": {
       "params": {

@@ -121,6 +121,8 @@ export function Settings({
   onTheme,
   motion,
   onMotion,
+  locate,
+  onLocate,
   updates,
   section,
   onSection,
@@ -131,6 +133,8 @@ export function Settings({
   onTheme: (t: Theme) => void;
   motion: boolean;
   onMotion: (on: boolean) => void;
+  locate: boolean;
+  onLocate: (on: boolean) => void;
   section?: SettingsSection;
   onSection?: (s: SettingsSection) => void;
 }) {
@@ -236,9 +240,16 @@ export function Settings({
               <div className="set-row">
                 <span className="set-row-copy">
                   <b>动态背景</b>
-                  <small>关闭后地球和航线保持静止，更省电</small>
+                  <small>新航线只绘制一次，关闭后直接显示静态航线</small>
                 </span>
                 <SettingSwitch ariaLabel="动态背景" on={motion} onToggle={onMotion} />
+              </div>
+              <div className="set-row">
+                <span className="set-row-copy">
+                  <b>自动定位航线起点</b>
+                  <small>概览直连 ipwho.is，按公网 IP 估算城市。结果仅在内存保留一小时，关闭即清除。</small>
+                </span>
+                <SettingSwitch ariaLabel="自动定位航线起点" on={locate} onToggle={onLocate} />
               </div>
 
               <div className="set-row">

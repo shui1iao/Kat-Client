@@ -1169,6 +1169,9 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
     return () => { active = false; };
   }, [name]);
 
+  const contents = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (contents.current) contents.current.scrollTop = 0; }, [query, kind]);
+
   // Group and rank once per snapshot, not once per keystroke. Scan all matching
   // rows for accurate totals; only retain the visible prefix for rendering.
   const buckets = useMemo(() => {
@@ -1229,25 +1232,19 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
       }
     >
       <div className="reader-head">
-        <div className="reader-total">
-          <b className="num">{reply ? countStr(reply.total) : '—'}</b>
-          <span>{reply?.binary ? '条索引条目' : '条源条目'}</span>
-          <small className="reader-meta">
-            {reply
-              ? [reply.format.toUpperCase(), reply.behavior, '本机加载 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
-              : error ? '' : '读取本机已加载内容…'}
-          </small>
+        <div className="reader-summary">
+          <span className="reader-total num">{reply ? `${countStr(reply.total)} ${reply.binary ? '条索引' : '条规则'}` : '规则集'}</span>
+          <span className="reader-meta ell">{reply
+            ? [reply.format.toUpperCase(), reply.behavior, '加载于 ' + shortDateTimeStr(reply.updated_at)].filter(Boolean).join(' · ')
+            : error ? '' : '读取本机已加载内容…'}</span>
         </div>
         <SearchInput value={query} onChange={setQuery} placeholder="搜索规则条目" ariaLabel="搜索规则集内容" />
       </div>
-      {kinds.length > 1 && (
-        <div className="reader-mix">
-          <div className="reader-mix-bar" aria-hidden="true">
-            {kinds.map((k) => (
-              <i key={k.value} className={kind !== 'all' && kind !== k.value ? 'is-dim' : ''} style={{ flexGrow: k.count, background: k.color }} />
-            ))}
-          </div>
+      <LocalError text={error} />
+      <div className="reader-body">
+        {kinds.length > 1 && (
           <div className="reader-kinds" role="group" aria-label="按规则类型筛选（占比按已载入源条目计算）">
+            <div className="reader-caption">规则类型</div>
             {[{ value: 'all', label: '全部', count: loaded, color: '' }, ...kinds].map((k) => (
               <button
                 key={k.value}
@@ -1257,38 +1254,37 @@ function RuleSetViewer({ name, close }: { name: string; close: () => void }) {
                 onClick={() => setKind(k.value)}
               >
                 {k.color && <i style={{ background: k.color }} />}
-                <span>{k.label}</span>
+                <span className="ell" {...tip(k.label, true)}>{k.label}</span>
                 <b className="num">{countStr(k.count)}</b>
                 {k.color && <small className="num">{share(k.count)}</small>}
               </button>
             ))}
           </div>
-        </div>
-      )}
-      <LocalError text={error} />
-      <div className="resource-content-list" role="region" tabIndex={0} aria-label="规则集条目" aria-busy={!reply && !error}>
-        {!reply && !error && <Empty>加载中…</Empty>}
-        {reply?.binary ? (
-          <Empty>二进制格式规则集，无法逐条查看，共 {countStr(reply.total)} 条索引条目</Empty>
-        ) : reply && (
-          <>
-            {groups.map((g) => (
-              <Fragment key={g.type}>
-                <div className="reader-group">
-                  <i style={{ background: colorOf(g.type) }} />
-                  <span className="reader-group-name">{g.type}</span>
-                  <span className="num">{countStr(g.total)}</span>
-                </div>
-                {g.items.map((value, i) => (
-                  <div className="resource-content-row" key={i}>
-                    <RuleValue type={g.type} value={value} keyword={keyword} />
-                  </div>
-                ))}
-              </Fragment>
-            ))}
-            {!matched && <Empty>{keyword || kind !== 'all' ? '没有匹配的条目' : '没有可查看的条目'}</Empty>}
-          </>
         )}
+        <div ref={contents} className="resource-content-list" role="region" tabIndex={0} aria-label="规则集条目" aria-busy={!reply && !error}>
+          {!reply && !error && <Empty>加载中…</Empty>}
+          {reply?.binary ? (
+            <Empty>二进制格式规则集，无法逐条查看，共 {countStr(reply.total)} 条索引条目</Empty>
+          ) : reply && (
+            <>
+              {groups.map((g) => (
+                <Fragment key={g.type}>
+                  <div className="reader-group">
+                    <i style={{ background: colorOf(g.type) }} />
+                    <span className="reader-group-name">{g.type}</span>
+                    <span className="num">{countStr(g.total)}</span>
+                  </div>
+                  {g.items.map((value, i) => (
+                    <div className="resource-content-row" key={i}>
+                      <RuleValue type={g.type} value={value} keyword={keyword} />
+                    </div>
+                  ))}
+                </Fragment>
+              ))}
+              {!matched && <Empty>{keyword || kind !== 'all' ? '没有匹配的条目' : '没有可查看的条目'}</Empty>}
+            </>
+          )}
+        </div>
       </div>
     </Modal>
   );

@@ -1,4 +1,5 @@
-import { useCallback } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useNewestFirst } from '../lib/useNewestFirst';
 import { useSeqLogStream } from '../client/seqLogStream';
 import { useVirtualRows } from '../lib/virtualRows';
 import { FlowDetail } from '../components/FlowDetail';
@@ -7,7 +8,6 @@ import { DomainIcon } from '../components/EntityIcons';
 import { tip } from '../components/Tooltip';
 import { RuleEditor } from './Rules';
 import { flowRuleDraft, type FlowRuleSource } from '../client/flowRule';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { KState, KTag } from '../components/labels';
 import { FlowExitCell, FlowNumCell, FlowTargetCell, useNodeProtoMap } from '../components/FlowCells';
 import { MenuField, PageBar, PageBarFill, type PageBarSlots } from '../components/PageBar';
@@ -109,7 +109,6 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   const [expanded, setExpanded] = useState<number | null>(null);
   const [flows, setFlows] = useState<ConnectionsReply | null>(null);
   const [ruleFlow, setRuleFlow] = useState<FlowRuleSource | null>(null);
-  const connLogScrollRef = useRef<HTMLDivElement>(null);
   const readable = c.hasHost && c.status !== null;
 
   const pollFlows = useCallback(async () => {
@@ -129,6 +128,7 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   });
 
   const needle = q.trim().toLowerCase();
+  // mergeConnectionLogs already puts new and regrouped connections first.
   const shown = entries.filter(
     (e) =>
       (outcome === 'all' || e.outcome === outcome) &&
@@ -174,7 +174,7 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
       <LocalError text={error} inset />
 
       <ConnLogTable
-        scrollRef={connLogScrollRef}
+        filter={`${outcome}:${needle}`}
         shown={shown}
         renderItem={(raw) => {
             const e = flowLog(raw, flows);
@@ -249,11 +249,6 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
 function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   const [q, setQ] = useState('');
   const [level, setLevel] = useState('all');
-  const [following, setFollowing] = useState(true);
-
-  const list = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  follow.current = following;
   const readable = c.hasHost && c.status !== null;
 
   const { entries, error, paused, togglePause, clear } = useSeqLogStream<KernelLogEntry>({
@@ -265,13 +260,10 @@ function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
   });
 
   const kNeedle = q.trim().toLowerCase();
+  // Only reverse the filtered copy; the stream appends in cursor order.
   const shown = entries.filter(
     (e) => (level === 'all' || e.level === level) && (!kNeedle || e.message.toLowerCase().includes(kNeedle)),
-  );
-
-  useEffect(() => {
-    if (follow.current && list.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [entries, q, level]);
+  ).reverse();
 
   return (
     <>
@@ -298,24 +290,28 @@ function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
         }
       />
       <LocalError text={error} inset />
+      <KernelLogRows shown={shown} filter={`${level}:${kNeedle}`} />
+    </>
+  );
+}
 
-      <div
-        className="kernel-log-scroll"
-        ref={list}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
-        }}
-      >
+function KernelLogRows({ shown, filter }: { shown: KernelLogEntry[]; filter: string }) {
+  const list = useRef<HTMLDivElement>(null);
+  const rowHeight = 52; // .kernel-log-row, including virtual rows
+  const vRows = useVirtualRows(list, shown.length, rowHeight);
+  const slice = vRows.virtual ? shown.slice(vRows.start, vRows.end) : shown;
+  const { onScroll, following, backToLatest } = useNewestFirst(list, shown, rowHeight, filter);
+
+  return (
+    <>
+      <div className="kernel-log-scroll" ref={list} onScroll={onScroll}>
         <div className="kernel-log-head">
           <span>时间</span>
           <span>级别</span>
           <span>消息</span>
         </div>
-        <KernelLogRows
-          scrollRef={list}
-          shown={shown}
-          renderRow={(e) => (
+        {vRows.topPad > 0 && <div style={{ height: vRows.topPad }} aria-hidden="true" />}
+        {slice.map((e) => (
           <div className="kernel-log-row" key={e.seq}>
             <time {...tip(e.time || '—')}>
               {clockMsStr(e.time)}
@@ -334,42 +330,37 @@ function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
               {e.message}
             </span>
           </div>
-        )}
-        />
+        ))}
+        {vRows.bottomPad > 0 && <div style={{ height: vRows.bottomPad }} aria-hidden="true" />}
         {!shown.length && <Empty>暂无内核日志</Empty>}
       </div>
 
       {!following && (
-        <button
-          type="button"
-          className="btn sm primary kernel-follow"
-          onClick={() => {
-            if (list.current) list.current.scrollTop = list.current.scrollHeight;
-            setFollowing(true);
-          }}
-        >
-          ↓ 回到最新
+        <button type="button" className="btn sm primary kernel-follow" onClick={backToLatest}>
+          ↑ 回到最新
         </button>
       )}
     </>
   );
 }
 
-function ConnLogTable<T>({
-  scrollRef,
+function ConnLogTable<T extends { seq: number }>({
+  filter,
   shown,
   renderItem,
   empty,
 }: {
-  scrollRef: React.RefObject<HTMLDivElement | null>;
+  filter: string;
   shown: T[];
   renderItem: (item: T) => ReactNode;
   empty: ReactNode;
 }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const { onScroll } = useNewestFirst(scrollRef, shown, 52, filter);
   const vRows = useVirtualRows(scrollRef, shown.length, 52);
   const slice = vRows.virtual ? shown.slice(vRows.start, vRows.end) : shown;
   return (
-    <div className="log-scroll" ref={scrollRef} role="table" aria-label="连接日志">
+    <div className="log-scroll" ref={scrollRef} onScroll={onScroll} role="table" aria-label="连接日志">
       <div className="flow-head has-time" role="row">
         <span>时间</span>
         <span />
@@ -382,25 +373,5 @@ function ConnLogTable<T>({
       {vRows.bottomPad > 0 && <div style={{ height: vRows.bottomPad }} aria-hidden="true" />}
       {empty}
     </div>
-  );
-}
-
-function KernelLogRows<T>({
-  scrollRef,
-  shown,
-  renderRow,
-}: {
-  scrollRef: React.RefObject<HTMLDivElement | null>;
-  shown: T[];
-  renderRow: (item: T) => ReactNode;
-}) {
-  const vRows = useVirtualRows(scrollRef, shown.length, 40);
-  const slice = vRows.virtual ? shown.slice(vRows.start, vRows.end) : shown;
-  return (
-    <>
-      {vRows.topPad > 0 && <div style={{ height: vRows.topPad }} aria-hidden="true" />}
-      {slice.map(renderRow)}
-      {vRows.bottomPad > 0 && <div style={{ height: vRows.bottomPad }} aria-hidden="true" />}
-    </>
   );
 }

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useNewestFirst } from '../lib/useNewestFirst';
 import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { KTag } from './labels';
@@ -74,9 +75,13 @@ export function Diagnostics({
     return res === '—' ? s : res;
   };
 
+  // diagnosticEvents already sorts by descending time and sequence.
   const events = diagnosticEvents(data, level, search).filter(
     (e) => level === 'debug' || e.event !== 'runtime.observation',
   );
+  const eventList = useRef<HTMLDivElement>(null);
+  const eventKey = (e: (typeof events)[number]) => `${e.source}:${e.meta?.instance ?? 0}:${e.event}:${e.seq}`;
+  const { onScroll } = useNewestFirst(eventList, events, 52, `${level}:${search}`, eventKey);
   const exported = () =>
     c.run('diagnostic-export', async () => {
       await host<SaveReply>('diagnostics_export');
@@ -226,7 +231,7 @@ export function Diagnostics({
       {showEvents && (
         data ? (
           <div className="events-table">
-            <div className="safe-log-list">
+            <div className="safe-log-list" {...(part === 'events' ? { ref: eventList, onScroll } : {})}>
               <div className="safe-log-head">
                 <span>时间</span>
                 <span>级别</span>
@@ -236,7 +241,7 @@ export function Diagnostics({
               </div>
               {events.length ? (
                 events.map((e) => (
-                  <div className="safe-log" key={e.source + (e.meta?.instance ?? 0) + e.event + e.seq}>
+                  <div className="safe-log" key={eventKey(e)}>
                     <time className="num" {...tip(shanghai(e.time), true)}>
                       {shanghai(e.time)}
                     </time>

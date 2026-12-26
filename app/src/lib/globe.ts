@@ -8,22 +8,20 @@ export interface GlobePin {
   id: string;
   lat: number;
   lon: number;
-  /** Relative emphasis for the animation only, 0..1. */
+  /** Relative route emphasis, 0..1. */
   weight: number;
 }
 
 export interface GlobeState {
   /** `home` shows the open planet and lets it be turned; `page` lowers it behind the panels. */
   view: 'home' | 'page';
-  /** Pin the camera flies to; null looks at China. */
+  /** Pin the camera flies to; null centres the home view on the origin. */
   focus: string | null;
   /** Left edge of the panel area; follows the sidebar. */
   left: number;
   light: boolean;
   animated: boolean;
-  /** Download rate in MB/s; drives how fast the light travels. */
-  flow: number;
-  home: { lat: number; lon: number };
+  home: { lat: number; lon: number; city?: string };
   pins: GlobePin[];
 }
 
@@ -31,7 +29,7 @@ type Vec = [number, number, number];
 type Camera = { x: number; y: number; r: number };
 
 const RAD = Math.PI / 180;
-// Looking straight at China; the home region sits in the open middle of the window.
+// Fixed resting view behind panels and on the static fallback.
 const LON = 108;
 const LAT = -2;
 /** Latitude difference between the planet's centre and the open middle of the window. */
@@ -87,17 +85,19 @@ function toVec(lat: number, lon: number): Vec {
 }
 
 /** Great-circle route lifted off the surface in proportion to its length. */
-function route(path: string, a: Vec, b: Vec): { path: string; points: [Vec, number][]; span: number; projected?: Vec[] } {
+function route(path: string, a: Vec, b: Vec): { path: string; points: [Vec, number][]; projected?: Vec[] } {
   const w = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
-  const s = Math.sin(w) || 1;
+  const s = Math.sin(w);
   const lift = Math.max(0.035, w * 0.17);
   const points: [Vec, number][] = Array.from({ length: ARC_STEPS + 1 }, (_, i) => {
+    // The origin city and exit can coincide; keep the tip on their shared node.
+    if (w < 1e-7) return [a, 1];
     const t = i / ARC_STEPS;
     const p = Math.sin((1 - t) * w) / s;
     const q = Math.sin(t * w) / s;
     return [[a[0] * p + b[0] * q, a[1] * p + b[1] * q, a[2] * p + b[2] * q], 1 + lift * Math.sin(Math.PI * t)];
   });
-  return { path, points, span: w };
+  return { path, points };
 }
 
 /** Camera per view; anchored to the panel area so the planet grows with the window. */
@@ -348,6 +348,7 @@ export class Globe {
   private idle = 0;
   private drag: { x: number; y: number; t: number; travel: number } | null = null;
   private ripples: { at: Vec; t: number }[] = [];
+  /** Only pending and growing routes; a finished route keeps its cached geometry. */
   private born = new Map<string, number>();
   private interactive = false;
   private nudge = new Map<string, number>();
@@ -355,7 +356,6 @@ export class Globe {
   private routes = new Map<string, ReturnType<typeof route>>();
   private raf = 0;
   private last = 0;
-  private clock = 0;
   private life = 0;
   private dirty = true;
   private visible = true;
@@ -476,13 +476,13 @@ export class Globe {
       if (viewChanged) this.invalidate();
       return;
     }
-    const moved = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon ||
-      next.pins.length !== prev.pins.length || next.pins.some((p, i) => {
-        const old = prev.pins[i];
-        return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon;
-      });
+    const homeChanged = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon;
+    const moved = homeChanged || next.pins.length !== prev.pins.length || next.pins.some((p, i) => {
+      const old = prev.pins[i];
+      return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon;
+    });
     if (moved) this.plot();
-    if (next.focus !== prev.focus || next.view !== prev.view) this.rest();
+    if (next.focus !== prev.focus || next.view !== prev.view || (homeChanged && next.view === 'home')) this.rest();
     else if (viewChanged) this.invalidate();
     else if (moved || next.pins.some((p, i) => p.weight !== prev.pins[i].weight)) this.schedule();
   }
@@ -494,6 +494,7 @@ export class Globe {
     else {
       cancelAnimationFrame(this.raf);
       this.raf = 0;
+      this.last = 0;
     }
   }
 
@@ -513,7 +514,7 @@ export class Globe {
     this.invalidate();
   }
 
-  /** Back to the resting view: China, or the pin being looked at. */
+  /** Back to the origin, the focused route or the page backdrop. */
   private rest() {
     window.clearTimeout(this.idle);
     this.free = false;
@@ -523,16 +524,18 @@ export class Globe {
 
   /** Frames home and the focused pin together: close pairs get closer, far ones share the horizon. */
   private aim(): { lon: number; lat: number; zoom: number } {
-    const pin = this.state.view === 'home' ? this.state.pins.find((p) => p.id === this.state.focus) : undefined;
-    if (!pin) return { lon: LON, lat: LAT, zoom: 1 };
-    const a = toVec(this.state.home.lat, this.state.home.lon);
+    const { view, home, pins, focus } = this.state;
+    if (view !== 'home' || (!focus && !home.city)) return { lon: LON, lat: LAT, zoom: 1 };
+    const pin = pins.find((p) => p.id === focus);
+    if (!pin) return { lon: home.lon, lat: Math.max(-80, home.lat - TILT), zoom: 1 };
+    const a = toVec(home.lat, home.lon);
     const b = toVec(pin.lat, pin.lon);
     const m: Vec = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
     const n = Math.hypot(...m) || 1;
     const gap = 2 * Math.acos(Math.min(1, n / 2));
     return {
       lon: Math.atan2(m[0], m[2]) / RAD,
-      lat: Math.asin(m[1] / n) / RAD - TILT + gap * 2,
+      lat: Math.max(-80, Math.asin(m[1] / n) / RAD - TILT + gap * 2),
       zoom: Math.max(1, Math.min(1.65, 1.75 - gap * 0.55)),
     };
   }
@@ -594,15 +597,15 @@ export class Globe {
       this.schedule();
       return;
     }
-    const dt = Math.min(0.1, (now - this.last) / 1000);
+    // A new route starts at home even after a long gap with no frames.
+    const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
     this.life += dt;
-    this.clock += dt * (0.7 + Math.min(18, this.state.flow) / 18);
 
     if (!this.interactive) this.zoomGoal = this.aim().zoom;
     const moving = this.advance(still || !this.interactive, dt);
-    if (this.dirty || moving) {
-      // Particle-only frames reuse the screen projection as well as the geographic path.
+    // Also redraw the frame that snaps the last tiny camera gap to its target.
+    if (this.dirty || moving || this.fast) {
       for (const line of this.routes.values()) line.projected = undefined;
       let rendered = false;
       try {
@@ -625,11 +628,15 @@ export class Globe {
       this.plot();
     }
     this.dirty = false;
-    // Hands-on motion runs at the display's rate; idle routes stay at 30.
-    this.fast = moving;
+    // Camera motion runs at the display's rate; route growth and ripples stay at 30.
+    this.fast = !still && moving;
     if (still) this.ripples = [];
-    this.drawRoutes(still, now);
-    if (!still && (moving || this.ripples.length > 0 || this.state.pins.length > 0)) this.schedule();
+    for (const [id, start] of this.born) {
+      if (still || this.life >= start + GROW) this.born.delete(id);
+    }
+    const settling = this.drawRoutes(still, now);
+    if (!still && (moving || settling || this.ripples.length || this.born.size)) this.schedule();
+    else this.last = 0;
   };
 
   /** Eases camera, theme and the planet's rotation; returns whether anything still moves. */
@@ -736,9 +743,9 @@ export class Globe {
     g.fill();
   }
 
-  private drawRoutes(still: boolean, now: number) {
+  private drawRoutes(still: boolean, now: number): boolean {
     const g = this.ctx;
-    if (!g) return;
+    if (!g) return false;
     const { pins, home } = this.state;
     const light = this.light > 0.5;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
@@ -747,24 +754,25 @@ export class Globe {
     this.drawRipples(now, light);
     // A canvas that was only cleared may keep showing its last frame, so an empty one is hidden outright.
     this.fx.style.opacity = pins.length || this.ripples.length ? '' : '0';
-    if (!pins.length) return;
+    if (!pins.length) return false;
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.globalCompositeOperation = light ? 'source-over' : 'lighter';
-    pins.forEach((pin, i) => this.drawRoute(pin, i, light, still));
-    this.drawNode(toVec(home.lat, home.lon), light ? '#c86a00' : '#ffc07a', 3.4, 1, 0, light, still);
-    pins.forEach((pin, i) => {
-      if (this.grown(pin.id, still) >= 1) {
-        this.drawNode(toVec(pin.lat, pin.lon), light ? '#1672ee' : '#8fcbff', 3, 1, 0.3 * i, light, still);
+    for (const pin of pins) this.drawRoute(pin, light);
+    this.drawNode(toVec(home.lat, home.lon), light ? '#c86a00' : '#ffc07a', 3.4, light);
+    for (const pin of pins) {
+      if (!this.born.has(pin.id)) {
+        this.drawNode(toVec(pin.lat, pin.lon), light ? '#1672ee' : '#8fcbff', 3, light);
       }
-    });
-    this.placeLabels(still);
+    }
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
+    return this.placeLabels(still);
   }
 
-  private placeLabels(still: boolean) {
+  private placeLabels(still: boolean): boolean {
     const { pins, focus, left } = this.state;
+    let settling = false;
     // Below the title and above the 220px overview panels, with their 12px inset and 4px gap.
     const top = 60, right = this.w - 12, bottom = this.h - 236;
     const taken: { x: number; y: number; w: number; h: number }[] = [];
@@ -789,7 +797,7 @@ export class Globe {
       // Try both sides of every occupied slot, nearest first. The selected card goes first.
       const target = fits(y) ? y : neighbours.flatMap((b) => [b.y + b.h + 4, b.y - h - 4])
         .filter(fits).sort((a, b) => Math.abs(a - y) - Math.abs(b - y))[0];
-      const shown = spot && inView && this.grown(pin.id, still) > 0.85 && x + w <= right && target != null;
+      const shown = spot && inView && this.grown(pin.id) > 0.85 && x + w <= right && target != null;
       el.style.visibility = '';
       el.style.opacity = shown ? '1' : '0';
       el.style.pointerEvents = shown ? 'auto' : 'none';
@@ -799,6 +807,7 @@ export class Globe {
       const old = this.nudge.get(pin.id) ?? offset;
       const eased = old + (offset - old) * 0.2;
       const dy = !still && !open && Math.abs(offset - old) > 0.5 && fits(y + eased) ? eased : offset;
+      if (dy !== offset) settling = true;
       this.nudge.set(pin.id, dy);
       taken.push({ x, y: y + dy, w, h });
       // Percentages use the actual transitioning box (including spring overshoot) without layout reads.
@@ -806,11 +815,14 @@ export class Globe {
       const ty = (!still && open ? Math.max(top, ay) : y + dy).toFixed(1);
       el.style.transform = `translate(min(${tx}px, ${right}px - 100%), min(${ty}px, ${bottom}px - 100%))`;
     }
+    return settling;
   }
 
   /** 0..1 of a new route already laid; routes grow out of home. */
-  private grown(id: string, still: boolean): number {
-    const t = still ? 1 : Math.max(0, Math.min(1, (this.life - (this.born.get(id) ?? 0)) / GROW));
+  private grown(id: string): number {
+    const start = this.born.get(id);
+    if (start === undefined) return 1;
+    const t = Math.max(0, Math.min(1, (this.life - start) / GROW));
     return 1 - Math.pow(1 - t, 3);
   }
 
@@ -842,13 +854,13 @@ export class Globe {
     return last;
   }
 
-  private drawRoute(pin: GlobePin, index: number, light: boolean, still: boolean) {
+  private drawRoute(pin: GlobePin, light: boolean) {
     const g = this.ctx!;
     const cam = this.cam!;
     const line = this.routes.get(pin.id);
     if (!line) return;
     const points = line.projected ??= line.points.map(([v, alt]) => this.project(v, alt));
-    const grown = this.grown(pin.id, still);
+    const grown = this.grown(pin.id);
     const reach = Math.ceil(grown * ARC_STEPS);
     if (!reach) return;
     const seen = (p: Vec) => p[2] > 0 || Math.hypot(p[0] - cam.x, p[1] - cam.y) > cam.r;
@@ -880,49 +892,13 @@ export class Globe {
         this.dot(tip[0], tip[1], 9, 0.3, glow);
         this.dot(tip[0], tip[1], 2.4, 1, light ? '#0a5fe0' : '#fff');
       }
-      return;
-    }
-    // Longer routes take longer to cross, so light moves at one speed everywhere.
-    const { span } = line;
-    const speed = 0.22 / Math.max(0.5, span);
-    const step = 0.26 / Math.max(1, span);
-    const count = pin.weight > 0.35 ? 3 : pin.weight > 0.12 ? 2 : 1;
-    for (let q = 0; q < count; q++) {
-      const u = ((still ? 0.35 : this.clock * speed) + q / count + index * 0.21) % 1;
-      const head = u * ARC_STEPS;
-      const edge = Math.min(1, u * 9, (1 - u) * 9);
-      for (let j = 0; j < 46; j++) {
-        const i = head - j * step;
-        if (i < 0) break;
-        const k = Math.floor(i);
-        const a = points[k];
-        const b = points[Math.min(ARC_STEPS, k + 1)];
-        if (!seen(a)) continue;
-        const x = a[0] + (b[0] - a[0]) * (i - k);
-        const y = a[1] + (b[1] - a[1]) * (i - k);
-        const fade = 1 - j / 46;
-        this.dot(x, y, 0.7 + 1.5 * fade, fade * fade * edge * (light ? 0.5 : 0.42), light ? '#0a5fe0' : '#eaf6ff');
-        if (j === 0) {
-          this.dot(x, y, 7, edge * 0.22, glow);
-          this.dot(x, y, 2, edge, light ? '#0a5fe0' : '#fff');
-        }
-      }
     }
   }
 
-  private drawNode(v: Vec, color: string, r: number, alpha: number, phase: number, light: boolean, still: boolean): Vec {
+  private drawNode(v: Vec, color: string, r: number, light: boolean) {
     const p = this.project(v);
-    if (p[2] < 0.02) return p;
-    const g = this.ctx!;
-    const u = still ? 0.3 : (this.clock * 0.45 + phase) % 1;
-    g.globalAlpha = alpha * (1 - u) * 0.6;
-    g.strokeStyle = color;
-    g.lineWidth = 1.2;
-    g.beginPath();
-    g.arc(p[0], p[1], r + u * 15, 0, 7);
-    g.stroke();
-    this.dot(p[0], p[1], r * 2.4, alpha * 0.25, color);
-    this.dot(p[0], p[1], r, alpha, light ? color : '#fff');
-    return p;
+    if (p[2] < 0.02) return;
+    this.dot(p[0], p[1], r * 2.4, 0.25, color);
+    this.dot(p[0], p[1], r, 1, light ? color : '#fff');
   }
 }

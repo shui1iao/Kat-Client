@@ -36,6 +36,20 @@
   isolation: isolate;
 }
 
+/* A separate backdrop layer; never filter the text or the controls. */
+.orbit-soft::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  backdrop-filter: blur(15px);
+  background: color-mix(in srgb, var(--canvas) 14%, transparent);
+}
+
+@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .orbit-soft::after { background: var(--canvas); backdrop-filter: none; }
+}
+
 .orbit-static { pointer-events: none; }
 .orbit-static[hidden] { display: none; }
 .orbit[data-still] :is(.orbit-pin, .op-line) { transition: none; }
@@ -74,8 +88,15 @@
 .orbit-pin:hover,
 .orbit-pin.is-open {
   z-index: 2;
-  background: var(--pop);
+  background: var(--card);
 }
+
+/* Reserve room for four-digit readings without widening the collision box. */
+.orbit-pin:not(.is-open) .op-head { padding-inline: 9px; gap: 4px; }
+.orbit-pin:not(.is-open) .op-head b { font-size: var(--fs-micro); }
+.orbit-pin .op-head b { font-weight: 500; }
+.orbit-pin .op-head b > span { font-weight: 600; }
+.orbit-pin.is-open .op-line:not(.op-head) { color: var(--text-2); }
 
 .orbit-pin.is-open {
   width: 196px;
@@ -546,11 +567,12 @@
 .mode-control {
   display: flex;
   gap: 8px;
-  margin-right: 14px;
+  margin-right: 10px;
 }
 
-.mode-seg > button {
-  width: 52px;
+.seg.mode-seg > button {
+  width: var(--window-key);
+  padding: 0;
 }
 
 .global-group-pill {
@@ -598,14 +620,18 @@
 
 .winbtns {
   display: flex;
-  gap: 2px;
   flex: none;
+  padding: 3px;
+  height: var(--h-ctl);
+  border-radius: var(--r-ctl);
+  background: var(--recess-bg);
+  backdrop-filter: var(--blur-card);
 }
 
 .winbtns button {
-  width: 34px;
-  height: 28px;
-  border-radius: var(--r-inner);
+  width: var(--window-key);
+  height: calc(var(--h-ctl) - 6px);
+  border-radius: var(--r-thumb);
   display: grid;
   place-items: center;
   color: var(--text-2);

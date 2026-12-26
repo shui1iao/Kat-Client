@@ -6,6 +6,7 @@ import { TitleBar, useWindowDrag } from './components/TitleBar';
 import { Sidebar, PAGE_IDS, PAGE_LABEL, type PageId } from './components/Sidebar';
 import { ModeControl, NetToggles } from './components/SideControls';
 import { Orbit } from './components/Orbit';
+import { useOrbitOrigin } from './client/useOrbitOrigin';
 import { useMotion } from './lib/motion';
 import { SideStatus } from './components/SideStatus';
 import { Dashboard, type ConnTab } from './pages/Dashboard';
@@ -112,6 +113,7 @@ export default function App() {
   };
 
   const running = c.status?.runtime.state === 'running';
+  const orbitOrigin = useOrbitOrigin(page === 'overview' && c.hasHost && running);
   const activeCount = running ? c.status?.connections?.active ?? c.status?.connections?.items?.length ?? 0 : 0;
 
   return (
@@ -122,6 +124,7 @@ export default function App() {
             c={c}
             open={page === 'overview'}
             animated={motion}
+            origin={orbitOrigin.origin}
             collapsed={sidebar.collapsed}
           />
           <Sidebar
@@ -157,6 +160,7 @@ export default function App() {
                   <Dashboard
                     c={c}
                     diagnostics={diagnostics}
+                    origin={orbitOrigin}
                     onConnections={(tab, connId) => {
                       setConnTab(tab);
                       if (connId !== undefined) setSelectedConnId(connId);
@@ -189,6 +193,8 @@ export default function App() {
                     onTheme={setTheme}
                     motion={motion}
                     onMotion={setMotion}
+                    locate={orbitOrigin.enabled}
+                    onLocate={orbitOrigin.toggle}
                     section={settingsSection}
                     onSection={setSettingsSection}
                   />

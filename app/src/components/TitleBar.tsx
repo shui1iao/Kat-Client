@@ -30,17 +30,17 @@ export function WindowButtons({
   return (
     <div className="winbtns">
       <button type="button" {...tip('最小化')} aria-label="最小化" disabled={disabled} onClick={onMinimize}>
-        <svg width="10" height="10">
+        <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0 5.5h10" stroke="currentColor" />
         </svg>
       </button>
       <button type="button" {...tip('最大化')} aria-label="最大化" disabled={disabled} onClick={onMaximize}>
-        <svg width="10" height="10">
+        <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true">
           <rect x=".5" y=".5" width="9" height="9" rx="1" fill="none" stroke="currentColor" />
         </svg>
       </button>
       <button type="button" className="close" {...tip(closeLabel)} aria-label="关闭窗口" disabled={disabled} onClick={onClose}>
-        <svg width="10" height="10">
+        <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor" />
         </svg>
       </button>

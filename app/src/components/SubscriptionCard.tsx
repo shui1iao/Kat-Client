@@ -38,60 +38,55 @@ export function SubscriptionCard({
     <section className="card sub-card subscription-card" data-subscription={s.id}>
       <header className="sub-head">
         <h3 {...tip(s.name, true)}>{s.name}</h3>
-        {active ? (
-          <KState tone="ok" label="使用中" />
-        ) : (
+        {active && <KState tone="ok" label="使用中" />}
+        <div className="sub-actions">
+          {!active && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!editable || busy}
+              onClick={() => void c.selectSubscription(s.id)}
+            >
+              启用
+            </button>
+          )}
+          {view && (
+            <button
+              type="button"
+              className="ib"
+              {...tip('查看订阅文件')}
+              aria-label="查看订阅文件"
+              disabled={!c.connected}
+              onClick={view}
+            >
+              <Icon name="doc" size={14} />
+            </button>
+          )}
           <button
             type="button"
-            className="btn sm"
+            className={'ib' + (busy ? ' spin' : '')}
+            {...tip('更新订阅')}
+            aria-label="更新订阅"
             disabled={!editable || busy}
-            onClick={() => void c.selectSubscription(s.id)}
+            onClick={update}
           >
-            启用
+            <Icon name="refresh" size={14} />
           </button>
-        )}
-        {view && (
           <button
             type="button"
             className="ib"
-            {...tip('查看订阅文件')}
-            aria-label="查看订阅文件"
-            disabled={!c.connected}
-            onClick={view}
+            {...tip('编辑订阅')}
+            aria-label="编辑订阅"
+            disabled={!editable || busy}
+            onClick={edit}
           >
-            <Icon name="doc" size={14} />
+            <Icon name="edit" size={14} />
           </button>
-        )}
-        <button
-          type="button"
-          className={'ib' + (busy ? ' spin' : '')}
-          {...tip('更新订阅')}
-          aria-label="更新订阅"
-          disabled={!editable || busy}
-          onClick={update}
-        >
-          <Icon name="refresh" size={14} />
-        </button>
-        <button
-          type="button"
-          className="ib"
-          {...tip('编辑订阅')}
-          aria-label="编辑订阅"
-          disabled={!editable || busy}
-          onClick={edit}
-        >
-          <Icon name="edit" size={14} />
-        </button>
-      </header>
-
-      <div className="sub-counts">
-        <div className="sub-node-count">
-          <b className="num">{s.counts?.outbounds ?? s.snapshot.outbounds?.length ?? 0}</b>
-          <span>个节点</span>
         </div>
-        <span className="num">
-          {s.counts?.groups ?? s.snapshot.groups?.length ?? 0} 组 · {s.counts?.rules ?? s.snapshot.rules?.length ?? 0} 规则
-        </span>
+      </header>
+      <div className="sub-counts num">
+        <span className="sub-node-count"><b>{s.counts?.outbounds ?? s.snapshot.outbounds?.length ?? 0}</b> 个节点</span>
+        <span>{s.counts?.groups ?? s.snapshot.groups?.length ?? 0} 组 · {s.counts?.rules ?? s.snapshot.rules?.length ?? 0} 规则</span>
       </div>
 
       {usage ? (
@@ -105,7 +100,10 @@ export function SubscriptionCard({
               aria-valuemin={0}
               aria-valuemax={100}
             >
-              <i className={'usage-' + usage.tone} style={{ width: Math.min(100, usage.percent) + '%' }} />
+              <i
+                className={usage.tone === 'bad' ? 'usage-bad' : usage.tone === 'warn' ? 'usage-warn' : 'usage-normal'}
+                style={{ width: Math.min(100, usage.percent) + '%' }}
+              />
             </div>
           )}
           <div

@@ -41,6 +41,7 @@ type Host struct {
 
 	diagTransport func(*http.Transport) http.RoundTripper // I/O-only offline HTTP fixture seam, never IPC/config
 
+	originRun   sync.Mutex // automatic location must not block a user-initiated check
 	diagRun     sync.Mutex
 	diagCacheMu sync.Mutex
 	diagCache   map[string]*diagnosticReply

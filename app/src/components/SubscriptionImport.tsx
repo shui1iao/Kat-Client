@@ -16,7 +16,7 @@ export function SubscriptionImport({
   id,
   refresh = false,
   initialMode,
-  initialReview,
+  defaultInterval = 86400,
 }: {
   c: Client;
   close: () => void;
@@ -24,10 +24,10 @@ export function SubscriptionImport({
   id?: string;
   refresh?: boolean;
   initialMode?: 'remote' | 'local';
-  initialReview?: SubscriptionReview;
+  defaultInterval?: number;
 }) {
   const old = c.source?.subscriptions?.find((s) => s.id === id);
-  const [review, setReview] = useState<SubscriptionReview | undefined>(initialReview ?? (id ? c.subscriptionReviews[id] : undefined));
+  const [review, setReview] = useState<SubscriptionReview | undefined>(id ? c.subscriptionReviews[id] : undefined);
   const request = review?.params;
   const [mode, setMode] = useState<'remote' | 'local'>(
     typeof request?.text === 'string' ? 'local' : initialMode ?? (old ? (old.url ? 'remote' : 'local') : initialText && !/^https:\/\//i.test(initialText.trim()) ? 'local' : 'remote'),
@@ -35,7 +35,7 @@ export function SubscriptionImport({
   const [text, setText] = useState(String(request?.text ?? request?.url ?? (initialText || old?.url || '')));
   const [name, setName] = useState(String(request?.name ?? old?.name ?? ''));
   const [interval, setInterval] = useState(
-    (request?.auto_update ?? old?.auto_update) === false ? '0' : (request?.follow_interval ?? old?.follow_interval) ? 'follow' : String(request?.interval ?? old?.interval ?? 86400),
+    (request?.auto_update ?? old?.auto_update) === false ? '0' : (request?.follow_interval ?? old?.follow_interval) ? 'follow' : String(request?.interval ?? old?.interval ?? defaultInterval),
   );
   const [downloadMode, setDownloadMode] = useState<'auto' | 'direct' | 'proxy'>(
     request?.download_mode === 'direct' || request?.download_mode === 'proxy' || request?.download_mode === 'auto'
@@ -163,7 +163,7 @@ export function SubscriptionImport({
   };
 
   const busy = c.busy.has('subscription:' + key) || c.busy.has('subscription-file') || c.doc.saving;
-  const presets = [86400, 259200, 604800, 2592000];
+  const presets = [3600, 86400, 259200, 604800, 2592000];
   const custom = Number(interval) > 0 && !presets.includes(Number(interval));
 
   if (deleting && old) {

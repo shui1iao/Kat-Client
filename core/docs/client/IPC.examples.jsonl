@@ -2,6 +2,8 @@
 {"id":"document-1","method":"document.get","params":{}}
 {"id":"validate-1","method":"document.validate","params":{"text":"{\"schema_version\":1,\"client\":{\"mode\":\"rule\",\"global_group\":\"\",\"probe_url\":\"http://127.0.0.1:18080/\",\"http_port\":7890,\"socks_port\":7891},\"kernel\":{\"dns\":{\"server\":\"system\"}}}"}}
 {"id":"status-1","method":"status","params":{}}
+{"id":"origin-offline","method":"diagnostics.network","params":{"kind":"origin","run":false}}
+{"id":"origin-offline","ok":true,"result":null}
 {"id":"probe-1","method":"probe.node","params":{"name":"direct","url":"http://127.0.0.1:18080/"}}
 {"id":"stop-1","method":"core.stop","params":{}}
 {"id":"host-egress-read","method":"network.egress.get","params":{}}

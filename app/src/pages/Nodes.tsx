@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { bareName, isoToFlag, regionOf } from '../lib/region';
 import { protocolInfo } from '../components/ProtocolTag';
 import { tip } from '../components/Tooltip';
 import { copyNodeName, nodeRows } from '../client/nodeRows';
-import { useState } from 'react';
-import { intervalLabel, type SubscriptionReview } from '../client/subscription';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, SettingSwitch, StableText } from '../components/ui';
 import { MenuField, PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
@@ -27,7 +25,6 @@ import { formatNodeUri } from '../client/nodeUri';
 import { displaySorted, probeTime } from '../client/settings';
 import { latencyTone, probeLabel } from '../lib/format';
 
-const quickInterval = 3600;
 const PROTOCOLS = ['anytls', 'shadowsocks', 'trojan', 'socks5'];
 const METHODS = [
   'aes-128-gcm',
@@ -39,53 +36,23 @@ const METHODS = [
 ];
 
 export function Nodes({ c }: { c: Client }) {
-  const [quickURL, setQuickURL] = useState('');
-  const [showQuickURL, setShowQuickURL] = useState(true);
   const [search, setSearch] = useState('');
-  const [view, setView] = useState<'nodes' | 'subs'>('nodes');
-
-  const openImport = useRef(false);
-  const active = useRef(true);
-  useEffect(() => {
-    active.current = true;
-    return () => { active.current = false; };
-  }, []);
-  const quickImport = async () => {
-    const url = quickURL.trim();
-    if (!url || c.busy.has('subscription:new')) return;
-    const r = await c.startSubscription(
-      { url, interval: quickInterval, follow_interval: false, auto_update: true, full_only: true, download_mode: 'auto' },
-      'new',
-      false,
-      (message) => {
-        c.setError(message + (/网络|超时|连接|下载/.test(message) ? '；可在“更多选项”里改用系统代理' : ''));
-        return true;
-      },
-    );
-    if (r?.done) setQuickURL(current => current.trim() === url ? '' : current);
-    if (r?.confirmation) {
-      if (!active.current || openImport.current) c.clearSubscriptionReview('new', r.confirmation);
-      else setFull({ initialText: url, initialReview: r.confirmation });
-    }
-  };
-
+  const [expanded, setExpanded] = useState(true);
   const [sort, setSort] = useDisplaySort('nodes');
   const [hideUnavailable, setHideUnavailable] = useHideUnavailable();
   const [node, setNode] = useState<{ value: Outbound; previous: string | null } | null>(null);
   const [deleting, setDeleting] = useState<{ kind: 'outbounds' | 'providers'; name: string } | null>(null);
   const [viewing, setViewing] = useState<FullSubscription | null>(null);
   const [full, setFull] = useState<{
-    initialText?: string;
-    initialReview?: SubscriptionReview;
     id?: string;
     refresh?: boolean;
     initialMode?: 'remote' | 'local';
   } | null>(null);
 
-  openImport.current = !!full;
   const source = c.source;
   const subs = source?.subscriptions ?? [];
   const providers = source?.kernel.providers ?? [];
+  const subscriptionCount = subs.length + providers.length;
   const nodeScrollRef = useRef<HTMLDivElement>(null);
   const runtimeByName = useMemo(() => new Map((c.status?.nodes ?? []).map((x) => [x.name, x])), [c.status?.nodes]);
   const rows = useMemo(() => nodeRows(source, c.status?.nodes), [source, c.status?.nodes]);
@@ -133,6 +100,8 @@ export function Nodes({ c }: { c: Client }) {
   const makeCopyName = (orig: string) => copyNodeName(orig, existingNames);
   const runtimeNames = Array.from(runtimeByName.keys());
   const editable = c.connected && !c.doc.saving;
+  const canImport = editable && !c.busy.has('subscription:new');
+  const addSubscription = () => setFull({ initialMode: 'remote' });
 
   const remove = async () => {
     if (!deleting) return;
@@ -149,45 +118,46 @@ export function Nodes({ c }: { c: Client }) {
     <div className="nodes-page">
       <PageBar
         tabs={
-          <Segmented
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'nodes', label: `节点 ${rows.length}` },
-              { value: 'subs', label: `订阅 ${subs.length + providers.length}` },
-            ]}
-          />
+          <>
+            <button type="button" className="btn subscriptions-toggle" aria-expanded={expanded && subscriptionCount > 0}
+              disabled={!subscriptionCount} aria-controls="subscriptions" onClick={() => setExpanded(v => !v)}>
+              订阅 {subscriptionCount}
+              <Icon name={expanded && subscriptionCount ? 'chevUp' : 'chevDown'} size={15} />
+            </button>
+            <button type="button" className="btn" aria-haspopup="dialog" disabled={!canImport} onClick={addSubscription}>
+              <Icon name="plus" size={14} />
+              添加订阅
+            </button>
+            <span className="card-note num">节点 {rows.length}</span>
+          </>
         }
-        search={view === 'nodes' ? <SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" /> : undefined}
-        filtered={view === 'nodes' && (hideUnavailable || sort !== 'config')}
+        search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" />}
+        filtered={hideUnavailable || sort !== 'config'}
         menu={
-          view === 'nodes' ? (
-            <>
-              <MenuField label="排序">
-                <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
-              </MenuField>
-              <MenuField label="隐藏不可用">
-                <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
-              </MenuField>
-          <button
-                type="button"
-                className={'btn' + (c.probeAllProgress ? ' spin' : '')}
-                aria-label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : undefined}
-                disabled={
-                  c.status?.runtime.state !== 'running' ||
-                  !!c.probeAllProgress ||
-                  [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
-                }
-                onClick={() => void c.probeAll()}
-              >
-                <Icon name={c.probeAllProgress ? 'refresh' : 'bolt'} size={16} />
-                <StableText
-                  current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
-                  items={['全部测速', '999/999']}
-                />
-              </button>
-            </>
-          ) : (
+          <>
+            <MenuField label="排序">
+              <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
+            </MenuField>
+            <MenuField label="隐藏不可用">
+              <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
+            </MenuField>
+            <button
+              type="button"
+              className={'btn' + (c.probeAllProgress ? ' spin' : '')}
+              aria-label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : undefined}
+              disabled={
+                c.status?.runtime.state !== 'running' ||
+                !!c.probeAllProgress ||
+                [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
+              }
+              onClick={() => void c.probeAll()}
+            >
+              <Icon name={c.probeAllProgress ? 'refresh' : 'bolt'} size={16} />
+              <StableText
+                current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
+                items={['全部测速', '999/999']}
+              />
+            </button>
             <button
               type="button"
               className="btn"
@@ -195,134 +165,77 @@ export function Nodes({ c }: { c: Client }) {
               onClick={() => void c.updateAllSubscriptions()}
             >
               <Icon name="refresh" size={14} />
-              全部更新
+              更新全部订阅
             </button>
-          )
+          </>
         }
         action={
           <button
             type="button"
             className="btn primary"
-            disabled={!editable || (view === 'subs' && c.busy.has('subscription:new'))}
-            onClick={() =>
-              view === 'nodes'
-                ? setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })
-                : setFull({ initialText: '' })
-            }
+            disabled={!editable}
+            onClick={() => setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })}
           >
             <Icon name="plus" size={14} />
-            添加
+            添加节点
           </button>
         }
       />
-      <Swap id={view} order={view === 'nodes' ? 0 : 1}>
-      {view === 'subs' && (
-      <div className="subs-strip">
-        {subs.map((s) => (
-          <SubscriptionCard
-            key={s.id}
-            c={c}
-            s={s}
-            view={() => setViewing(s)}
-            edit={() => setFull({ id: s.id, initialMode: s.url ? 'remote' : 'local' })}
-            update={() => {
-              if (!s.url) setFull({ id: s.id, initialMode: 'local' });
-              else
-                void c.updateSubscription(s.id).then((outcome) => {
-                  if (outcome === 'confirmation') setFull(current => current ?? { id: s.id, refresh: true });
-                });
-            }}
-          />
-        ))}
-
-        {providers.map((p) => (
-          <section key={p.name} className="card sub-card legacy-sub-card">
-            <header className="sub-head">
-              <h3 {...tip(p.name, true)}>{p.name}</h3>
-              <span className="ktag">待转换</span>
-            </header>
-            <p className="legacy-sub-note" {...tip('旧节点订阅 · ' + (c.legacyNotices[p.name] ?? '等待转换'), true)}>
-              旧节点订阅 · {c.legacyNotices[p.name] ?? '等待转换'}
-            </p>
-            <div className="sub-card-footer">
-              <button
-                type="button"
-                className="btn sm"
-                disabled={!editable || c.busy.has('migration')}
-                onClick={() => void c.migrate(p.name)}
-              >
-                重试转换
-              </button>
-              <button
-                type="button"
-                className="ib danger"
-                {...tip('删除待转换订阅')}
-                aria-label="删除待转换订阅"
-                disabled={!editable}
-                onClick={() => setDeleting({ kind: 'providers', name: p.name })}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </div>
-          </section>
-        ))}
-
-        <section className="card quick-import-card" aria-label="添加订阅或导入链接">
-          <header className="qi-head">
-            <span className="qi-title">
-              <Icon name="plus" size={15} />
-              添加订阅
-            </span>
-          </header>
-          <form
-            className="quick-import-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void quickImport();
-            }}
-          >
-            <div className="qi-input-wrap">
-              <input
-                className="inp sm"
-                type={showQuickURL ? 'text' : 'password'}
-                aria-label="粘贴订阅链接"
-                placeholder="粘贴订阅链接"
-                autoComplete="off"
-                spellCheck={false}
-                readOnly={c.busy.has('subscription:new')}
-                value={quickURL}
-                onChange={(e) => setQuickURL(e.target.value)}
+      <section aria-label="订阅" className={'pc-reveal subscriptions-reveal' + (expanded ? ' open' : '')} id="subscriptions" inert={!expanded}>
+        <div className="pc-reveal-inner">
+          <div className="subs-strip">
+            {subs.map((s) => (
+              <SubscriptionCard
+                key={s.id}
+                c={c}
+                s={s}
+                view={() => setViewing(s)}
+                edit={() => setFull({ id: s.id, initialMode: s.url ? 'remote' : 'local' })}
+                update={() => {
+                  if (!s.url) setFull({ id: s.id, initialMode: 'local' });
+                  else
+                    void c.updateSubscription(s.id).then((outcome) => {
+                      if (outcome === 'confirmation') setFull(current => current ?? { id: s.id, refresh: true });
+                    });
+                }}
               />
-              <button
-                type="button"
-                className="ib qi-eye"
-                {...tip(showQuickURL ? '隐藏链接' : '显示链接')}
-                aria-label={showQuickURL ? '隐藏链接' : '显示链接'}
-                onClick={() => setShowQuickURL((v) => !v)}
-              >
-                <Icon name={showQuickURL ? 'eyeOff' : 'eye'} size={13} />
-              </button>
-            </div>
-            <button
-              type="submit"
-              className="btn sm primary"
-              disabled={!editable || !quickURL.trim() || c.busy.has('subscription:new')}
-            >
-              <StableText current={c.busy.has('subscription:new') ? '导入中…' : '导入'} items={['导入', '导入中…']} />
-            </button>
-          </form>
-          <div className="qi-foot">
-            <span>快捷导入 · {intervalLabel(quickInterval)}</span>
-            <button type="button" className="link-btn" disabled={c.busy.has('subscription:new')} onClick={() => setFull({ initialText: quickURL })}>
-              本地文件 / 更多选项
-            </button>
-          </div>
-        </section>
-      </div>
-      )}
+            ))}
 
-      {view === 'nodes' && (
-      <section className="card table-card" aria-label="节点列表">
+            {providers.map((p) => (
+              <section key={p.name} className="card sub-card legacy-sub-card">
+                <header className="sub-head">
+                  <h3 {...tip(p.name, true)}>{p.name}</h3>
+                  <span className="ktag">待转换</span>
+                </header>
+                <p className="legacy-sub-note" {...tip('旧节点订阅 · ' + (c.legacyNotices[p.name] ?? '等待转换'), true)}>
+                  旧节点订阅 · {c.legacyNotices[p.name] ?? '等待转换'}
+                </p>
+                <div className="sub-card-footer">
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={!editable || c.busy.has('migration')}
+                    onClick={() => void c.migrate(p.name)}
+                  >
+                    重试转换
+                  </button>
+                  <button
+                    type="button"
+                    className="ib danger"
+                    {...tip('删除待转换订阅')}
+                    aria-label="删除待转换订阅"
+                    disabled={!editable}
+                    onClick={() => setDeleting({ kind: 'providers', name: p.name })}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+      </section>
+      <section className="card table-card nodes-panel" aria-label="节点列表">
         <div className="node-table-scroll" ref={nodeScrollRef}>
           <div className="flow-head has-acts">
             <span />
@@ -446,7 +359,7 @@ export function Nodes({ c }: { c: Client }) {
               ) : rows.length ? (
                 '没有匹配的节点'
               ) : (
-                <button type="button" className="btn" onClick={() => setView('subs')}>
+                <button type="button" className="btn" disabled={!canImport} onClick={addSubscription}>
                   暂无节点，去添加订阅
                 </button>
               )}
@@ -454,11 +367,9 @@ export function Nodes({ c }: { c: Client }) {
           )}
         </div>
       </section>
-      )}
-      </Swap>
 
       {viewing && <SubscriptionViewer s={viewing} close={() => setViewing(null)} />}
-      {full && <SubscriptionImport c={c} {...full} close={() => setFull(null)} />}
+      {full && <SubscriptionImport c={c} {...full} defaultInterval={full.id ? undefined : 3600} close={() => setFull(null)} />}
       {node && <NodeEditor key={node.previous ?? 'new'} c={c} item={node.value} previous={node.previous} close={() => setNode(null)} />}
       {deleting && (
         <ConfirmModal

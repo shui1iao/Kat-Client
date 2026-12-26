@@ -1,3 +1,4 @@
+import type { useOrbitOrigin } from '../client/useOrbitOrigin';
 import { NetworkDiagnostics, type useNetworkDiagnostics } from '../components/NetworkDiagnostics';
 import { parseConnectionRule, topConnections } from '../client/presentation';
 import { useState } from 'react';
@@ -28,7 +29,8 @@ function splitDayTraffic(d: { up?: number; down?: number; direct_up?: number; di
   return { up, down, direct, proxy, total: direct + proxy };
 }
 
-export function Dashboard({ c, diagnostics, onConnections }: {
+export function Dashboard({ c, diagnostics, origin, onConnections }: {
+  origin: ReturnType<typeof useOrbitOrigin>;
   c: Client;
   diagnostics: ReturnType<typeof useNetworkDiagnostics>;
   onConnections: (tab: ConnTab, connId?: number) => void;
@@ -276,7 +278,7 @@ export function Dashboard({ c, diagnostics, onConnections }: {
       <section className="hero" aria-label="实时速率">
         <div className="hero-rate" aria-label="下载速率">
           <span className="hero-value"><span style={digits > 3 ? { fontSize: `${3 / digits}em` } : undefined}>{downValue}</span></span>
-          {downUnit && <span className="rate-unit"><Icon name="download" size={16} />{downUnit}</span>}
+          <span className="rate-unit"><small>下载</small>{downUnit ?? '—'}</span>
         </div>
         <dl>
           <dt>上传</dt>
@@ -286,6 +288,10 @@ export function Dashboard({ c, diagnostics, onConnections }: {
           <dt>已运行</dt>
           <dd className="num">{running ? showUptime(s?.runtime.uptime_ms) : '—'}</dd>
         </dl>
+        <span className="hero-origin" {...tip(origin.origin ? `直连公网 IP 的大致位置：${origin.origin.city}，不代表设备定位` : origin.enabled ? '未取得直连城市时，按时区示意起点' : '自动查询已关闭，按时区示意起点')}>
+          <i aria-hidden="true" />
+          <span className="ell">{origin.origin ? `起点 · ${origin.origin.city}` : origin.pending && running ? '正在查询起点…' : '示意起点'}</span>
+        </span>
       </section>
 
       <div className="split">

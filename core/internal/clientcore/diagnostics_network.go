@@ -178,8 +178,8 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 	if e := decodeParams(raw, &p); e != nil {
 		return nil, e
 	}
-	if p.Kind != "unlock" && p.Kind != "connectivity" && p.Kind != "exit" {
-		return nil, fail("invalid_params", "params.kind", "Expected unlock, connectivity or exit")
+	if p.Kind != "unlock" && p.Kind != "connectivity" && p.Kind != "exit" && p.Kind != "origin" {
+		return nil, fail("invalid_params", "params.kind", "Expected unlock, connectivity, exit or origin")
 	}
 	if len(p.URLs) > 16 || (p.Kind != "connectivity" && len(p.URLs) > 0) {
 		return nil, fail("invalid_params", "params.urls", "At most 16 connectivity URLs")
@@ -188,6 +188,27 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 		if !clientdiag.ValidURL(u) {
 			return nil, fail("invalid_params", "params.urls", "Expected HTTPS URL without credentials or fragment")
 		}
+	}
+	if p.Kind == "origin" {
+		// Struct decoding folds key case. Do not let e.g. Run:true override
+		// run:false, or accept a caller-supplied destination for this lookup.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return nil, fail("invalid_params", "params", "Invalid origin parameters")
+		}
+		for k, v := range fields {
+			if k != "kind" && (k != "run" || string(v) == "null") {
+				return nil, fail("invalid_params", "params", "Expected origin kind and optional run boolean")
+			}
+		}
+		if !p.Run {
+			return (*originLocation)(nil), nil // explicit result:null, never consult the diagnostic cache
+		}
+		if !h.originRun.TryLock() {
+			return nil, fail("diagnostic_busy", "", "An origin lookup is already running")
+		}
+		defer h.originRun.Unlock()
+		return h.diagnosticOrigin(ctx), nil
 	}
 	// A read of the last result performs absolutely no network requests.
 	if !p.Run {

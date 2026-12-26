@@ -183,11 +183,11 @@ try {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Check window caption buttons exact 34x28 / 8px radius
-          for (const b of document.querySelectorAll('.winbtns button')) {
+          // 2. Window commands and mode choices share 44×28 / 7px hit boxes
+          for (const b of document.querySelectorAll('.winbtns button, .mode-seg > button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
-            if (Math.round(r.width) !== 34 || Math.round(r.height) !== 28 || rad !== '8px') {
+            if (Math.round(r.width) !== 44 || Math.round(r.height) !== 28 || rad !== '7px') {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }
           }
@@ -312,7 +312,7 @@ try {
     if (vp.name === 'default-1080x810') {
       // 3a. NodeEditor modal
       await p.click('[data-page="nodes"]');
-      await p.getByRole('button', { name: '添加', exact: true }).click();
+      await p.getByRole('button', { name: '添加节点', exact: true }).click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
       const nodeModal = await p.evaluate(() => {
@@ -329,8 +329,13 @@ try {
       await p.waitForTimeout(50);
 
       // 3b. SubscriptionImport modal (both Segmented controls MUST match 34px!)
-      await p.getByRole('tab', { name: /^订阅/ }).click();
-      await p.locator('.qi-foot .link-btn').click();
+      const subs = p.getByRole('button', { name: /^订阅 \d+$/ });
+      await subs.click();
+      assert.equal(await subs.getAttribute('aria-expanded'), 'false');
+      assert(await p.locator('.node-table-scroll').isVisible());
+      await subs.click();
+      assert.equal(await subs.getAttribute('aria-expanded'), 'true');
+      await p.getByRole('button', { name: '添加订阅', exact: true }).click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
       const subModal = await p.evaluate(() => {

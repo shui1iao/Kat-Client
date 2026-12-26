@@ -1,4 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { OrbitOrigin } from '../client/useOrbitOrigin';
+import { latencyTone } from '../lib/format';
 import { orbitPins } from '../client/orbit';
 import { MAIN_WINDOW_SHOWN_EVENT, type Client } from '../client/useClient';
 import { Globe, type GlobeState } from '../lib/globe';
@@ -7,18 +9,20 @@ import { showRate } from '../client/display';
 import { tip } from './Tooltip';
 
 const TEXTURES: [string, string, string] = ['./orbit/night.jpg', './orbit/water.jpg', './orbit/relief.jpg'];
-// No location lookup: the clock's offset is enough to place "here" on the right side of the planet.
+// Only a diagram when city information is unavailable; the overview says so.
 const HOME = { lat: 31, lon: -new Date().getTimezoneOffset() / 4 };
 
 /** The planet behind every page; 概览 leaves it open, with routes and labels, to be turned by hand. */
 export const Orbit = memo(function Orbit({
   c,
   open: home,
+  origin,
   animated,
   collapsed,
 }: {
   c: Client;
   open: boolean;
+  origin: OrbitOrigin | null;
   animated: boolean;
   collapsed: boolean;
 }) {
@@ -38,8 +42,7 @@ export const Orbit = memo(function Orbit({
     left: collapsed ? 64 : 206,
     light: document.documentElement.dataset.theme === 'light',
     animated,
-    flow: (c.status?.traffic?.down_rate ?? 0) / 1048576,
-    home: HOME,
+    home: origin ?? HOME,
     pins,
   };
   const latest = useRef(state);
@@ -83,7 +86,7 @@ export const Orbit = memo(function Orbit({
   }, [picked]);
 
   return (
-    <div className="orbit">
+    <div className={home ? 'orbit' : 'orbit orbit-soft'}>
       <canvas ref={base} aria-hidden="true" />
       <canvas ref={fx} className="orbit-routes" aria-hidden="true" />
       <canvas ref={fallback} className="orbit-static" aria-hidden="true" hidden />
@@ -105,7 +108,7 @@ export const Orbit = memo(function Orbit({
         >
           <span className="op-line op-head">
             <span>{isoToFlag(p.id)} {p.id}</span>
-            <b className="num">{picked === p.id && '节点延迟 '}{p.probe == null ? '—' : `${p.probe} ms`}</b>
+            <b className="num">{picked === p.id && '节点延迟 '}<span className={'lat-' + latencyTone(p.probe)}>{p.probe == null ? '—' : `${Math.round(p.probe)} ms`}</span></b>
           </span>
           <span className="op-line"><span>主要节点</span><b {...tip(picked === p.id ? p.label : undefined, true)}>{bareName(p.label)}</b></span>
           <span className="op-line"><span>地区速率</span><b className="num">{showRate(p.rate)}</b></span>
