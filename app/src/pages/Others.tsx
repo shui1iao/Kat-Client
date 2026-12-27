@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { formatHostPort } from '../lib/netAddr';
 import { SoftwareUpdateCard, type SoftwareUpdateController } from '../components/SoftwareUpdates';
 import { showBytes, showDuration } from '../client/display';
@@ -76,7 +77,7 @@ function KernelCard({ c }: { c: Client }) {
         </div>
         <div>
           <dt>内存占用</dt>
-          <dd className="num">{running ? showBytes(s?.runtime.memory_bytes) : '—'}</dd>
+          <dd className="num">{metric(running ? showBytes(s?.runtime.memory_bytes) : '—')}</dd>
         </div>
       </dl>
 

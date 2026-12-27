@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { moveItem } from '../client/presentation';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { weightedProbe, smartProbe, groupSummary, groupTypeLabel, resolveGroupPath } from '../client/groupDisplay';
@@ -41,6 +42,18 @@ function activate(e: KeyboardEvent, fn: () => void) {
     e.preventDefault();
     fn();
   }
+}
+
+// Group-local counts, not probe samples, current selection or the visible sort order.
+function smartUsage(count: number | undefined, mostUsed: boolean) {
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+    return { label: '暂无统计', tone: 'quiet', detail: '暂无使用统计' };
+  }
+  return {
+    label: !count ? '近期未用' : mostUsed ? '最常使用' : '偶尔使用',
+    tone: !count ? 'quiet' : mostUsed ? 'top' : 'other',
+    detail: `近 10 分钟 · TCP 连接成功 ${count} 次`,
+  };
 }
 
 function pickedMember(g: Group, hasRuntime: boolean, activeMember: string | null) {
@@ -240,7 +253,7 @@ export function Policies({
   const allOpen = visibleGroups.length > 0 && visibleGroups.every(({ g }) => openSet.has(g.name));
 
   const renderMembers = ({
-    g, runtimeMembers, wt, pin, activeMember, allMemberNames, filteredMemberNames, hasRuntime,
+    g, runtime, runtimeMembers, wt, pin, activeMember, allMemberNames, filteredMemberNames, hasRuntime,
     common, pending,
   }: ReturnType<typeof describe>) => {
     const visible = hideUnavailable ? filteredMemberNames.filter(m => !shouldHideMember({
@@ -256,7 +269,7 @@ export function Policies({
     });
     const chosen = pending?.member || pickedMember(g, hasRuntime, activeMember);
     return (
-      <div className="member-grid">
+      <div className="member-grid" data-smart={g.type === 'smart' || undefined}>
         <GlideThumb dep={chosen} motion="member" />
         {rows.map((m) => {
           const member = runtimeMembers?.get(m);
@@ -280,6 +293,9 @@ export function Policies({
           const nestedNode = isGroup ? pathOf(m).node : null;
           const protoType = member?.protocol ?? typeByName.get(m) ?? '';
           const isDirectOrReject = m === 'direct' || m === 'reject';
+          const subtitle = isGroup ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
+            : isDirectOrReject ? PROTOCOL[m] : protoType ? protocolInfo(protoType).label : '—';
+          const usage = g.type === 'smart' ? smartUsage(member?.tcp_dials_10m, runtime?.most_used_member === m) : null;
           const toggleOrSelect = () => {
             if (c.doc.saving) return;
             if (g.type === 'select') editMember(g.name, m);
@@ -296,6 +312,7 @@ export function Policies({
               aria-disabled={c.doc.saving || (!pin && g.type !== 'select')}
               tabIndex={0}
               data-member={m}
+              {...tip(usage ? `${c.label(m)} · ${subtitle}\n${usage.detail}` : undefined)}
               onClick={(e) => {
                 // Some WebViews bubble clicks on descendants of disabled buttons.
                 if (!(e.target as Element).closest('.nt-test')) toggleOrSelect();
@@ -317,13 +334,8 @@ export function Policies({
                   {showPin && <Icon name="pin" size={12} />}
                 </span>
                 <span className="row-s">
-                  {isGroup
-                    ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
-                    : isDirectOrReject
-                      ? PROTOCOL[m]
-                      : protoType
-                        ? protocolInfo(protoType).label
-                        : '—'}
+                  {usage ? <span className="smart-usage" data-tone={usage.tone}>{usage.label}</span> : subtitle}
+                  {usage && isGroup && ` ${subtitle}`}
                   {standIn && ' · 暂代'}
                   {nodeReading && ` · 最近测速 ${nodeReading}`}
                 </span>
@@ -356,7 +368,7 @@ export function Policies({
                 {testing ? (
                   <Icon name="refresh" size={14} />
                 ) : (
-                  <span>{interruption ?? probeText(g, probe, w)}</span>
+                  <span>{metric(interruption ?? probeText(g, probe, w))}</span>
                 )}
               </button>
             </div>
@@ -426,7 +438,7 @@ export function Policies({
               className={'pc-lat num lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null))}
               {...tip([d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, d.headerMember && c.label(d.headerMember), probeFailureTitle(currentProbe?.probe_error)].filter(Boolean).join(' · '))}
             >
-              {hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—'}
+              {metric(hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—')}
             </span>
             <div className="pc-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               <button

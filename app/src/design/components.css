@@ -22,7 +22,7 @@
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 6px 12px 4px 16px;
+  padding: 4px 12px 6px 16px;
   flex: none;
 }
 
@@ -86,14 +86,12 @@
 .btn.sm {
   height: var(--h-ctl-sm);
   padding: 0 10px;
-  font-size: var(--fs-meta);
   border-radius: var(--r-ctl);
 }
 
 .btn.xs {
   height: 26px;
   padding: 0 10px;
-  font-size: var(--fs-meta);
   border-radius: var(--r-inner);
 }
 
@@ -384,7 +382,7 @@ textarea.inp {
 
 .search input::placeholder,
 .inp::placeholder {
-  color: var(--text-3);
+  color: var(--text-hint);
 }
 
 .search.search-full {
@@ -461,7 +459,7 @@ textarea.inp {
   inset: 0;
   pointer-events: none;
   color: var(--seg-on);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -532,7 +530,7 @@ textarea.inp {
   height: 100%;
   padding: 0 14px;
   border-radius: var(--r-thumb);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
@@ -544,13 +542,15 @@ textarea.inp {
   flex: 1 1 0;
   min-width: 0;
   padding: 0;
+}
+
+.seg.seg-sm > :is(button, .seg-ink) {
   font-size: var(--fs-meta);
 }
 
 .seg.seg-sm > button {
   height: 26px;
   padding: 0 11px;
-  font-size: var(--fs-meta);
   border-radius: var(--r-thumb);
 }
 
@@ -679,7 +679,7 @@ textarea.inp {
   font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-micro);
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1;
   /* Tinted towards the text colour: every tag stays readable on both themes. */
   color: color-mix(in srgb, var(--tag-color) 50%, var(--text));
@@ -705,7 +705,6 @@ textarea.inp {
 
 .tag {
   font-family: var(--font);
-  font-size: var(--fs-meta);
   background: var(--card-2);
   color: var(--text-2);
 }
@@ -903,7 +902,7 @@ textarea.inp {
 }
 
 .modal > header h3 {
-  font-size: var(--fs-title);
+  font-size: var(--fs-modal);
   font-weight: 600;
   color: var(--text);
   flex: 1;

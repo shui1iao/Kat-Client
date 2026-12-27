@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Card, SettingRow, Select } from './ui';
 import { KState } from './labels';
@@ -167,8 +168,8 @@ export function RoutingDatabases({ c }: { c: Client }) {
                 </div>
                 <p className="db-desc">{reason ? `${meta.desc}（${reason}）` : meta.desc}</p>
                 <div className="db-meta num">
-                  <span>大小：{item?.size_bytes ? showBytes(item.size_bytes) : '—'}</span>
-                  <span>更新：{item?.updated_at ? shortDateTimeStr(item.updated_at) : '—'}</span>
+                  <span>大小：{metric(item?.size_bytes ? showBytes(item.size_bytes) : '—')}</span>
+                  <time>更新：{item?.updated_at ? shortDateTimeStr(item.updated_at) : '—'}</time>
                 </div>
               </div>
               <button

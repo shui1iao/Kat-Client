@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { Empty } from '../components/ui';
 import { DomainIcon, PolicyMiniIcon } from '../components/EntityIcons';
 import { tip } from '../components/Tooltip';
@@ -57,7 +58,7 @@ export function TrafficDistribution({ items, total, running = false }: { items: 
               <div className="rank-top">
                 <span className="rank-name">{g.label}</span>
                 <span className="rank-aux num">{percent(g.value)}</span>
-                <b className="rank-val num">{showBytes(g.value)}</b>
+                <b className="rank-val num">{metric(showBytes(g.value))}</b>
               </div>
               <span className="rank-track">
                 <i
@@ -108,7 +109,7 @@ export function DomainRankList({ items }: { items: DomainRankItem[] }) {
               <div className="rank-body">
                 <div className="rank-top">
                   <span className="rank-name">{d.name}</span>
-                  <b className="rank-val num">{showBytes(d.total)}</b>
+                  <b className="rank-val num">{metric(showBytes(d.total))}</b>
                 </div>
                 <div className="rank-track">
                   <div className="domain-rank-fill" style={{ width: `${widthPct}%` }}>

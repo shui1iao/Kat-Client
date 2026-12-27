@@ -26,6 +26,42 @@ type Response struct {
 	Error  *Error `json:"error,omitempty"`
 }
 
+// encodeReply owns its response. statusLocked builds fresh group/member maps
+// for each request, so an oversized snapshot can drop only the optional usage
+// counters without touching running state or another reader's snapshot.
+func encodeReply(method string, r Response, limit int) ([]byte, error) {
+	b, err := json.Marshal(r)
+	if err != nil || len(b) <= limit || !r.OK {
+		return b, err
+	}
+	switch method {
+	case "status", "core.start", "core.reload", "core.stop":
+	default:
+		return b, nil
+	}
+	status, _ := r.Result.(map[string]any)
+	groups, _ := status["groups"].([]any)
+	removed := false
+	for _, rawGroup := range groups {
+		g, _ := rawGroup.(map[string]any)
+		if g["type"] != "smart" {
+			continue
+		}
+		members, _ := g["members"].([]any)
+		for _, rawMember := range members {
+			m, _ := rawMember.(map[string]any)
+			if _, ok := m["tcp_dials_10m"]; ok {
+				delete(m, "tcp_dials_10m")
+				removed = true
+			}
+		}
+	}
+	if removed {
+		return json.Marshal(r) // The writer enforces the same limit on the retry.
+	}
+	return b, nil
+}
+
 func decodeRequest(frame []byte) (Request, *Error) {
 	var r Request
 	if uniqueJSON(frame) != nil {
@@ -142,12 +178,12 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 			return "warn"
 		}(), Event: "runtime.observation", Diagnostic: &d})
 	}
-	write := func(r Response, timing *ipcLogTiming) {
+	writeFor := func(method string, r Response, timing *ipcLogTiming) {
 		var started time.Time
 		if timing != nil {
 			started = time.Now()
 		}
-		b, e := json.Marshal(r)
+		b, e := encodeReply(method, r, MaxFrame)
 		if timing != nil {
 			timing.encode = time.Since(started)
 		}
@@ -193,6 +229,7 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 			}
 		}
 	}
+	write := func(r Response, timing *ipcLogTiming) { writeFor("", r, timing) }
 	type logReply struct {
 		resp    Response
 		timing  *ipcLogTiming
@@ -312,7 +349,7 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 			if err != nil {
 				write(Response{ID: r.ID, Error: err}, nil)
 			} else {
-				write(Response{ID: r.ID, OK: true, Result: result}, nil)
+				writeFor(r.Method, Response{ID: r.ID, OK: true, Result: result}, nil)
 			}
 		}()
 	}

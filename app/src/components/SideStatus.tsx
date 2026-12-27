@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import { memo, useId } from 'react';
 import { Icon } from './Icon';
 import { tip } from './Tooltip';
@@ -91,12 +92,12 @@ export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
       <div className="ss-line" {...(reason ? tip(reason) : {})}>
         <i className="ss-dot" />
         <span className="ss-state">{label}</span>
-        <span className="ss-mem num">{memory}</span>
+        <span className="ss-mem num">{metric(memory)}</span>
       </div>
       <RateCurve now={c.rateAt} samples={running ? c.speedHistory?.fine ?? [] : []} />
       <div className="ss-rates num">
-        <span className="is-down"><i aria-hidden="true">↓</i>{running ? showRate(s?.traffic.down_rate) : '—'}</span>
-        <span className="is-up"><i aria-hidden="true">↑</i>{running ? showRate(s?.traffic.up_rate) : '—'}</span>
+        <span className="is-down"><i aria-hidden="true">↓</i>{metric(running ? showRate(s?.traffic.down_rate) : '—')}</span>
+        <span className="is-up"><i aria-hidden="true">↑</i>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</span>
       </div>
       <button
         type="button"

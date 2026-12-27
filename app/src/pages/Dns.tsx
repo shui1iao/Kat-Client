@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useEffect, useRef, useState } from 'react';
 import { ToolPopover } from '../components/ToolPopover';
 import { LocalError } from '../components/Editors';
@@ -310,7 +311,7 @@ export function Dns({
                     <span className="row-text" role="cell">
                       <span className="row-t" {...tip(e.name, true)}>{e.name || '—'}</span>
                       <span className="row-s num">
-                        {clockStr(e.time)} · {qtype} · {srcLabel}
+                        <time>{clockStr(e.time)}</time> · {qtype} · {srcLabel}
                       </span>
                     </span>
                     <span className="row-text">
@@ -335,7 +336,7 @@ export function Dns({
                       <span className="row-s" {...tip(e.server || serverText, true)}>{serverText}</span>
                     </span>
                     <span className="row-num" role="cell">
-                      <span className="row-t num">{e.cached ? '缓存' : `${e.duration_ms ?? 0} ms`}</span>
+                      <span className="row-t num">{e.cached ? '缓存' : metric(`${e.duration_ms ?? 0} ms`)}</span>
                       <KState
                         tone={e.outcome === 'ok' ? 'ok' : e.outcome === 'error' ? 'bad' : 'muted'}
                         label={

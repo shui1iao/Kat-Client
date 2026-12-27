@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import { createPortal } from 'react-dom';
 import { useTopNoticeAnchor } from '../lib/floating';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -405,15 +406,15 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
                   {r.current}
                   {hasNew && <em className="update-arrow-ver"> → {r.latest}</em>}
                 </span>
-                {hasNew && r.size_bytes ? <small className="update-pkg-size num">{showBytes(r.size_bytes)}</small> : null}
+                {hasNew && r.size_bytes ? <small className="update-pkg-size num">{metric(showBytes(r.size_bytes))}</small> : null}
               </div>
 
               {showMsg && (
                 <div className={'update-message num' + (r.phase === 'error' ? ' is-error' : '')} role={r.phase === 'error' || cancelling ? 'status' : undefined}>
                   {r.phase === 'downloading' ? (
                     <>
-                      正在下载 {showBytes(r.received)}
-                      {r.total ? ` / ${showBytes(r.total)} · ${pct}%` : ''}
+                      正在下载 {metric(showBytes(r.received))}
+                      {r.total ? <> / {metric(showBytes(r.total))} · {pct}%</> : ''}
                     </>
                   ) : (
                     r.message
@@ -542,8 +543,8 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
             dialogRow.phase === 'downloading' ? (
               <div className="sparkle-foot-progress num" role="progressbar" aria-label="更新下载进度">
                 <span>
-                  下载中 {showBytes(dialogRow.received)}
-                  {dialogRow.total ? ` / ${showBytes(dialogRow.total)} · ${Math.floor(Math.min(100, (dialogRow.received / dialogRow.total) * 100))}%` : ''}
+                  下载中 {metric(showBytes(dialogRow.received))}
+                  {dialogRow.total ? <> / {metric(showBytes(dialogRow.total))} · {Math.floor(Math.min(100, (dialogRow.received / dialogRow.total) * 100))}%</> : ''}
                 </span>
               </div>
             ) : undefined
@@ -567,7 +568,7 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
                   : `Kat ${label(dialogRow.kind)} ${dialogRow.current}（当前已是最新）`}
               </h4>
               {dialogRow.offer && <p className="num">
-                当前版本 {dialogRow.current}{dialogRow.size_bytes ? ` · 安装包 ${showBytes(dialogRow.size_bytes)}` : ''}
+                当前版本 {dialogRow.current}{dialogRow.size_bytes ? <> · 安装包 {metric(showBytes(dialogRow.size_bytes))}</> : ''}
               </p>}
             </div>
           </div>

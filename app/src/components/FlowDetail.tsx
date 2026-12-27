@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import type { ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { ConnectionRule } from './labels';
@@ -93,9 +94,9 @@ export function FlowDetail({
         <div className="cid-item">
           <span>流量</span>
           <b className="num">
-            <span className="is-up">↑ {showBytes(e.up)}</span>
+            <span className="is-up">↑ {metric(showBytes(e.up))}</span>
             {' · '}
-            <span className="is-down">↓ {showBytes(e.down)}</span>
+            <span className="is-down">↓ {metric(showBytes(e.down))}</span>
           </b>
         </div>
         <div className="cid-item cid-span">
@@ -137,7 +138,7 @@ export function FlowDetail({
               {timing.map((seg) => (
                 <span key={seg.kind} className="cid-timing-tag">
                   <i className={'cid-dot ' + SEG_CLASS[seg.kind]} aria-hidden="true" />
-                  {seg.label} <b>{seg.ms} ms</b>
+                  {seg.label} <b>{metric(`${seg.ms} ms`)}</b>
                 </span>
               ))}
             </div>

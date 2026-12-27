@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { useNewestFirst } from '../lib/useNewestFirst';
 import { useSeqLogStream } from '../client/seqLogStream';
@@ -220,7 +221,7 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
                         title={e.code}
                       />
                     }
-                    bottom={e.up == null || e.down == null ? '—' : `↑${showBytes(e.up)} ↓${showBytes(e.down)}`}
+                    bottom={e.up == null || e.down == null ? '—' : <span>↑{metric(showBytes(e.up))} ↓{metric(showBytes(e.down))}</span>}
                   />
                 </div>
                 <PolicyReveal open={open}>

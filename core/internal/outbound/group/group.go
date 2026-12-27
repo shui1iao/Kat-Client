@@ -284,6 +284,7 @@ type MemberSnapshot struct {
 	ScoreParts       ScoreParts
 	EffectiveSamples float64
 	SampleCount      int
+	TCPDials10m      int // Smart: successful business dials in this and the previous nine minute buckets.
 	SuccessRate      *float64
 	HealthState      string
 	CooldownUntil    time.Time

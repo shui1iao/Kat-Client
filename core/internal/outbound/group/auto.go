@@ -1219,11 +1219,7 @@ func (g *autoGroup) Snapshot() Snapshot {
 	if g.cfg.kind == TypeSmart {
 		s.SelectionMode = g.cfg.scope
 		s.LearnedSites = g.learnedSitesLocked(now)
-		s.MostUsedMember = g.mostUsedLocked(now)
-		s.Reason = "lowest_cost"
-		if s.MostUsedMember == "" {
-			s.Reason = "insufficient_data"
-		}
+		s.Reason = "insufficient_data"
 	}
 	if g.cfg.fixed != "" {
 		if s.Current == g.cfg.fixed {
@@ -1238,6 +1234,7 @@ func (g *autoGroup) Snapshot() Snapshot {
 		s.Candidate = g.cfg.members[g.gate.candidate]
 	}
 	s.RemainingDwell = max(time.Duration(0), g.cfg.dwell-now.Sub(g.curSince))
+	minute, mostDials := now.Unix()/60, 0
 	for i, st := range g.st {
 		m := MemberSnapshot{
 			Name: g.cfg.members[i], UDP: g.members[i].UDP(),
@@ -1254,6 +1251,14 @@ func (g *autoGroup) Snapshot() Snapshot {
 				}
 			}
 		case TypeSmart:
+			// Keep the header and rows on the same sample. A tie keeps the first member.
+			m.TCPDials10m = st.tcpDials10m(minute)
+			if m.TCPDials10m > mostDials {
+				mostDials, s.MostUsedMember = m.TCPDials10m, m.Name
+				if s.Fixed == "" {
+					s.Reason = "lowest_cost"
+				}
+			}
 			m.ScoreParts, m.EffectiveSamples, m.DecisionKnown = g.scorePartsLocked(i, nil, now)
 			if m.ScoreParts.RealMS != nil {
 				m.Latency = msDur(*m.ScoreParts.RealMS)

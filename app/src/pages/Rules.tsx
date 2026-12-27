@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
@@ -614,7 +615,7 @@ export function Rules({
                       {x.state === 'error' && resourceStateReason(x.code) ? (
                         <span className="row-s is-modified" {...tip(resourceStateReason(x.code), true)}>{resourceStateReason(x.code)}</span>
                       ) : (
-                        <span className="row-s" {...tip(x.updated_at ?? '—')}>{shortDateTimeStr(x.updated_at)}</span>
+                        <time className="row-s" {...tip(x.updated_at ?? '—')}>{shortDateTimeStr(x.updated_at)}</time>
                       )}
                     </span>
                     <span className="row-text">
@@ -625,7 +626,7 @@ export function Rules({
                         title={x.code}
                       />
                       </span>
-                      <span className="row-s num">{showBytes(x.size_bytes)}</span>
+                      <span className="row-s num">{metric(showBytes(x.size_bytes))}</span>
                     </span>
                     <div className="row-actions">
                       <button

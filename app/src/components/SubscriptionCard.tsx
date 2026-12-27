@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import { useState } from 'react';
 import { tip } from './Tooltip';
 import { Icon } from './Icon';
@@ -8,6 +9,10 @@ import { dateStr, shortDateTimeStr, showBytes } from '../client/display';
 import { subscriptionFailureText, subscriptionFailureShort } from '../lib/errors';
 import type { Client } from '../client/useClient';
 import type { FullSubscription } from '../client/types';
+
+function usageValue(bytes: number) {
+  return metric(showBytes(bytes).replace(/(\.\d*[1-9])0+(?= )|\.0+(?= )/g, '$1'));
+}
 
 export function SubscriptionCard({
   c,
@@ -116,8 +121,8 @@ export function SubscriptionCard({
             )}
           >
             <span>
-              已用 {showBytes(usage.used).replace(/(\.\d*[1-9])0+(?= )|\.0+(?= )/g, '$1')}
-              {usage.total ? ` / ${showBytes(usage.total).replace(/(\.\d*[1-9])0+(?= )|\.0+(?= )/g, '$1')}` : ''}
+              已用 {usageValue(usage.used)}
+              {usage.total ? <> / {usageValue(usage.total)}</> : ''}
             </span>
             {s.userinfo?.expire && (
               <span

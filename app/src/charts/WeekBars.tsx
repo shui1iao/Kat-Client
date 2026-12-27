@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useId, useMemo, useState } from 'react';
 import { useSize } from '../components/ui';
 import { showBytes } from '../client/display';
@@ -182,27 +183,27 @@ export function WeekBars({
               <div>
                 <i style={{ background: 'var(--proxy)' }} />
                 <span>代理</span>
-                <b>{showBytes(active.proxy)}</b>
+                <b>{metric(showBytes(active.proxy))}</b>
               </div>
               <div>
                 <i style={{ background: 'var(--direct)' }} />
                 <span>直连</span>
-                <b>{showBytes(active.direct)}</b>
+                <b>{metric(showBytes(active.direct))}</b>
               </div>
             </>
           )}
           <div>
             <i style={{ background: 'var(--down)' }} />
             <span>下载</span>
-            <b>{showBytes(active.down)}</b>
+            <b>{metric(showBytes(active.down))}</b>
           </div>
           <div>
             <i style={{ background: 'var(--up)' }} />
             <span>上传</span>
-            <b>{showBytes(active.up)}</b>
+            <b>{metric(showBytes(active.up))}</b>
           </div>
           <div className="chart-tip-total">
-            合计<b>{showBytes(totalOf(active))}</b>
+            合计<b>{metric(showBytes(totalOf(active)))}</b>
           </div>
         </ChartTip>
       )}

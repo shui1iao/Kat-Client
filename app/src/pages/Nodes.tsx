@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
@@ -349,7 +350,7 @@ export function Nodes({ c }: { c: Client }) {
                           : ' lat-' + latencyTone(runtime.probe_ms))
                   }
                 >
-                  {busy ? '测速中…' : interruption ?? probeLabel(runtime?.probe_ms, runtime?.probe_error)}
+                  {metric(busy ? '测速中…' : interruption ?? probeLabel(runtime?.probe_ms, runtime?.probe_error))}
                 </span>
               </div>
             );

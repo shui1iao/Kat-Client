@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
@@ -341,12 +342,12 @@ export function Connections({
           <FlowExitCell chain={chain} />
           {tab === 'active' ? (
             <FlowNumCell
-              top={spdStr}
+              top={metric(spdStr)}
               topClass={'conn-rate-cell' + (!spd ? ' is-zero' : '')}
-              bottom={showBytes(x.up + x.down)}
+              bottom={metric(showBytes(x.up + x.down))}
             />
           ) : (
-            <FlowNumCell top={clockStr((x as ClosedConnection).end)} topClass="dim" bottom={showBytes(x.up + x.down)} />
+            <FlowNumCell top={clockStr((x as ClosedConnection).end)} topClass="dim" bottom={metric(showBytes(x.up + x.down))} />
           )}
         </div>
 
@@ -531,14 +532,14 @@ export function Connections({
                       <span className="conn-proc-summary ell">{summaryText || '—'}</span>
                       {tab === 'active' ? (
                         <span className={'conn-rate-cell num' + (!b.totalRate ? ' is-zero' : '')}>
-                          {b.totalRate == null ? '—' : b.totalRate > 0 ? showRate(b.totalRate) : '0 B/s'}
+                          {metric(b.totalRate == null ? '—' : b.totalRate > 0 ? showRate(b.totalRate) : '0 B/s')}
                         </span>
                       ) : (
                         <span className="r num dim">
                           {b.latestAt ? clockStr(new Date(b.latestAt).toISOString()) : '—'}
                         </span>
                       )}
-                      <span className="r num">{showBytes(b.totalBytes)}</span>
+                      <span className="r num">{metric(showBytes(b.totalBytes))}</span>
                       {tab === 'active' && (
                         <span className="conn-proc-right">
                           <button

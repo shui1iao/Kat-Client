@@ -2,6 +2,7 @@ package clientcore
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,33 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSmartUsageFrameFallback(t *testing.T) {
+	makeReply := func(usage bool) Response {
+		p, q := map[string]any{"name": "p"}, map[string]any{"name": "q"}
+		if usage {
+			p["tcp_dials_10m"], q["tcp_dials_10m"] = 12, 0
+		}
+		return Response{ID: "h1", OK: true, Result: map[string]any{"groups": []any{
+			map[string]any{"type": "smart", "most_used_member": "p", "members": []any{p, q}},
+			map[string]any{"type": "select", "members": []any{map[string]any{"name": "p"}}},
+		}, "runtime": map[string]any{"state": "running"}}}
+	}
+	full, _ := json.Marshal(makeReply(true))
+	legacy, _ := json.Marshal(makeReply(false))
+	for _, method := range []string{"status", "core.start", "core.reload", "core.stop", "document.get"} {
+		for _, limit := range []int{len(full), len(full) - 1, len(legacy), len(legacy) - 1} {
+			want := full
+			if limit < len(full) && method != "document.get" {
+				want = legacy
+			}
+			got, err := encodeReply(method, makeReply(true), limit)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("%s limit=%d: %s, %v", method, limit, got, err)
+			}
+		}
+	}
+}
 
 func TestIPCBoundedInflightProbeConcurrencyAndEOF(t *testing.T) {
 	var active, peak atomic.Int32

@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { NetworkDiagnostics, type useNetworkDiagnostics } from '../components/NetworkDiagnostics';
 import { parseConnectionRule, topConnections } from '../client/presentation';
 import { useMemo, useState } from 'react';
@@ -136,9 +137,9 @@ export function Dashboard({ c, diagnostics, onConnections }: {
         </div>
         <dl>
           <dt><Icon name="upload" size={16} stroke={2} />上传</dt>
-          <dd className="num">{running ? showRate(t?.up_rate) : '—'}</dd>
+          <dd className="num">{metric(running ? showRate(t?.up_rate) : '—')}</dd>
           <dt><Icon name="traffic" size={16} stroke={2} />今天</dt>
-          <dd className="num">{showBytes(t ? today.total : null)}</dd>
+          <dd className="num">{metric(showBytes(t ? today.total : null))}</dd>
           <dt><Icon name="clock" size={16} stroke={2} />已运行</dt>
           <dd className="num">{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
         </dl>
@@ -191,7 +192,7 @@ export function Dashboard({ c, diagnostics, onConnections }: {
                     <span>{target || '—'}</span>
                     <span className="ac-exit">{exit || '—'}</span>
                   </span>
-                  <span className={'ac-rate num' + (!spd ? ' is-zero' : '')}>{spdText}</span>
+                  <span className={'ac-rate num' + (!spd ? ' is-zero' : '')}>{metric(spdText)}</span>
                 </button>
               );
             })}
@@ -272,12 +273,12 @@ export function Dashboard({ c, diagnostics, onConnections }: {
                       <span className="us-leg-item">
                         <i className="dot-proxy" />
                         <em>代理</em>
-                        <b>{showBytes(t ? usage.proxy : null)}</b>
+                        <b>{metric(showBytes(t ? usage.proxy : null))}</b>
                       </span>
                       <span className="us-leg-item">
                         <i className="dot-direct" />
                         <em>直连</em>
-                        <b>{showBytes(t ? usage.direct : null)}</b>
+                        <b>{metric(showBytes(t ? usage.direct : null))}</b>
                       </span>
                     </div>
                   </div>
@@ -289,8 +290,8 @@ export function Dashboard({ c, diagnostics, onConnections }: {
               <>
                 <TrafficDistribution items={policy.distribution} total={policy.distTotal} running={running} />
                 <footer className="analytics-foot num">
-                  <span>本次运行<b>{policy.distTotal > 0 ? showBytes(policy.distTotal) : '—'}</b></span>
-                  <span>累计<b>{showBytes(policy.total)}</b></span>
+                  <span>本次运行<b>{metric(policy.distTotal > 0 ? showBytes(policy.distTotal) : '—')}</b></span>
+                  <span>累计<b>{metric(showBytes(policy.total))}</b></span>
                 </footer>
               </>
             )}

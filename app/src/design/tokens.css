@@ -43,8 +43,10 @@
   --line-2: rgba(255, 255, 255, 0.12);
   --line-3: rgba(255, 255, 255, 0.20);
   --text: #F4F7FD;
+  --text-body: rgb(244 247 253 / 90%);
   --text-2: rgba(233, 241, 255, 0.86);
-  --text-3: rgba(220, 232, 252, 0.74);
+  --text-3: rgb(233 241 255 / 70%);
+  --text-hint: rgb(244 247 253 / 58%);
   --down: #8FCBFF;
   --up: #FFC585;
   --proxy: #4F7BFF;
@@ -112,8 +114,10 @@
   --line-2: rgba(24, 36, 92, 0.12);
   --line-3: rgba(24, 36, 92, 0.19);
   --text: #0C1526;
+  --text-body: rgb(12 21 38 / 90%);
   --text-2: rgba(14, 30, 56, 0.86);
-  --text-3: rgba(22, 42, 69, 0.76);
+  --text-3: rgb(14 30 56 / 70%);
+  --text-hint: rgb(3 12 26 / 60%);
   --down: #0F6FDF;
   --up: #B95E00;
   --proxy: #2A4FD0;
@@ -171,11 +175,12 @@
   --blur-modal: var(--blur-card);
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
-  /* One type scale, seven whole-pixel steps. Weight, not another size, separates roles. */
+  /* Distinct page, dialog and section headings above a shared 15px reading size. */
   --fs-readout: 68px;   /* live hero readings (rates) */
   --fs-kpi: 24px;       /* secondary totals */
   --fs-page: 20px;      /* page title in the title bar */
-  --fs-title: 15px;     /* card, section, dialog and brand titles */
+  --fs-modal: 18px;     /* dialog titles */
+  --fs-title: 16px;     /* card and section headings */
   --fs-body: 15px;      /* navigation, item names, inputs, buttons, primary cells */
   --fs-meta: 14px;      /* numeric columns, secondary info, hints, footers, code */
   --fs-micro: 13px;     /* tags, badges, axis ticks */
@@ -250,7 +255,7 @@ body,
 body {
   font: 400 var(--fs-body)/1.45 var(--font);
   letter-spacing: -0.006em;
-  color: var(--text);
+  color: var(--text-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   font-variant-numeric: tabular-nums;
@@ -260,6 +265,7 @@ body {
 h1, h2, h3, h4, h5, h6 {
   font-weight: 600;
   letter-spacing: -0.012em;
+  color: var(--text);
 }
 
 b,
@@ -294,6 +300,19 @@ textarea {
 time {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
+}
+
+.metric-value {
+  white-space: nowrap;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-unit {
+  font-size: var(--fs-micro);
+  font-weight: 400;
+  color: var(--text-3);
 }
 
 .muted,

@@ -237,25 +237,17 @@ func (g *autoGroup) recordDial(i int, key string, d time.Duration) {
 	}
 	b.success++
 }
-func (g *autoGroup) mostUsedLocked(now time.Time) string {
-	best, count := -1, 0
-	minute := now.Unix() / 60
-	for i := range g.st {
-		n := 0
-		for _, b := range g.st[i].usage {
-			if b.minute <= minute && minute-b.minute < 10 {
-				n += b.success
-			}
-		}
-		if n > count {
-			best, count = i, n
+
+func (st *memberState) tcpDials10m(minute int64) int {
+	n := 0
+	for _, b := range st.usage {
+		if b.minute <= minute && minute-b.minute < int64(len(st.usage)) {
+			n += b.success
 		}
 	}
-	if best < 0 {
-		return ""
-	}
-	return g.cfg.members[best]
+	return n
 }
+
 func (g *autoGroup) learnedSitesLocked(now time.Time) int {
 	n := 0
 	for _, e := range g.sitesElementsLocked() {

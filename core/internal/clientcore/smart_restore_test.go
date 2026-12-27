@@ -279,6 +279,13 @@ func TestSmartRestoreRealStatusHotPinAndRAMOnly(t *testing.T) {
 	found := false
 	for _, m := range status["members"].([]any) {
 		v := m.(map[string]any)
+		wantDials := float64(0)
+		if v["name"] == "p" {
+			wantDials = 1
+		}
+		if v["tcp_dials_10m"] != wantDials {
+			t.Fatalf("business TCP count after probe and one real connection: %+v", v)
+		}
 		if v["name"] == "p" {
 			found = true
 			if v["sample_count"] != float64(1) || v["score_parts"].(map[string]any)["real_ms"] == nil || v["weight"] != .5 {

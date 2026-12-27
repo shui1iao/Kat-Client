@@ -673,10 +673,32 @@ func TestV2NestedProbeDoesNotLearnSitesOrRealSamples(t *testing.T) {
 		t.Fatal(e)
 	}
 	conn.Close()
-	if g.sites.len() != 0 || g.mostUsedLocked(c.Now()) != "" || g.st[0].real.response.count != 0 {
+	s := g.Snapshot()
+	if g.sites.len() != 0 || s.MostUsedMember != "" || s.Members[0].TCPDials10m != 0 || s.Members[1].TCPDials10m != 0 || g.st[0].real.response.count != 0 {
 		t.Fatal("nested probe became business learning")
 	}
 }
+
+func TestSmartTCPUsageWindow(t *testing.T) {
+	g, c := v2Group(t, TypeSmart)
+	check := func(a, b int, most string) {
+		t.Helper()
+		s := g.Snapshot()
+		if s.Members[0].TCPDials10m != a || s.Members[1].TCPDials10m != b || s.MostUsedMember != most {
+			t.Fatalf("usage mismatch: %+v", s)
+		}
+	}
+	check(0, 0, "")
+	g.recordDial(0, "", time.Millisecond)
+	c.Advance(9 * time.Minute)
+	g.recordDial(1, "", time.Millisecond)
+	check(1, 1, "a")
+	c.Advance(time.Minute)
+	check(0, 1, "b")
+	c.Advance(9 * time.Minute)
+	check(0, 0, "")
+}
+
 func TestV2InFlightOldProbeCannotEraseNewRealFailure(t *testing.T) {
 	c := newFakeClock()
 	p := newFakeProbe(map[string]time.Duration{"a": time.Millisecond})

@@ -358,6 +358,7 @@ func (h *Host) statusLocked() any {
 					member["score_parts"] = m.ScoreParts
 					member["effective_samples"] = m.EffectiveSamples
 					member["sample_count"] = m.SampleCount
+					member["tcp_dials_10m"] = m.TCPDials10m
 					member["success_rate"] = m.SuccessRate
 					member["health_state"] = m.HealthState
 					if m.HealthState == "open" || m.HealthState == "recovering" {

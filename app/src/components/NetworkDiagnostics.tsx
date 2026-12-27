@@ -1,3 +1,4 @@
+import { metric } from './metric';
 import { useEffect, useRef, useState } from 'react';
 import { ServiceIcon } from './ServiceIcon';
 import { Empty, Segmented, Swap } from './ui';
@@ -227,7 +228,7 @@ export function NetworkDiagnostics({ c, tools, state }: {
                       {x.result === 'failed' ? (
                         <KState tone="bad" label={x.reason || '失败'} title={x.reason || undefined} />
                       ) : (
-                        `${x.duration_ms} ms`
+                        metric(`${x.duration_ms} ms`)
                       )}
                     </span>
                   </div>

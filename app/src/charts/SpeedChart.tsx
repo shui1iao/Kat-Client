@@ -1,3 +1,4 @@
+import { metric } from '../components/metric';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { Empty, useSize } from '../components/ui';
 import { clockStr, hmStr } from '../client/display';
@@ -250,8 +251,8 @@ export function SpeedChart({
               </>
             )
           )}
-          <span className="down">↓ {rate(column.down)}</span>
-          <span className="up">↑ {rate(column.up)}</span>
+          <span className="down">↓ {metric(rate(column.down))}</span>
+          <span className="up">↑ {metric(rate(column.up))}</span>
         </div>
       )}
     </div>

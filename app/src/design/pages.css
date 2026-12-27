@@ -176,7 +176,8 @@
 }
 
 .speed-tip time {
-  color: var(--text-3);
+  color: var(--text-hint);
+  font-size: var(--fs-micro);
 }
 
 .speed-tip .speed-average {
@@ -211,6 +212,12 @@
   line-height: 1.1;
   color: var(--text);
   white-space: nowrap;
+}
+
+.usage-big-total .rate-unit {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  letter-spacing: normal;
 }
 
 .usage-split-legend {
@@ -655,6 +662,7 @@
   justify-self: end;
   text-align: right;
   font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .lead {
@@ -747,6 +755,7 @@
   font-size: var(--fs-title);
   font-weight: 600;
   line-height: 22px;
+  color: var(--text);
 }
 
 .pc-unpin-chip {
@@ -814,6 +823,7 @@
   text-align: right;
   font-weight: 500;
   white-space: nowrap;
+  font-size: var(--fs-meta);
 }
 
 .pc-actions {
@@ -846,6 +856,24 @@
   padding: 2px 12px 12px;
 }
 
+.member-grid[data-smart] {
+  grid-auto-rows: 60px;
+}
+
+/* Balance the visible 15px name and 13px caption, not just their line boxes. */
+.member-grid[data-smart] .member > .row-text > .row-s {
+  position: relative;
+  top: 2.5px;
+}
+
+.smart-usage {
+  font-size: var(--fs-micro);
+  font-weight: 400;
+}
+
+.smart-usage[data-tone="top"] { color: var(--selected-label); }
+.smart-usage[data-tone="quiet"] { color: var(--text-hint); }
+
 .member-grid > .empty {
   grid-column: 1 / -1;
 }
@@ -855,7 +883,7 @@
   z-index: 1;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   gap: 10px;
-  height: 56px;
+  height: 100%;
   padding-right: 4px;
   background: var(--card-2);
   transition: none;
@@ -1045,7 +1073,7 @@
 }
 
 .pe-section h4 {
-  font-size: var(--fs-body);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
 }
@@ -1384,6 +1412,7 @@
   white-space: nowrap;
   font-size: var(--fs-title);
   font-weight: 600;
+  color: var(--text);
 }
 .sub-head > :not(h3) { flex: none; }
 .sub-actions { gap: 1px; }
@@ -1403,7 +1432,10 @@
   line-height: 1;
 }
 .sub-usage { display: grid; min-width: 0; gap: 5px; }
-.sub-usage-summary span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sub-usage-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:is(.sub-usage-summary, .db-meta, .row-s, .update-message:not(.is-error), .update-pkg-size) .metric-value {
+  color: var(--text-body);
+}
 .sub-expiry { flex: none; }
 
 .sub-usage-track {
@@ -1473,6 +1505,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  font-size: var(--fs-micro);
+  color: var(--text-hint);
 }
 
 .sub-failure {
@@ -1628,7 +1662,7 @@
 }
 
 .rule-judge-title {
-  font-size: var(--fs-body);
+  font-size: var(--fs-title);
   font-weight: 600;
   color: var(--text);
 }
@@ -1895,7 +1929,8 @@
 .conn-rate-cell {
   text-align: right;
   color: var(--down);
-  font-size: var(--fs-body);
+  font-size: var(--fs-meta);
+  font-weight: 500;
 }
 
 .conn-rate-cell.is-zero {
@@ -2097,11 +2132,6 @@
   background: var(--hover);
 }
 
-.kernel-log-row time {
-  color: var(--text-3);
-  font-size: var(--fs-body);
-}
-
 .kernel-log-msg {
   color: var(--text);
   white-space: nowrap;
@@ -2166,12 +2196,6 @@
 
 .safe-log:hover {
   background: var(--hover);
-}
-
-.safe-log time {
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--fs-meta);
 }
 
 .event-text,
@@ -2398,7 +2422,7 @@
 
 .settings-group .card-h {
   min-height: 46px;
-  padding: 6px 0;
+  padding: 4px 0 8px;
 }
 
 .settings-group .card-h h3 { gap: 9px; }
@@ -2426,14 +2450,15 @@
 
 .set-row-copy b {
   font-size: var(--fs-body);
-  font-weight: 500;
-  color: var(--text);
+  font-weight: 400;
+  color: var(--text-body);
 }
 
 .set-row-copy small {
-  font-size: var(--fs-micro);
+  font-size: var(--fs-meta);
   line-height: 1.5;
   color: var(--text-3);
+  font-weight: 400;
 }
 
 /* Unified Horizontal Sub-forms inside Settings Cards */
@@ -2565,6 +2590,7 @@
   color: var(--text-3);
   pointer-events: none;
   user-select: none;
+  font-weight: 400;
 }
 
 /* Kernel & Service Info */
@@ -2585,14 +2611,14 @@
   min-height: 21px;
   display: flex;
   align-items: center;
-  font-size: var(--fs-title);
+  font-size: var(--fs-body);
   font-weight: 500;
   color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
 .kernel-info dd .kstate {
-  font-size: var(--fs-title);
+  font-size: var(--fs-body);
   font-weight: 500;
 }
 
@@ -3058,7 +3084,7 @@
 .sparkle-hero-copy h4 {
   margin: 0;
   font-size: var(--fs-title);
-  font-weight: 650;
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -3102,8 +3128,8 @@
 
 .sparkle-notes-h {
   margin: 2px 0 0;
-  font-size: var(--fs-body);
-  font-weight: 650;
+  font-size: var(--fs-title);
+  font-weight: 600;
   color: var(--text);
 }
 
@@ -3310,6 +3336,9 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
 }
 
 .rule-idx-cell > .num {
@@ -3401,7 +3430,7 @@
 .flow-l1 {
   font-size: var(--fs-body);
   line-height: 19px;
-  color: var(--text);
+  color: var(--text-body);
 }
 
 .flow-l2 {
@@ -3434,9 +3463,20 @@
   overflow: hidden;
 }
 
+/* Use the tag's full height for clipping, then align the visible glyphs
+   with the process icon and network tag without moving either one. */
+.flow-target-cell :is(.flow-proc, .flow-rule) {
+  align-self: stretch;
+}
+
+.flow-target-cell :is(.flow-proc, .flow-rule) > .ell {
+  position: relative;
+  top: 2px;
+}
+
 .flow-landing {
   display: block;
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .flow-exit-cell > .flow-l2 {
@@ -3458,11 +3498,18 @@
 }
 
 /* ---------- Subordinate time & index columns (never louder than row data) ---------- */
-.rule-idx-cell,
-.kernel-log-row > time {
-  font-size: var(--fs-meta);
+.row-s > time,
+time.row-s,
+.db-meta > time,
+.flow-row > time,
+.safe-log > time,
+.kernel-log-row > time,
+.flow-num-cell > .flow-l1.dim,
+.conn-proc-group-row > .num.dim {
+  font-size: var(--fs-micro);
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
-  color: var(--text-3);
+  color: var(--text-hint);
 }
 
 /* Keep SVG charts cleanly clipped while sidebar width glides (relayout deferred to end) */
