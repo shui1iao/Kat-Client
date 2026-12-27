@@ -104,26 +104,13 @@ func confirmLocal(o SocketOwner, a net.Addr) error {
 	return nil
 }
 
-// PacketSource runs BEFORE net.ListenUDP. It returns a real local source and
-// never performs bind itself. PacketControl later proves that exact LocalAddr.
-func (s *Switch) PacketSource(network string, configured netip.Addr) (netip.Addr, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.frozen {
-		return netip.Addr{}, errors.New("physical egress fenced")
-	}
-	if s.snapshot == nil {
-		return configured, nil
-	}
-	o, e := s.snapshot.selected(network == "udp6")
-	if e != nil {
-		return netip.Addr{}, e
-	}
-	return platformSelectSource(o, netip.Addr{}, configured)
-}
-
 // FreezeNew blocks new sockets without destroying any known-valid old socket.
-func (s *Switch) FreezeNew() { s.mu.Lock(); s.frozen = true; s.mu.Unlock() }
+func (s *Switch) FreezeNew() {
+	s.mu.Lock()
+	s.packetFence++
+	s.frozen = true
+	s.mu.Unlock()
+}
 
 // Reconcile never calls Replace/Pause. Actual proof controls retirement, not
 // whole-address digest or DNS order. Old-owner sockets survive a safe owner
@@ -163,13 +150,20 @@ func (s *Switch) installSnapshot(next EgressSnapshot, p *Policy) error {
 			p.SetIPv6(!old.disableIPv6.Load())
 		}
 	}
+	// A DNS-only refresh can replace and fail the old policy without
+	// invalidating a still-proven physical binding. Never bridge a loss
+	// of authority or an owner transition, even across a later switch back.
+	takeover := s.snapshot == nil
+	if takeover || !old.Ready() || next.Epoch != s.epoch || next.Options.Identity != s.snapshot.Options.Identity {
+		s.packetFence++
+	}
+	s.observeSourcesLocked(next.Owners)
 	s.current = p
 	s.generation = next.Generation
 	s.epoch = next.Epoch
 	s.snapshot = &next
 	s.frozen = false
 	var sockets []net.Conn
-	var packets []*net.UDPConn
 	for c, o := range s.owners {
 		if !next.valid(o) {
 			sockets = append(sockets, c)
@@ -177,13 +171,22 @@ func (s *Switch) installSnapshot(next EgressSnapshot, p *Policy) error {
 			delete(s.sockets, c)
 		}
 	}
-	for c, o := range s.packetOwners {
-		if !next.valid(o) {
-			packets = append(packets, c)
-			delete(s.packetOwners, c)
-			delete(s.packets, c)
+	if takeover {
+		// A connected UDP dial is tracked separately from PacketControl.
+		// Only ordinary remote UDP lacks authority after takeover. Keep
+		// loopback, ordinary TCP and every still-proven physical socket.
+		for c := range s.sockets {
+			w, dialed := c.(*switchConn)
+			if _, proven := s.owners[c]; proven || !dialed {
+				continue
+			}
+			if peer, udp := w.RemoteAddr().(*net.UDPAddr); udp && !peer.IP.IsLoopback() {
+				sockets = append(sockets, c)
+				delete(s.sockets, c)
+			}
 		}
 	}
+	packets := s.retirePacketsLocked(&next)
 	s.mu.Unlock()
 	if old != nil && old != p {
 		old.Fail()
@@ -191,10 +194,42 @@ func (s *Switch) installSnapshot(next EgressSnapshot, p *Policy) error {
 	for _, c := range sockets {
 		c.Close()
 	}
-	for _, c := range packets {
-		c.Close()
-	}
+	s.closePackets(packets)
 	return nil
+}
+
+// A source can disappear and return while an OS check runs outside mu,
+// even without an epoch or policy change. Keep only currently usable tuples;
+// reappearance starts a new interval. This is a veto, not binding authority.
+func (s *Switch) observeSourcesLocked(owners []OwnerState) {
+	s.sourceVersion++
+	next := make(map[SocketOwner]uint64)
+	for _, o := range owners {
+		if !o.Up || !o.Safe {
+			continue
+		}
+		for _, src := range o.Sources {
+			if !src.Usable {
+				continue
+			}
+			k := SocketOwner{LUID: o.LUID, IfIndex: o.IfIndex, Family: o.Family, Source: src.Address.WithZone(""), Scope: src.Scope}
+			since, ok := s.sourceSince[k]
+			if !ok {
+				since = s.sourceVersion
+			}
+			next[k] = since
+		}
+	}
+	s.sourceSince = next
+}
+
+func (s *Switch) sourceContinuousLocked(proof SocketOwner, started uint64) bool {
+	if s.sourceVersion == 0 { // no observations yet; the installed snapshot still has to validate the proof
+		return true
+	}
+	proof.Epoch = 0 // policy/epoch fences are checked independently
+	since, ok := s.sourceSince[proof]
+	return ok && since <= started
 }
 
 // RetireObserved accepts only a complete successful owner/source reread. It can
@@ -202,10 +237,12 @@ func (s *Switch) installSnapshot(next EgressSnapshot, p *Policy) error {
 // policy until a stable validated candidate is committed. Query failure callers
 // must FreezeNew instead of passing an invented empty observation.
 func (s *Switch) RetireObserved(owners []OwnerState) {
-	next := EgressSnapshot{Owners: owners}
+	next := EgressSnapshot{Owners: owners}.clone()
 	s.mu.Lock()
+	if s.snapshot != nil {
+		s.observeSourcesLocked(next.Owners)
+	}
 	var sockets []net.Conn
-	var packets []*net.UDPConn
 	for c, o := range s.owners {
 		if !next.valid(o) {
 			sockets = append(sockets, c)
@@ -213,20 +250,12 @@ func (s *Switch) RetireObserved(owners []OwnerState) {
 			delete(s.sockets, c)
 		}
 	}
-	for c, o := range s.packetOwners {
-		if !next.valid(o) {
-			packets = append(packets, c)
-			delete(s.packetOwners, c)
-			delete(s.packets, c)
-		}
-	}
+	packets := s.retirePacketsLocked(&next)
 	s.mu.Unlock()
 	for _, c := range sockets {
 		c.Close()
 	}
-	for _, c := range packets {
-		c.Close()
-	}
+	s.closePackets(packets)
 }
 func (s *Switch) OwnedSockets() []SocketOwner {
 	s.mu.Lock()
@@ -283,6 +312,8 @@ func (s *Switch) ReleasePhysical() {
 	s.mu.Lock()
 	old := s.current
 	s.current = nil
+	s.packetFence++
+	s.sourceSince = nil
 	s.snapshot = nil
 	s.epoch++
 	s.generation = 0
@@ -337,7 +368,7 @@ func (s *Switch) PingPhysical(ctx context.Context, dst netip.Addr, ttl, tos uint
 		s.mu.Unlock()
 		return nil, 0, err
 	}
-	gen, epoch := s.generation, s.epoch
+	gen, epoch, version := s.generation, s.epoch, s.sourceVersion
 	s.mu.Unlock()
 
 	src, err := platformSelectSource(owner, dst, netip.Addr{})
@@ -345,7 +376,8 @@ func (s *Switch) PingPhysical(ctx context.Context, dst netip.Addr, ttl, tos uint
 		return nil, 0, err
 	}
 	s.mu.Lock()
-	valid := !s.frozen && s.snapshot != nil && s.generation == gen && s.epoch == epoch && (s.current == nil || s.current.Ready())
+	proof := SocketOwner{LUID: owner.LUID, IfIndex: owner.IfIndex, Family: owner.Family, Source: src.WithZone(""), Scope: sourceScope(src, owner.IfIndex)}
+	valid := !s.frozen && s.snapshot != nil && s.generation == gen && s.epoch == epoch && (s.current == nil || s.current.Ready()) && s.sourceContinuousLocked(proof, version)
 	s.mu.Unlock()
 	if !valid {
 		return nil, 0, errors.New("physical egress changed")

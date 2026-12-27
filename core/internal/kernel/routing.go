@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"time"
 
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/route"
 )
 
@@ -33,8 +35,16 @@ func (s *Server) routeUDP(ctx context.Context, a Address, src netip.Addr) (candi
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Limits.DialTimeout.value())
 	defer cancel()
-	if e := s.dialSlots.acquire(ctx); e != nil {
-		return nil, "", "", -1, e
+	var start time.Time
+	if _, tun := tunFlowOf(ctx); tun {
+		start = time.Now()
+	}
+	err = s.dialSlots.acquire(ctx)
+	if !start.IsZero() {
+		flowstats.DialSlot.Observe(time.Since(start))
+	}
+	if err != nil {
+		return nil, "", "", -1, err
 	}
 	s.counters.Dials.Add(1)
 	defer func() { s.dialSlots.release(); s.counters.Dials.Add(-1) }()

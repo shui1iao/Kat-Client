@@ -1,6 +1,31 @@
 //! Confirmed main-window projection; actions use its same apply/network paths.
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TunPhase { WaitingNetwork, Recovering, Starting, Stopping, CleanupPending, Error }
+
+// Native-only evidence; the WebView snapshot carries intent, not confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TunStatus {
+    pub intent: bool,
+    pub enabled: bool,
+    pub phase: Option<TunPhase>,
+}
+
+impl TunPhase {
+    fn title(self) -> &'static str {
+        match self {
+            Self::WaitingNetwork => "TUN 等待网络",
+            Self::Recovering => "TUN 恢复中",
+            Self::Starting => "TUN 启动中",
+            Self::Stopping => "TUN 关闭中",
+            Self::CleanupPending => "TUN 清理中",
+            Self::Error => "TUN 异常",
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
@@ -8,7 +33,10 @@ pub struct Snapshot {
     pub busy: bool,
     pub mode: String,
     pub system_proxy: bool,
+    // The command target follows intent, but a check mark requires actual takeover.
     pub tun: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun_phase: Option<TunPhase>,
     pub proxy_ready: bool,
     pub tun_ready: bool,
     pub groups: Vec<Group>,
@@ -232,6 +260,7 @@ impl Snapshot {
         self.mode == next.mode
             && self.system_proxy == next.system_proxy
             && self.tun == next.tun
+            && self.tun_phase == next.tun_phase
             && self.proxy_ready == next.proxy_ready
             && self.tun_ready == next.tun_ready
             && self.groups.len() == next.groups.len()
@@ -244,10 +273,10 @@ impl Snapshot {
     }
 
     pub fn menu(&self) -> Vec<Node> {
-        self.menu_with_busy(self.busy)
+        self.menu_with_busy(self.busy, false)
     }
 
-    fn menu_with_busy(&self, busy: bool) -> Vec<Node> {
+    fn menu_with_busy(&self, busy: bool, tun_enabled: bool) -> Vec<Node> {
         let enabled = self.ready && !busy;
         let current_mode = match self.mode.as_str() {
             "rule" => "规则",
@@ -366,9 +395,9 @@ impl Snapshot {
             ),
             Node::check(
                 "k3-tun",
-                "TUN",
-                enabled && self.tun_ready,
-                self.tun,
+                self.tun_phase.map_or("TUN", TunPhase::title),
+                enabled && self.tun_ready && self.tun_phase != Some(TunPhase::CleanupPending),
+                tun_enabled && self.tun_phase.is_none(),
                 Action::Tun { enabled: !self.tun },
             ),
             Node::sep(),
@@ -410,6 +439,7 @@ pub struct MenuState {
     delivery: u64,
     native_busy: bool,
     headless_busy: bool,
+    tun_enabled: bool,
 }
 
 impl Default for MenuState {
@@ -424,6 +454,7 @@ impl Default for MenuState {
             delivery: 0,
             native_busy: false,
             headless_busy: false,
+            tun_enabled: false,
         }
     }
 }
@@ -553,7 +584,7 @@ impl MenuState {
         }
     }
     pub fn nodes(&self) -> Vec<Node> {
-        self.snapshot.menu_with_busy(self.is_busy())
+        self.snapshot.menu_with_busy(self.is_busy(), self.tun_enabled)
     }
     pub fn theme(&mut self, theme: &'static str) {
         if self.theme != theme {
@@ -654,15 +685,45 @@ impl MenuState {
         Ok(Some((token, action)))
     }
 
+    // Merge before comparing revisions. A delayed WebView sync must not resurrect
+    // an old cleanup, nor let its temporary tun_ready=false latch the menu shut.
+    pub fn sync_with_tun(&mut self, mut snapshot: Snapshot, tun: TunStatus) {
+        if snapshot.tun_phase == Some(TunPhase::CleanupPending) {
+            snapshot.tun_ready = self.snapshot.tun_ready || tun.phase != Some(TunPhase::CleanupPending);
+        }
+        snapshot.tun = tun.intent;
+        snapshot.tun_phase = tun.phase;
+        if self.tun_enabled != tun.enabled {
+            self.tun_enabled = tun.enabled;
+            self.changed();
+        }
+        self.sync(snapshot);
+    }
+
+    pub fn set_tun_status(&mut self, tun: TunStatus) -> bool {
+        if self.snapshot.tun == tun.intent && self.snapshot.tun_phase == tun.phase
+            && self.tun_enabled == tun.enabled {
+            return false;
+        }
+        if self.snapshot.tun_phase == Some(TunPhase::CleanupPending)
+            && tun.phase != Some(TunPhase::CleanupPending) {
+            self.snapshot.tun_ready = true;
+        }
+        self.snapshot.tun = tun.intent;
+        self.snapshot.tun_phase = tun.phase;
+        self.tun_enabled = tun.enabled;
+        self.changed();
+        true
+    }
+
     pub fn apply_headless_result(&mut self, action: &Action) {
         let mut next = self.snapshot.clone();
         match action {
             Action::SystemProxy { enabled } => {
                 next.system_proxy = *enabled;
             }
-            Action::Tun { enabled } => {
-                next.tun = *enabled;
-            }
+            // Requests never establish a route. Only set_tun_status can do that.
+            Action::Tun { .. } => return,
             Action::Mode { mode } => {
                 next.mode = mode.clone();
             }
@@ -840,7 +901,10 @@ mod tests {
         s.mode = "global".into();
         s.system_proxy = true;
         s.tun = true;
-        let after = s.menu();
+        assert_eq!(s.menu()[4].checked, Some(false)); // intent alone is not proof
+        let mut state = MenuState::default();
+        state.sync_with_tun(s.clone(), TunStatus { intent: true, enabled: true, phase: None });
+        let after = state.nodes();
         assert_eq!(after[2].children[1].checked, Some(true));
         assert_eq!(after[3].checked, Some(true));
         assert_eq!(after[4].checked, Some(true));
@@ -851,6 +915,58 @@ mod tests {
         s.busy = true;
         assert_eq!(s.action("k3-mode-rule"), None);
         assert_eq!(s.action("k3-tun"), None);
+    }
+
+    #[test]
+    fn tun_target_uses_intent_but_only_confirmed_takeover_is_checked() {
+        let mut state = MenuState::default();
+        state.sync(fixture());
+        state.apply_headless_result(&Action::Tun { enabled: true });
+        assert_eq!(state.nodes()[4].checked, Some(false));
+        for (intent, enabled, phase) in [
+            (true, false, Some(TunPhase::WaitingNetwork)),
+            (true, false, Some(TunPhase::Recovering)),
+            (true, false, None),
+            (true, true, None),
+            (false, true, None),
+            (false, false, Some(TunPhase::Error)),
+        ] {
+            let status = TunStatus { intent, enabled, phase };
+            state.set_tun_status(status);
+            let revision = state.revision();
+            assert!(!state.set_tun_status(status));
+            assert_eq!(revision, state.revision());
+            let tun = &state.nodes()[4];
+            assert_eq!(tun.action, Some(Action::Tun { enabled: !intent }));
+            assert_eq!(tun.checked, Some(enabled));
+        }
+    }
+
+    #[test]
+    fn delayed_webview_snapshot_cannot_relock_or_resurrect_tun() {
+        let mut state = MenuState::default();
+        let pending = TunStatus { intent: false, enabled: false, phase: Some(TunPhase::CleanupPending) };
+        let off = TunStatus { phase: None, ..pending };
+        let mut delayed = fixture();
+        delayed.tun_phase = pending.phase;
+        delayed.tun_ready = false;
+        state.sync_with_tun(delayed.clone(), pending);
+        assert!(!state.nodes()[4].enabled);
+        assert!(state.set_tun_status(off));
+        assert!(state.nodes()[4].enabled);
+        let revision = state.revision();
+        state.sync_with_tun(delayed, off);
+        let mut old_on = fixture();
+        old_on.tun = true;
+        state.sync_with_tun(old_on, off);
+        assert_eq!(revision, state.revision());
+        assert_eq!(state.nodes()[4].checked, Some(false));
+        assert_eq!(state.nodes()[4].action, Some(Action::Tun { enabled: true }));
+        assert!(state.nodes()[4].enabled);
+        let mut not_ready = fixture();
+        not_ready.tun_ready = false;
+        state.sync_with_tun(not_ready, off);
+        assert!(!state.nodes()[4].enabled);
     }
 
     #[test]
@@ -1115,6 +1231,7 @@ mod tray_destroy_headless_tests {
             mode: "rule".into(),
             system_proxy: false,
             tun: false,
+            tun_phase: None,
             proxy_ready: true,
             tun_ready: true,
             groups: vec![Group {
@@ -1201,6 +1318,7 @@ mod tray_destroy_headless_tests {
             mode: "rule".into(),
             system_proxy: false,
             tun: false,
+            tun_phase: None,
             proxy_ready: true,
             tun_ready: true,
             groups: vec![Group {

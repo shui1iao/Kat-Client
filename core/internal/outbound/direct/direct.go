@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/outbound"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
 )
@@ -71,9 +72,8 @@ var ErrIPv6Disabled = errors.New("ipv6_disabled")
 var ErrBlocked = errors.New("direct: destination address not allowed")
 
 var (
-	errZeroPort   = errors.New("direct: zero destination port")
-	errNoAddress  = errors.New("direct: no usable address")
-	errDialFailed = errors.New("direct: all candidate addresses failed")
+	errZeroPort  = errors.New("direct: zero destination port")
+	errNoAddress = errors.New("direct: no usable address")
 )
 
 func (d *Outbound) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -112,7 +112,7 @@ func (d *Outbound) resolve(ctx context.Context, host string) ([]netip.Addr, erro
 	return out, nil
 }
 
-// DialTCP resolves dst (when it is a name) and dials the candidates in order.
+// DialTCP resolves dst once, then staggers eligible sockets within one budget.
 func (d *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, error) {
 	started := time.Now()
 	if dst.Port == 0 {
@@ -144,33 +144,19 @@ func (d *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, er
 		ips = allowed
 	}
 	outbound.ObserveDial(ctx, ips, netip.Addr{})
-	var last error
-	for _, ip := range ips {
-		if d.o.BlockTCP != nil && d.o.BlockTCP(ctx, netip.AddrPortFrom(ip, dst.Port)) {
-			last = ErrBlocked
-			continue
-		}
-		dial := (&net.Dialer{ControlContext: d.o.Control}).DialContext
-		if d.o.DialContext != nil {
-			dial = d.o.DialContext
-		}
-		dialStart := time.Now()
-		c, e := dial(ctx, "tcp", netip.AddrPortFrom(ip, dst.Port).String())
-		if e == nil {
-			outbound.ObserveTiming(ctx, outbound.StageDial, time.Since(dialStart))
-			outbound.ObserveDial(ctx, ips, ip)
-			return c, nil
-		}
-		outbound.ReportError(ctx, "direct", "connect", e, started)
-		last = e
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	dial := d.o.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{ControlContext: d.o.Control}).DialContext
 	}
-	if last == nil {
-		last = errDialFailed
+	dialStart := time.Now()
+	c, ip, e := DialCandidates(ctx, ips, dst.Port, dial, d.o.BlockTCP, func(err error) {
+		outbound.ReportError(ctx, "direct", "connect", err, started)
+	})
+	if e == nil {
+		outbound.ObserveTiming(ctx, outbound.StageDial, time.Since(dialStart))
+		outbound.ObserveDial(ctx, ips, ip)
 	}
-	return nil, last
+	return c, e
 }
 
 // ListenPacket returns a PacketConn that can send to IPv4 and IPv6 targets.
@@ -258,9 +244,10 @@ func releaseDirectUDP(bp *[]byte) {
 }
 
 type datagram struct {
-	b   []byte
-	bp  *[]byte
-	src netip.AddrPort
+	queuedAt time.Duration
+	b        []byte
+	bp       *[]byte
+	src      netip.AddrPort
 }
 
 type packetConn struct {
@@ -413,17 +400,25 @@ func (p *packetConn) enqueue(payload []byte, src netip.AddrPort) bool {
 	p.mu.Lock()
 	if p.eif && n > maxEIFQueuedBytes-p.queuedBytes {
 		p.mu.Unlock()
+		flowstats.ReplyDrop.Add(1)
 		return false
 	}
 	p.queuedBytes += n
 	p.mu.Unlock()
 	b, bp := acquireDirectUDP(n)
 	copy(b, payload)
+	g := datagram{b: b, bp: bp, src: src}
+	if p.eif {
+		g.queuedAt = flowstats.Stamp()
+	}
 	select {
-	case p.in <- datagram{b: b, bp: bp, src: src}:
+	case p.in <- g:
 		return true
 	case <-p.closed:
 	default:
+		if p.eif {
+			flowstats.ReplyDrop.Add(1)
+		}
 	}
 	releaseDirectUDP(bp)
 	p.mu.Lock()
@@ -433,6 +428,9 @@ func (p *packetConn) enqueue(payload []byte, src netip.AddrPort) bool {
 }
 
 func (p *packetConn) deliverDatagram(b []byte, g datagram) (int, outbound.Addr, error) {
+	if p.eif {
+		flowstats.ReplyQueue.Observe(flowstats.Stamp() - g.queuedAt)
+	}
 	p.mu.Lock()
 	p.queuedBytes -= len(g.b)
 	p.mu.Unlock()

@@ -29,30 +29,21 @@ func unwrapTCPConn(c net.Conn) *net.TCPConn {
 	return nil
 }
 
-func tcpConnProgress(c net.Conn) (uint64, bool) {
+func tcpConnProgress(c net.Conn) (received, acked uint64, ok bool) {
 	tc := unwrapTCPConn(c)
 	if tc == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	rc, err := tc.SyscallConn()
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	var info *unix.TCPInfo
 	var gerr error
 	if err := rc.Control(func(fd uintptr) {
 		info, gerr = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
 	}); err != nil || gerr != nil || info == nil {
-		return 0, false
+		return 0, 0, false
 	}
-	return info.Bytes_received + info.Bytes_acked, true
-}
-
-func tcpPairProgress(a, b net.Conn) (uint64, bool) {
-	pa, oka := tcpConnProgress(a)
-	pb, okb := tcpConnProgress(b)
-	if !oka && !okb {
-		return 0, false
-	}
-	return pa + pb, true
+	return info.Bytes_received, info.Bytes_acked, true
 }

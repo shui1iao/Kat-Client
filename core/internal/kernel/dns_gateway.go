@@ -29,6 +29,7 @@ type dnsTTLSlot struct {
 }
 
 type dnsWireEntry struct {
+	policy         dnsWirePolicy
 	wire           []byte
 	ttlSlots       []dnsTTLSlot
 	server         string
@@ -381,13 +382,16 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 	}
 	qType = dnsTypeString(q.Type)
 
-	if fastOK && pol == nil && !(q.Type == dnsmessage.TypeAAAA && r.disableIPv6) && len(r.hosts) == 0 && len(r.rules) == 0 && r.local == nil && r.eventSink == nil {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if fastOK && pol == nil && !isDNSNoProxy(ctx) && !isBootstrapDNS(ctx) && !(q.Type == dnsmessage.TypeAAAA && r.disableIPv6) && len(r.hosts) == 0 && len(r.rules) == 0 && r.local == nil && r.eventSink == nil {
 		now := r.now()
 		r.mu.Lock()
 		entry, hit := r.wireCache[string(wire[2:])]
 		r.mu.Unlock()
-		if hit && entry.epoch == epoch && epoch == r.dnsEpoch() && entry.expires.After(now) {
-			if out, ok := buildAgedWireReply(r, entry, m, now, epoch, ednsLimit, hasOPT, tcp, hostScope, &eventWire); ok {
+		if hit && entry.policy == (dnsWirePolicy{}) && entry.epoch == epoch && epoch == r.dnsEpoch() && entry.expires.After(now) {
+			if out, ok := buildWireReply(r, entry, m, now, epoch, ednsLimit, hasOPT, tcp, hostScope, &eventWire, true); ok {
 				if out == nil {
 					return nil, context.Canceled
 				}
@@ -486,31 +490,6 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 		defer cancelTotal()
 	}
 
-	// One bounded worker per admitted connection/association; never per packet.
-	select {
-	case p.slots <- struct{}{}:
-	case <-totalCtx.Done():
-		return nil, totalCtx.Err()
-	}
-	defer func() { <-p.slots }()
-
-	now := p.now()
-	p.mu.Lock()
-	startClearSeq := p.clearSeq
-	entry, hit := p.wireCache[string(wire[2:])]
-	p.mu.Unlock()
-	if hit && entry.epoch == epoch && epoch == r.dnsEpoch() && entry.expires.After(now) {
-		if out, ok := buildAgedWireReply(r, entry, m, now, epoch, ednsLimit, hasOPT, tcp, hostScope, &eventWire); ok {
-			if out == nil {
-				return nil, context.Canceled
-			}
-			cacheHit = true
-			usedServer = entry.server
-			return out, nil
-		}
-	}
-	key := string(wire[2:])
-
 	staticProxy := ""
 	if pol != nil && pol.server != nil {
 		s := pol.server
@@ -519,6 +498,32 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 		}
 	}
 
+	// Select the effective resolver and permission boundary before either
+	// sharing an upstream operation or serving an answer without an I/O slot.
+	policy := dnsWirePolicy{controlled: pol != nil, staticProxy: staticProxy, noProxy: isDNSNoProxy(ctx) || isBootstrapDNS(ctx)}
+	key := dnsWireFlightKey{wire: string(wire[2:]), policy: policy, epoch: epoch, seq: p.currentClearSeq()}
+	entry, hit, err := p.wireLookup(totalCtx, key, wire, func(worker context.Context, request []byte, flight *dnsWireFlight) (dnsWireEntry, error) {
+		return r.exchangeGateway(worker, p, pol, key, flight, request, m, q, name)
+	})
+	if err != nil {
+		return nil, err
+	}
+	cacheHit, usedServer = hit, entry.server
+	out, ok := buildWireReply(r, entry, m, p.now(), epoch, ednsLimit, hasOPT, tcp, hostScope, &eventWire, hit)
+	if !ok {
+		return nil, errDNS
+	}
+	if out == nil {
+		return nil, context.Canceled
+	}
+	return out, nil
+}
+
+// exchangeGateway produces the full, OPT-free reply. Only the caller owns its
+// ID, transport framing, EDNS size, event and host-map scope.
+func (r *internalDNS) exchangeGateway(ctx context.Context, p *internalDNS, pol *clientGatewayPolicy, key dnsWireFlightKey, flight *dnsWireFlight, wire []byte, m dnsmessage.Message, q dnsmessage.Question, name string) (dnsWireEntry, error) {
+	started := time.Now()
+	staticProxy := key.policy.staticProxy
 	upstreams := append([]*dnsUpstream(nil), p.upstreams...)
 	// Preserve the existing custom -> physical/system fallback chain. No public
 	// resolver is invented for system-only clients, and selected rule chains do
@@ -536,19 +541,12 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 		}
 	}
 
-	totalDeadline, _ := totalCtx.Deadline()
-	localDeadline := totalDeadline
-	if staticProxy != "" {
-		rem := time.Until(totalDeadline)
-		if rem > 0 {
-			// Reserve 60% of the total budget for protected proxy TCP fallback when local hangs;
-			// fast local negative/blackhole answers immediately release the unused share.
-			localSub := (rem * 2) / 5
-			if localSub <= 0 {
-				localSub = rem / 2
-			}
-			localDeadline = time.Now().Add(localSub)
+	localDeadline := func(end time.Time) time.Time {
+		if staticProxy != "" {
+			// Reserve 60% for protected proxy TCP fallback when local hangs.
+			return started.Add(end.Sub(started) * 2 / 5)
 		}
+		return end
 	}
 
 	attempts := len(upstreams)
@@ -563,11 +561,24 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 	hasLastOther := false
 
 	for i := 0; i < attempts; i++ {
-		remaining := time.Until(localDeadline)
-		if remaining <= 0 || ctx.Err() == context.Canceled {
+		stepStart := time.Now()
+		last := i+1 == attempts && staticProxy == ""
+		initial := flight.deadline(last)
+		if !stepStart.Before(localDeadline(initial)) || ctx.Err() != nil {
+			flight.timedOut(initial.UnixNano())
 			break
 		}
-		attempt, cancel := context.WithTimeout(totalCtx, remaining/time.Duration(attempts-i))
+		// Preserve the split for earlier attempts. In the final ordinary step
+		// the last departing waiter cancels the operation, not the first caller,
+		// unless an earlier step was already cut short.
+		attempt := ctx
+		cancel := func() {}
+		if !last || flight.exhausted.Load() > 0 {
+			left := time.Duration(attempts - i)
+			attempt, cancel = p.wireStep(ctx, flight, last, func(dl time.Time) time.Time {
+				return stepStart.Add(localDeadline(dl).Sub(stepStart) / left)
+			})
+		}
 		var b []byte
 		var e error
 		curSrv := "system"
@@ -575,7 +586,19 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 			curSrv = upstreams[i].ep.label()
 			b, e = upstreams[i].rawQuery(attempt, wire, q, m.ID)
 		} else {
-			b, e = p.systemQuery(attempt, wire)
+			// Physical owners split a concrete deadline. Give them the
+			// worker's local ceiling, not a departing caller's deadline;
+			// the live 40% sub-budget is enforced by wireStep above.
+			if hard, ok := ctx.Deadline(); staticProxy != "" && ok {
+				local, stop := context.WithDeadline(attempt, localDeadline(hard))
+				b, e = p.systemQuery(local, wire)
+				if e != nil && !time.Now().Before(localDeadline(hard)) {
+					flight.timedOut(hard.UnixNano())
+				}
+				stop()
+			} else {
+				b, e = p.systemQuery(attempt, wire)
+			}
 			p.observeError(ctx, "dns_exchange", "system", e, started)
 		}
 		cancel()
@@ -583,7 +606,7 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 			continue
 		}
 		var answer dnsmessage.Message
-		if answer.Unpack(b) != nil {
+		if answer.Unpack(b) != nil || !matchesWireReply(answer, m.ID, q) {
 			continue
 		}
 		if answer.RCode == dnsmessage.RCodeSuccess || answer.RCode == dnsmessage.RCodeNameError {
@@ -605,16 +628,18 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 	}
 
 	fallbackSucceeded := false
+	needFallback := false
 	if pol != nil && pol.server != nil {
 		s := pol.server
-		if staticProxy != "" && ctx.Err() != context.Canceled {
-			needFallback := !gotAnswer ||
+		if staticProxy != "" && ctx.Err() == nil {
+			needFallback = !gotAnswer ||
 				replyHasBlackholeIP(rawMsg) ||
 				rawMsg.RCode == dnsmessage.RCodeNameError ||
 				rawMsg.RCode == dnsmessage.RCodeRefused ||
 				rawMsg.RCode == dnsmessage.RCodeServerFailure
-			if needFallback && totalCtx.Err() == nil {
-				if _, cleanMsg, srv, ok := s.fallbackProxyTCPDNS(totalCtx, staticProxy, m, q, wire); ok {
+			if needFallback {
+				_, cleanMsg, srv, ok := s.fallbackProxyTCPDNS(ctx, p, flight, staticProxy, m, q, wire)
+				if ok {
 					rawMsg = cleanMsg
 					rawSrv = "TCP " + srv
 					gotAnswer = true
@@ -622,30 +647,26 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 				}
 			}
 			if !fallbackSucceeded && gotAnswer && replySectionsHaveFakeIP(rawMsg) {
-				return nil, errFakeIP
+				return dnsWireEntry{}, errFakeIP
 			}
 		} else if gotAnswer && replySectionsHaveFakeIP(rawMsg) {
 			// Enforce legacy synthetic pool rejection on protected/explicit custom DNS,
 			// while preserving approved local system answers for ordinary/direct/LAN names.
 			if r.protected || (s.cfg.clientDNS != nil && explicitDNSRoot(s.cfg.clientDNS.Source)) || p != r {
-				return nil, errFakeIP
+				return dnsWireEntry{}, errFakeIP
 			}
 		}
 	}
 
-	if !gotAnswer {
-		if epoch != p.dnsEpoch() || ctx.Err() == context.Canceled {
-			return nil, context.Canceled
-		}
-		reply.RCode = dnsmessage.RCodeServerFailure
-		cleanFail, _ := reply.Pack()
-		eventWire = cleanFail
-		applyResponseEDNS(&reply, hasOPT)
-		b, e := reply.Pack()
-		return dnsDownstreamWithEDNS(m, b, tcp, ednsLimit, hasOPT), e
+	if fallbackSucceeded || (gotPrimary && !needFallback) {
+		flight.exhausted.Store(0) // valid positive or terminal negative; never replay
+	} else if hard, ok := ctx.Deadline(); ok && !time.Now().Before(hard) {
+		// A socket deadline can fire just before the context timer.
+		flight.timedOut(hard.UnixNano())
 	}
-
-	usedServer = rawSrv
+	if !gotAnswer {
+		rawMsg = dnsGatewayReply(m, dnsmessage.RCodeServerFailure)
+	}
 	// The local-name exception applies to the reply as well as the query.
 	// In particular, retain service bindings and ALPN from a LAN resolver.
 	if pol != nil && pol.server != nil && !localDNSName(name) && stripECHRecords(&rawMsg) {
@@ -655,82 +676,49 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 
 	cleanBytes, packErr := rawMsg.Pack()
 	if packErr != nil {
-		return nil, packErr
+		return dnsWireEntry{}, packErr
 	}
-	eventWire = cleanBytes
-
-	ttl := minWireTTL(rawMsg)
-	cacheable := epoch == p.dnsEpoch() &&
-		ctx.Err() == nil &&
-		p.capacity > 0 &&
-		ttl > 0 &&
-		!rawMsg.Truncated &&
-		rawMsg.RCode == dnsmessage.RCodeSuccess &&
-		len(rawMsg.Answers) > 0 &&
-		(pol == nil || !replyHasBlackholeIP(rawMsg))
-	if cacheable {
-		nowStore := p.now()
-		p.mu.Lock()
-		if p.clearSeq == startClearSeq {
-			if _, exists := p.wireCache[key]; !exists && len(p.wireCache) >= p.capacity {
-				var oldestKey string
-				var oldestAdded time.Time
-				for k, v := range p.wireCache {
-					if v.epoch != epoch || !v.expires.After(nowStore) {
-						delete(p.wireCache, k)
-						continue
-					}
-					if oldestKey == "" || v.added.Before(oldestAdded) {
-						oldestKey = k
-						oldestAdded = v.added
-					}
-				}
-				if len(p.wireCache) >= p.capacity && oldestKey != "" {
-					delete(p.wireCache, oldestKey)
-				}
-			}
-			storedWire := bytes.Clone(cleanBytes)
-			slots, _ := scanDNSTTLSlotsInto(storedWire, nil)
-			if slots == nil {
-				slots = []dnsTTLSlot{}
-			}
-			p.wireCache[key] = dnsWireEntry{
-				wire:     storedWire,
-				ttlSlots: slots,
-				server:   usedServer,
-				added:    nowStore,
-				expires:  nowStore.Add(time.Duration(ttl) * time.Second),
-				epoch:    epoch,
+	entry := dnsWireEntry{wire: cleanBytes, server: rawSrv, policy: key.policy, epoch: key.epoch, added: p.now()}
+	// The validated fallback can be alias-only NODATA. Its CNAME TTL
+	// is not a positive lifetime for the requested family.
+	positive := len(rawMsg.Answers) > 0
+	if fallbackSucceeded {
+		positive = false
+		for _, rr := range rawMsg.Answers {
+			if rr.Header.Type == q.Type {
+				positive = true
+				break
 			}
 		}
-		p.mu.Unlock()
 	}
-
-	if epoch != p.dnsEpoch() || ctx.Err() == context.Canceled {
-		return nil, context.Canceled
+	if ttl := minWireTTL(rawMsg); p.capacity > 0 && ttl > 0 && !rawMsg.Truncated &&
+		rawMsg.RCode == dnsmessage.RCodeSuccess && positive &&
+		(pol == nil || !replyHasBlackholeIP(rawMsg)) {
+		if slots, valid := scanDNSTTLSlotsInto(cleanBytes, nil); valid {
+			entry.ttlSlots = slots
+			entry.expires = entry.added.Add(time.Duration(ttl) * time.Second)
+		}
 	}
-	r.recordHostWire(cleanBytes, 0, false, hostScope)
-
-	applyResponseEDNS(&rawMsg, hasOPT)
-	wireOut, packErr := rawMsg.Pack()
-	if packErr != nil {
-		return nil, packErr
-	}
-	return dnsDownstreamWithEDNS(m, wireOut, tcp, ednsLimit, hasOPT), nil
+	return entry, nil
 }
 
-func buildAgedWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message, now time.Time, epoch uint64, ednsLimit int, hasOPT, tcp bool, hostScope dnsHostScope, eventWire *[]byte) ([]byte, bool) {
+func buildWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message, now time.Time, epoch uint64, ednsLimit int, hasOPT, tcp bool, hostScope dnsHostScope, eventWire *[]byte, fromCache bool) ([]byte, bool) {
 	var stackSlots [16]dnsTTLSlot
-	slots := entry.ttlSlots
-	validWire := slots != nil
-	if !validWire {
-		slots, validWire = scanDNSTTLSlotsInto(entry.wire, stackSlots[:0])
+	var slots []dnsTTLSlot
+	var rem time.Duration
+	var age uint32
+	if fromCache {
+		slots = entry.ttlSlots
+		if slots == nil {
+			var valid bool
+			slots, valid = scanDNSTTLSlotsInto(entry.wire, stackSlots[:0])
+			if !valid {
+				return nil, false
+			}
+		}
+		rem = entry.expires.Sub(now)
+		age = uint32(now.Sub(entry.added) / time.Second)
 	}
-	if !validWire {
-		return nil, false
-	}
-	rem := entry.expires.Sub(now)
-	age := uint32(now.Sub(entry.added) / time.Second)
 	extra := 0
 	if hasOPT {
 		extra = len(ednsOPTRRWire)
@@ -748,7 +736,7 @@ func buildAgedWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message
 	if epoch != r.dnsEpoch() {
 		return nil, true
 	}
-	r.recordHostWire(out, rem, true, hostScope)
+	r.recordHostWire(out, rem, fromCache, hostScope)
 	if hasOPT {
 		if r.eventSink != nil {
 			*eventWire = bytes.Clone(out)
@@ -961,6 +949,21 @@ func (s *Server) ClearDNSCache(closeIdle ...bool) (int, error) {
 	return count, nil
 }
 
+func dnsTimeoutReply(wire []byte, tcp bool) []byte {
+	query, err := dnsRequest(wire)
+	if err != nil {
+		return nil
+	}
+	reply := dnsGatewayReply(query, dnsmessage.RCodeServerFailure)
+	limit, opt := queryEDNS(query)
+	applyResponseEDNS(&reply, opt)
+	b, err := reply.Pack()
+	if err != nil {
+		return nil
+	}
+	return dnsDownstreamWithEDNS(query, b, tcp, limit, opt)
+}
+
 // Resolve each query against the current generation: Windows may retain a DNS
 // TCP connection/UDP association across ordinary document changes.
 func (s *Server) answerDNS(ctx context.Context, wire []byte, tcp bool) ([]byte, error) {
@@ -970,6 +973,13 @@ func (s *Server) answerDNS(ctx context.Context, wire []byte, tcp bool) ([]byte, 
 	}
 	defer g.unref()
 	reply, err := g.answerClientDNS(ctx, wire, tcp)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() != context.Canceled {
+		// The query ran out of its own time; the transport is fine. Say so,
+		// rather than drop it: a TCP client keeps its connection.
+		if failed := dnsTimeoutReply(wire, tcp); failed != nil {
+			return failed, nil
+		}
+	}
 	if err == nil {
 		if g.rt != nil && g.rt.icmp != nil {
 			g.rt.icmp.noteDNSWire(reply)
@@ -1186,20 +1196,131 @@ func queryProxyTCPDNSOnce(ctx context.Context, dial func(context.Context, string
 	if _, err := io.ReadFull(c, resp); err != nil {
 		return nil, dnsmessage.Message{}, false
 	}
-	if _, err := validWireReply(resp, query.ID, q); err != nil {
-		return nil, dnsmessage.Message{}, false
-	}
-	var parsed dnsmessage.Message
-	if parsed.Unpack(resp) != nil || replyHasBlackholeIP(parsed) {
-		return nil, dnsmessage.Message{}, false
-	}
-	if parsed.RCode != dnsmessage.RCodeSuccess || len(parsed.Answers) == 0 {
+	parsed, ok := proxyDNSReply(resp, query.ID, q)
+	if !ok {
 		return nil, dnsmessage.Message{}, false
 	}
 	return resp, parsed, true
 }
 
-func (s *Server) fallbackProxyTCPDNS(ctx context.Context, proxyOutbound string, query dnsmessage.Message, q dnsmessage.Question, wire []byte) ([]byte, dnsmessage.Message, string, bool) {
+// Check the original transaction before publishing it to callers with other IDs.
+func matchesWireReply(m dnsmessage.Message, id uint16, q dnsmessage.Question) bool {
+	if !m.Response || m.Truncated || m.OpCode != 0 || m.ID != id || len(m.Questions) != 1 {
+		return false
+	}
+	got := m.Questions[0]
+	return got.Type == q.Type && got.Class == q.Class && strings.EqualFold(got.Name.String(), q.Name.String())
+}
+
+// An empty family is not an absent name. Accept a proved NODATA, not a
+// referral or arbitrary empty success, in place of a suspect local NXDOMAIN.
+// A signed zone adds one or more of these beside each CNAME.
+const typeRRSIG = dnsmessage.Type(46)
+
+func proxyDNSReply(wire []byte, id uint16, q dnsmessage.Question) (dnsmessage.Message, bool) {
+	var m dnsmessage.Message
+	if m.Unpack(wire) != nil || !matchesWireReply(m, id, q) ||
+		m.RCode != dnsmessage.RCodeSuccess || replyHasBlackholeIP(m) ||
+		q.Class != dnsmessage.ClassINET || (q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA) {
+		return m, false
+	}
+	opt := false
+	for _, rr := range m.Additionals {
+		if rr.Header.Type == dnsmessage.TypeOPT {
+			// An extended error or unsupported EDNS version is not NOERROR.
+			if opt || rr.Header.Name.String() != "." || rr.Header.TTL>>16 != 0 {
+				return m, false
+			}
+			opt = true
+		}
+	}
+	// Unpack decodes fixed-format bodies from the packet, not a slice
+	// limited by each RDLENGTH. Check the actual RR boundaries too.
+	slots, ok := scanDNSTTLSlotsInto(wire, nil)
+	if !ok {
+		return m, false
+	}
+	for _, slot := range slots {
+		off := int(slot.off)
+		n := int(binary.BigEndian.Uint16(wire[off+4:]))
+		switch dnsmessage.Type(binary.BigEndian.Uint16(wire[off-4:])) {
+		case dnsmessage.TypeA:
+			if n != 4 {
+				return m, false
+			}
+		case dnsmessage.TypeAAAA:
+			if n != 16 {
+				return m, false
+			}
+		case dnsmessage.TypeCNAME:
+			if end, ok := skipDNSWireName(wire, off+6); !ok || end != off+6+n {
+				return m, false
+			}
+		case dnsmessage.TypeSOA:
+			end, ok := skipDNSWireName(wire, off+6)
+			if !ok {
+				return m, false
+			}
+			if end, ok = skipDNSWireName(wire, end); !ok || end+20 != off+6+n {
+				return m, false
+			}
+		}
+	}
+	a, err := linkedDNSAnswer(m, q, len(m.Answers))
+	if err != nil {
+		return m, false
+	}
+	if len(a.ips) != 0 {
+		return m, true
+	}
+	// A negative may have CNAME answers, but every answer must belong
+	// to the validated chain. Only the terminal zone can prove NODATA.
+	owners := make(map[string]bool, a.aliases)
+	for _, rr := range m.Answers {
+		name, err := dnsName(rr.Header.Name.String())
+		if err != nil {
+			return m, false
+		}
+		if rr.Header.Type == dnsmessage.TypeCNAME {
+			owners[name] = true
+		}
+	}
+	signatures := 0
+	for _, rr := range m.Answers {
+		if name, _ := dnsName(rr.Header.Name.String()); rr.Header.Type == typeRRSIG && owners[name] {
+			signatures++
+		}
+	}
+	if a.aliases+signatures != len(m.Answers) {
+		return m, false
+	}
+	name, err := dnsName(a.terminal)
+	if err != nil {
+		return m, false
+	}
+	proved := false
+	for _, rr := range m.Authorities {
+		if rr.Header.Type != dnsmessage.TypeSOA {
+			continue
+		}
+		soa, ok := rr.Body.(*dnsmessage.SOAResource)
+		zone, err := dnsName(rr.Header.Name.String())
+		if proved || !ok || rr.Header.Class != dnsmessage.ClassINET || err != nil ||
+			(name != zone && !strings.HasSuffix(name, "."+zone)) {
+			return m, false
+		}
+		if _, err = dnsName(soa.NS.String()); err != nil {
+			return m, false
+		}
+		if _, err = dnsName(soa.MBox.String()); err != nil {
+			return m, false
+		}
+		proved = true
+	}
+	return m, proved
+}
+
+func (s *Server) fallbackProxyTCPDNS(ctx context.Context, p *internalDNS, flight *dnsWireFlight, proxyOutbound string, query dnsmessage.Message, q dnsmessage.Question, wire []byte) ([]byte, dnsmessage.Message, string, bool) {
 	if s == nil || s.rt == nil || len(wire) < 12 || proxyOutbound == "" || proxyOutbound == "direct" || proxyOutbound == "reject" {
 		return nil, dnsmessage.Message{}, "", false
 	}
@@ -1207,22 +1328,21 @@ func (s *Server) fallbackProxyTCPDNS(ctx context.Context, proxyOutbound string, 
 	if err != nil {
 		return nil, dnsmessage.Message{}, "", false
 	}
-	qctx := ctx
-	if _, has := ctx.Deadline(); !has {
-		var cancel context.CancelFunc
-		qctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-	}
 	// Mark fallback dials as protected DNS so any group resolving to a direct
 	// leaf fails closed inside clientDirect.selectRole instead of leaking plaintext DNS.
-	qctx = context.WithValue(qctx, protectedDNSKey{}, true)
-	deadline, _ := qctx.Deadline()
+	qctx := context.WithValue(ctx, protectedDNSKey{}, true)
 	for i, srv := range proxyFallbackDNSServers {
-		rem := time.Until(deadline)
-		if rem <= 0 || qctx.Err() != nil {
+		start := time.Now()
+		last := i+1 == len(proxyFallbackDNSServers)
+		end := flight.deadline(last)
+		if !start.Before(end) || qctx.Err() != nil {
+			flight.timedOut(end.UnixNano())
 			break
 		}
-		actx, stop := context.WithTimeout(qctx, rem/time.Duration(len(proxyFallbackDNSServers)-i))
+		left := time.Duration(len(proxyFallbackDNSServers) - i)
+		actx, stop := p.wireStep(qctx, flight, last, func(dl time.Time) time.Time {
+			return start.Add(dl.Sub(start) / left)
+		})
 		resp, parsed, ok := queryProxyTCPDNSOnce(actx, dial, srv, query, q, wire)
 		stop()
 		if ok {

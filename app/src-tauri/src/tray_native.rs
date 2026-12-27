@@ -3407,6 +3407,7 @@ mod tests {
             mode: "rule".into(),
             system_proxy: true,
             tun: false,
+            tun_phase: None,
             proxy_ready: true,
             tun_ready: true,
             http_port: Some(7890),

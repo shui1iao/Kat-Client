@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shui1iao/Kat/internal/flowstats"
 )
 
 // DatagramConn preserves each real destination and permits EIF return sources.
@@ -59,17 +61,30 @@ type sourceConn struct {
 	first           netip.AddrPort
 	lastActive      atomic.Int64
 	quotaHandedOver bool
-	mu              sync.Mutex
-	queue           chan udpMessage
-	closed          chan struct{}
-	changed         chan struct{}
-	deadline        time.Time
-	waiters         int
-	once            sync.Once
+	// A source is transferable only after every admitted datagram has
+	// completed a literal, same-family direct write. A proxy, DNS query,
+	// failed write or queued packet conservatively forces a full drain.
+	admitted   uint64 // Runtime.mu
+	directDone atomic.Uint64
+	carry      bool          // Runtime.mu
+	retired    chan struct{} // closed by release, not source Close
+	mu         sync.Mutex
+	queue      chan udpMessage
+	closed     chan struct{}
+	changed    chan struct{}
+	deadline   time.Time
+	waiters    int
+	once       sync.Once
 }
 
 const udpQueuedByteLimit = 8 << 20
 const udpSourceQueueSize = 512
+
+// Count queue capacity refusals, not malformed traffic or lifecycle fences.
+func (r *Runtime) dropUDPIngress() {
+	r.dropped.Add(1)
+	flowstats.IngressDrop.Add(1)
+}
 
 func (r *Runtime) handleUDP(pkt ipPacket) {
 	if len(pkt.payload) < 8 || len(pkt.payload)-8 > 65527 {
@@ -137,7 +152,7 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 		return
 	}
 	if r.udpQueuedBytes+int64(n) > udpQueuedByteLimit {
-		r.dropped.Add(1)
+		r.dropUDPIngress()
 		r.mu.Unlock()
 		return
 	}
@@ -158,7 +173,7 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 				}
 			}
 			if evictedVictim == nil {
-				r.dropped.Add(1)
+				r.dropUDPIngress()
 				r.mu.Unlock()
 				return
 			}
@@ -210,10 +225,11 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 	}
 	select {
 	case c.queue <- msg:
+		c.admitted++
 		r.udpQueuedBytes += int64(n)
 	default:
 		releaseUDPPooled(msg.pooled)
-		r.dropped.Add(1)
+		r.dropUDPIngress()
 	}
 	r.mu.Unlock()
 	if evictedVictim != nil {
@@ -333,37 +349,7 @@ func (c *sourceConn) Read(b []byte) (int, error)  { n, _, e := c.ReadDatagram(b)
 func (c *sourceConn) Write(b []byte) (int, error) { return c.WriteFrom(b, c.first) }
 
 func (c *sourceConn) WriteFrom(b []byte, peer netip.AddrPort) (int, error) {
-	// Serialize BEFORE encoding: at most one large reply/fragment set is held
-	// by the device writer, and admission is rechecked after the wait.
-	c.r.writeMu.Lock()
-	defer c.r.writeMu.Unlock()
-	c.r.mu.Lock()
-	valid := c.currentLocked()
-	c.r.mu.Unlock()
-	select {
-	case <-c.closed:
-		return 0, net.ErrClosed
-	default:
-	}
-	if !valid {
-		return 0, net.ErrClosed
-	}
-	c.lastActive.Store(time.Now().UnixNano())
-	packets, e := UDPReply(peer, c.key.source, b, c.r.packetID.Add(1))
-	if e != nil {
-		return 0, e
-	}
-	for _, p := range packets {
-		if e = c.r.cfg.Device.WritePacket(p); e != nil {
-			if isWintunRingFull(e) {
-				c.r.dropped.Add(1)
-				return 0, e
-			}
-			c.r.fatal("TUN_DEVICE_WRITE_FAILED", e)
-			return 0, e
-		}
-	}
-	return len(b), nil
+	return c.WriteFromGuarded(b, peer, nil)
 }
 
 func (c *sourceConn) Close() error {

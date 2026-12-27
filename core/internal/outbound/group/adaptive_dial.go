@@ -49,9 +49,6 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	if e := g.awaitFirst(ctx); e != nil {
-		return nil, e
-	}
 	key := siteKey(dst.Host, dst.Port, "tcp")
 	if isProbe(ctx) {
 		key = ""

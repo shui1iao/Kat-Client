@@ -188,18 +188,19 @@ func (g *autoGroup) acceptSamplesLocked(results []ProbeSample) {
 			if r.At.IsZero() || (!s.probeAt.IsZero() && !r.At.After(s.probeAt)) {
 				break
 			}
+			if r.versioned && r.observationEpoch != s.observationEpoch {
+				break
+			}
+			if !r.Started.IsZero() && r.Started.Before(s.healthAt) {
+				break
+			}
 			// Correlated failures are observations, not proof that the entire pool is
 			// broken. Keep existing usable health; freeze performance promotion.
 			if allFailed && s.probeOK {
 				s.probeAt = r.At
 				s.lastProbeFailed = true
+				now = maxTime(now, r.At)
 				accepted[i] = true
-				break
-			}
-			if r.versioned && r.observationEpoch != s.observationEpoch {
-				break
-			}
-			if !r.Started.IsZero() && r.Started.Before(s.healthAt) {
 				break
 			}
 			_ = independentFallbackRound
@@ -219,6 +220,10 @@ func (g *autoGroup) acceptSamplesLocked(results []ProbeSample) {
 	}
 	bootstrapped := false
 	if len(accepted) == len(g.members) {
+		// Health and refresh have different clocks. A full correlated outage
+		// satisfies the refresh deadline even if all healthy samples were
+		// retained; a subset never does, even when some nodes were down.
+		g.lastRound = now
 		g.markCompleteLocked()
 		g.hasRound = true
 		if g.cfg.kind == TypeSmart && g.cold {
@@ -229,7 +234,6 @@ func (g *autoGroup) acceptSamplesLocked(results []ProbeSample) {
 		g.smartBootstrapLocked(now)
 		bootstrapped = !g.cold
 	}
-	g.lastRound = now
 	// A pair must include current and the best challenger. A one-node result
 	// must not manufacture evidence against an old value on the other side.
 	if g.cfg.kind != TypeSmart || !g.cfg.hasDamping {

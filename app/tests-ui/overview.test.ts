@@ -5,7 +5,7 @@ import { clockStr, dateStr, hmStr, showBytes, trafficClock, trafficSlices } from
 import { domainRanking, todayTraffic, usageStats } from '../src/charts/traffic.ts';
 import { normalizeConnections, normalizeSpeedHistory, normalizeStatus, captureCloseTargets } from '../src/client/normalize.ts';
 import { connectionRates, confirmedClosures } from '../src/client/presentation.ts';
-import { ReadLane, closedLimit, expired, mergeFine, windowSamples } from '../src/client/realtime.ts';
+import { ReadLane, closedLimit, expired, mergeFine, rateTime, windowSamples } from '../src/client/realtime.ts';
 import { columnAt, speedColumnsInWindow } from '../src/charts/speedColumns.ts';
 
 const trafficOf = (traffic: object) => normalizeStatus({ runtime: { state: 'running' }, traffic }).traffic;
@@ -113,6 +113,12 @@ test('only an absent rate_sample permits legacy smoothing; null or malformed sam
   assert.equal(rates({rate_sample:{...point, from:point.at}}).up_rate, null);
   assert.equal(rates({rate_sample:point}).up_rate, 0);
   assert.deepEqual(rates({rate_sample:point}).rate_sample, point);
+  assert.equal(rateTime(rates({}), 9000), 9000);
+  assert.equal(rateTime(rates({up_rate:null, down_rate:null}), 9000), null);
+  assert.equal(rateTime(rates({rate_sample:null}), 9000), null);
+  assert.equal(rateTime(rates({rate_sample:{...point, from:point.at}}), 9000), null);
+  assert.equal(rateTime(rates({rate_sample:point}), 9000), point.at);
+  assert.equal(expired(point.at, point.at - 1), true);
   const history = normalizeSpeedHistory({fine:[null,point], coarse:[point]});
   assert.deepEqual(history, {fine:[point], coarse:[point]});
   assert.deepEqual(normalizeSpeedHistory({fine:null}), {fine:[], coarse:[]});

@@ -1,6 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {flowRuleDraft,flowRuleValues,processCounts} from '../src/client/flowRule.ts';
-import {handleTrayAction,selectGroupMember,traySnapshot} from '../src/client/tray.ts';
+import {handleTrayAction,selectGroupMember,traySnapshot,tunControl,tunPhase} from '../src/client/tray.ts';
+
+test('TUN intent keeps the OFF command without claiming active takeover', () => {
+  for (const [state,phase] of [['waiting_network','waiting_network'],['recovering','recovering'],['egress_bind_unsafe','error'],['prepared','starting'],['off','recovering']]) {
+    const tun = {state,enabled:false,intent:true};
+    assert.equal(tunPhase(tun), phase);
+    assert.equal(tunControl(tun).on,true);
+    const snap=traySnapshot(null,null,{system_proxy:{enabled:false,state:'off'},tun,service:{installed:true,running:true,state:'running'}},false,x=>x);
+    assert.equal(snap.tun_phase,phase);
+    assert.equal(snap.tun,true);
+  }
+  assert.equal(tunPhase({state:'on',enabled:true,intent:true}),undefined);
+  assert.equal(tunPhase({state:'off',enabled:false,intent:false}),undefined);
+});
 import {DocumentSession} from '../src/client/session.ts';
 import {subscriptionFailureText,errorText} from '../src/lib/errors.ts';
 const d:any={schema_version:1,client:{mode:'rule'},kernel:{groups:[{name:'Final',type:'select',members:['a','b'],selected:'a'},{name:'Auto',type:'smart',members:['a','b'],fixed:'a'}],outbounds:[{name:'a',type:'direct'},{name:'b',type:'direct'}],routing:{rules:[],final:'Final'}}};

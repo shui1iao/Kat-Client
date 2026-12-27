@@ -35,8 +35,11 @@ var (
 )
 
 type udpTupleEntry struct {
-	id      *Identity
-	expires int64
+	id        *Identity
+	expires   int64
+	deadline  time.Time // monotonic cap as well as wall expiry (suspend/resume)
+	refreshAt int64
+	refresh   *udpRefresh
 }
 
 var udpTupleCache struct {
@@ -45,21 +48,85 @@ var udpTupleCache struct {
 }
 
 func cachedUDPTuple(q Query) (Identity, bool) {
-	if q.Network != "udp" || !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() {
-		return Identity{}, false
+	q.Refresh = nil
+	id, ok, _ := cachedOrRefresh(context.Background(), q)
+	return id, ok
+}
+
+// Only overlap reply admission with a scan brought forward from a future
+// cache miss. The original cache entry, not the scan, grants this permission.
+func (g *UDPRefreshGate) PermitReply() bool {
+	r := g.active.Load()
+	if r == nil {
+		return false
 	}
-	now := time.Now().UnixNano()
+	udpTupleCache.RLock()
+	defer udpTupleCache.RUnlock()
+	e := udpTupleCache.m[r.source]
+	now := time.Now()
+	return e.refresh == r && now.Before(r.until) && e.live(now) && r.ctx.Err() == nil && g.active.Load() == r
+}
+
+func (e udpTupleEntry) live(now time.Time) bool {
+	return now.Before(e.deadline) && now.UnixNano() < e.expires
+}
+
+func cachedOrRefresh(ctx context.Context, q Query) (Identity, bool, *udpRefresh) {
+	if q.Network != "udp" || !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() {
+		return Identity{}, false, nil
+	}
 	udpTupleCache.RLock()
 	e, ok := udpTupleCache.m[q.Source]
+	now := time.Now()
 	udpTupleCache.RUnlock()
-	if ok && now < e.expires {
-		return *e.id, true
+	if !ok || !e.live(now) || e.refresh != nil && e.refresh.gate.active.Load() != e.refresh {
+		return Identity{}, false, nil
 	}
-	return Identity{}, false
+	if q.Refresh == nil || now.UnixNano() < e.refreshAt || e.refresh != nil || !q.canRetryUDP() || e.id.UDPContinuity() != q.ActiveUDP || len(tupleSlots) != 0 {
+		return *e.id, true, nil
+	}
+	// Permit one early lookup only when the entire pool was idle. The
+	// cache lock serializes early admissions; a mandatory lookup doesn't
+	// take this lock to reserve its slot. Never queue a speculative call.
+	udpTupleCache.Lock()
+	defer udpTupleCache.Unlock()
+	current, ok := udpTupleCache.m[q.Source]
+	if !ok {
+		return Identity{}, false, nil // evicted before reservation; ordinary miss
+	}
+	if current != e {
+		return unavailableIdentity("changed").at(stageRecheck), true, nil
+	}
+	opened := time.Now()
+	remaining := min(e.deadline.Sub(opened), time.Duration(e.expires-opened.UnixNano()))
+	if remaining <= 0 {
+		return Identity{}, false, nil
+	}
+	if len(tupleSlots) != 0 {
+		return *e.id, true, nil
+	}
+	select {
+	case refreshSlot <- struct{}{}:
+		if len(tupleSlots) != 0 { // mandatory work raced the reservation
+			<-refreshSlot
+			return *e.id, true, nil
+		}
+	default:
+		return *e.id, true, nil
+	}
+	r := &udpRefresh{gate: q.Refresh, ctx: ctx, source: q.Source, until: opened.Add(min(remaining, tupleBudget))}
+	e.refresh = r
+	udpTupleCache.m[q.Source] = e
+	q.Refresh.active.Store(r)
+	return Identity{}, false, r
 }
 
 func udpTupleResult(id Identity) (*Identity, time.Duration) {
 	switch {
+	case id.udpTransient || id.Status == "denied" && (id.Win32 == uint32(windows.ERROR_BUSY) || id.Win32 == uint32(windows.ERROR_RETRY)):
+		// A transient Win32 failure is not a durable access denial. This
+		// does not make a secondary table or process error retryable.
+		return nil, 0
 	case id.Status == "known" && id.udpProof != 0:
 		// Do not extend the previous ambiguity window for a shared bind.
 		proof := id
@@ -82,33 +149,67 @@ func udpTupleResult(id Identity) (*Identity, time.Duration) {
 }
 
 func storeUDPTuple(q Query, id Identity) {
+	publishUDPTuple(context.Background(), q, id)
+}
+
+func publishUDPTuple(ctx context.Context, q Query, id Identity) Identity {
 	if q.Network != "udp" || !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() {
-		return
+		return id
 	}
 	result, ttl := udpTupleResult(id)
+	now := time.Now()
 	udpTupleCache.Lock()
 	defer udpTupleCache.Unlock()
+	if q.refresh != nil && udpTupleCache.m[q.Source].refresh != q.refresh {
+		// A same-source replacement wins even if the old syscall succeeded.
+		return unavailableIdentity("changed").at(stageRecheck)
+	}
+	if ctx.Err() != nil {
+		if q.refresh != nil {
+			delete(udpTupleCache.m, q.Source)
+		}
+		return CanceledIdentity()
+	}
 	if result == nil {
 		delete(udpTupleCache.m, q.Source)
-		return
+		return id
 	}
-	now := time.Now().UnixNano()
 	if udpTupleCache.m == nil {
 		udpTupleCache.m = make(map[netip.AddrPort]udpTupleEntry, 64)
 	} else if len(udpTupleCache.m) >= 1024 {
 		// A retry at an existing source needs no room or full locked sweep.
 		if _, replacing := udpTupleCache.m[q.Source]; !replacing {
 			for k, v := range udpTupleCache.m {
-				if now >= v.expires {
+				if v.refresh == nil && !v.live(now) {
 					delete(udpTupleCache.m, k)
 				}
 			}
 			if len(udpTupleCache.m) >= 1024 {
-				clear(udpTupleCache.m)
+				// Keep in-flight generation markers even past expiry. They
+				// grant no cache hit or reply permission past the old TTL.
+				for k, v := range udpTupleCache.m {
+					if v.refresh == nil {
+						delete(udpTupleCache.m, k)
+						break
+					}
+				}
+				if len(udpTupleCache.m) >= 1024 {
+					return id // never exceed the cap, even if all entries are pinned
+				}
 			}
 		}
 	}
-	udpTupleCache.m[q.Source] = udpTupleEntry{id: result, expires: now + int64(ttl)}
+	// Use the measured cost of the last full scan, not a fixed fraction
+	// of every TTL. A fast scan does not justify frequent extra queries.
+	// Never advance two consecutive generations. In particular a 40ms
+	// wildcard proof with an 8ms lookup must still be a hit at t=32ms
+	// after publication. Cap the advance of short proofs to 1/8 TTL.
+	lead := min(tupleBudget, ttl/8, q.lookupDuration+time.Millisecond)
+	if q.refresh != nil {
+		lead = 0
+	}
+	udpTupleCache.m[q.Source] = udpTupleEntry{id: result, expires: now.UnixNano() + int64(ttl), deadline: now.Add(ttl), refreshAt: now.UnixNano() + int64(ttl-lead)}
+	return id
 }
 
 // OWNER_PID ABI: TCP4 row=24, TCP6 row=56; UDP4 row=12, UDP6
@@ -302,8 +403,18 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 	windows.GetSystemTimeAsFileTime(&started)
 	before := uint64(started.HighDateTime)<<32 | uint64(started.LowDateTime)
 	var tableCode uint32
+	var transientTable bool
 	id := resolveCurrent(q, func(q Query) ([]Row, string) {
 		rows, status, code := ownerRows(ctx, q)
+		// Only the primary table can fail before observing any candidate.
+		// Do not retry access denial, a failed dual-stack check or recheck.
+		transientTable = q.tunUDP && status == "denied" && (code == uint32(windows.ERROR_BUSY) || code == uint32(windows.ERROR_RETRY))
+		if q.refresh != nil {
+			binding, state := tunCandidate(rows, q)
+			if status != "known" || state != "known" || binding.pid != q.ActiveUDP.pid || binding.proofKind() != q.ActiveUDP.proof {
+				q.refresh.stop() // fence before any secondary table syscall
+			}
+		}
 		// Check both snapshots for competing dual-stack sockets before
 		// widening attribution beyond the old singleton-exact proof.
 		if q.tunUDP && status == "known" && q.Source.Addr() == katTUN4 {
@@ -312,10 +423,12 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 				v6.Source = netip.AddrPortFrom(netip.AddrFrom16(q.Source.Addr().As16()), q.Source.Port())
 				peers, st, native := ownerRows(ctx, v6)
 				if st != "known" {
+					q.refresh.stop()
 					tableCode = native
 					return nil, st
 				}
 				if competingDualStack(peers, q, binding.pid) {
+					q.refresh.stop()
 					return nil, "ambiguous"
 				}
 			}
@@ -335,7 +448,8 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 		if err != nil {
 			return nativeDenied(err).at(stageProcessTime), nil, close
 		}
-		if !processCreatedBefore(created, before) {
+		if !processCreatedBefore(created, before) || q.refresh != nil && created != q.ActiveUDP.stamp {
+			q.refresh.stop()
 			return unavailableIdentity("changed").at(stageProcessTime), nil, close
 		}
 		if !processRunning(h) {
@@ -373,7 +487,8 @@ func lookupLocal(ctx context.Context, q Query) Identity {
 		return CanceledIdentity()
 	}
 	if id.Status != "known" && tableCode != 0 {
-		return nativeUnavailable(id.Status, tableCode).at(id.stage)
+		id = nativeUnavailable(id.Status, tableCode).at(id.stage)
+		id.udpTransient = transientTable && id.stage == stageOwnerTable
 	}
 	return id
 }

@@ -256,8 +256,8 @@ func (g *autoGroup) matureLocked(i int, e *siteEntry, now time.Time) bool {
 	return n == 0 && g.st[i].probed && g.st[i].probeOK && probeCount >= 2
 }
 
-// Only a newly accepted full round may bootstrap. An earlier all-down round
-// must not allow a later partial/fastest result to become an automatic choice.
+// Desktop partial successes may bootstrap traffic, not full-round waiters.
+// Non-desktop callers only enter here after an accepted full round.
 func (g *autoGroup) smartBootstrapLocked(now time.Time) {
 	best := -1
 	for i, s := range g.st {
@@ -270,7 +270,11 @@ func (g *autoGroup) smartBootstrapLocked(now time.Time) {
 	}
 	g.switchToLocked(best, now, triggerInitial)
 	g.cold = false
-	g.closeFirstReadyLocked()
+	if g.completeRound {
+		g.closeFirstReadyLocked()
+	} else {
+		g.notifyFastReadyLocked()
+	}
 	for _, e := range g.sitesElementsLocked() {
 		if len(e.recs) == 0 {
 			e.current, e.since = best, now
@@ -392,7 +396,7 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 		if !special && canExplore && g.cfg.exploration > 0 && g.random() < g.cfg.exploration && g.exploring == "" {
 			best := g.siteScoreLocked(order[0], e, now)
 			for _, i := range order {
-				if i != choice && g.fallbackUpLocked(i) && !e.failedRecently(i, now) && g.siteScoreLocked(i, e, now) <= 1.2*best+35 {
+				if i != choice && g.explorationEligibleLocked(i) && !e.failedRecently(i, now) && g.siteScoreLocked(i, e, now) <= 1.2*best+35 {
 					choice = i
 					g.exploring = key
 					special = true
@@ -547,6 +551,13 @@ func (g *autoGroup) sitesElementsLocked() []*siteEntry {
 	}
 	return out
 }
+
+// During desktop streaming startup, optimistic health of unmeasured members
+// is not evidence for speculative exploration. Ordinary failover is unchanged.
+func (g *autoGroup) explorationEligibleLocked(i int) bool {
+	return (!g.cfg.head || g.completeRound || g.st[i].probeOK) && g.fallbackUpLocked(i)
+}
+
 func (g *autoGroup) slowTrialLocked(e *siteEntry, now time.Time, order []int) int {
 	if e.trialBusy || now.Before(e.quietUntil) || now.Sub(e.lastTrial) < time.Minute {
 		return -1
@@ -578,7 +589,7 @@ func (g *autoGroup) slowTrialLocked(e *siteEntry, now time.Time, order []int) in
 		return -1
 	}
 	for _, i := range order {
-		if i != e.current && !e.tried[i] && g.fallbackUpLocked(i) && !e.failedRecently(i, now) {
+		if i != e.current && !e.tried[i] && g.explorationEligibleLocked(i) && !e.failedRecently(i, now) {
 			e.tried[i] = true
 			e.lastTrial = now
 			e.trialBusy = true

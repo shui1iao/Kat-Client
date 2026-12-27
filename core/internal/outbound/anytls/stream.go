@@ -472,6 +472,11 @@ func (st *stream) enqueueIn(b []byte, pooled bool) {
 			st.in = append(st.in, b)
 			st.inBytes += len(b)
 			st.inBytesAtomic.Store(int32(st.inBytes))
+			// WriteTo may have installed a sink since recvLoop selected
+			// the queue for this frame. Retire it under the queue lock:
+			// its waiter listens on sink.done, not rch, and must drain this
+			// frame before another direct write can overtake it.
+			st.wakeDirectSinkLocked()
 			st.mu.Unlock()
 			signal(st.rch)
 			return
@@ -656,7 +661,7 @@ func (st *stream) Read(p []byte) (int, error) {
 
 func (st *stream) acquireDirectSink() *directSink {
 	st.mu.Lock()
-	if st.closed || st.rerr != nil || st.sink == nil || st.inHead < len(st.in) {
+	if st.closed || st.rerr != nil || st.sink == nil || st.inHead < len(st.in) || st.rd.expired() {
 		st.mu.Unlock()
 		return nil
 	}
@@ -666,18 +671,21 @@ func (st *stream) acquireDirectSink() *directSink {
 	return sk
 }
 
-func (st *stream) releaseDirectSink(writeErr error) {
+// sk is the writer acquired for this frame. WriteTo may have unregistered it
+// meanwhile; its failed write must still reach that WriteTo, which waits for us.
+func (st *stream) releaseDirectSink(sk *directSink, writeErr error) {
 	st.mu.Lock()
-	sk := st.sink
 	st.sinkActive = false
 	if st.sinkIdle != nil {
 		close(st.sinkIdle)
 		st.sinkIdle = nil
 	}
-	if writeErr != nil && sk != nil {
+	if writeErr != nil {
 		sk.err = writeErr
-		st.sink = nil
-		signal(sk.done)
+		if st.sink == sk {
+			st.sink = nil
+			signal(sk.done)
+		}
 	}
 	st.mu.Unlock()
 }
@@ -992,7 +1000,8 @@ func (st *stream) writeData(data []byte) error {
 	}
 }
 
-// Close closes the logical stream (FIN) and never the shared session.
+// Close detaches this logical stream. The pool decides whether its carrier
+// can be reused after the last reservation is released.
 func (st *stream) Close() error {
 	st.mu.Lock()
 	if st.closed {

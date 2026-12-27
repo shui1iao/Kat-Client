@@ -541,7 +541,7 @@ func TestC46UDPAssociationTerminalOutcomes(t *testing.T) {
 }
 
 func TestC46ZeroPayloadDatagramIsStillAReceivedDatagram(t *testing.T) {
-	a := &udpAssociation{server: &Server{cfg: Config{Limits: Limits{UDPQueue: 1, UDPQueueBytes: 1024}}}, ctx: context.Background(), queue: make(chan packet, 1)}
+	a := &udpAssociation{server: &Server{cfg: Config{Limits: Limits{UDPQueue: 1, UDPQueueBytes: 1024}}}, ctx: context.Background(), queue: make(chan queuedPacket, 1)}
 	a.enqueue(packet{target: Address{Host: "127.0.0.1", Port: 53}, payload: []byte{}})
 	if !a.receivedDatagram.Load() || len(a.queue) != 1 {
 		t.Fatal("valid zero-payload datagram mistaken for no datagrams")

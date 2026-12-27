@@ -219,6 +219,7 @@ func (r *Runtime) Quiesce() {
 	r.mu.Lock()
 	r.paused = true
 	for _, c := range r.udpSources {
+		c.carry = false
 		c.cancel()
 	}
 	r.mu.Unlock()
@@ -254,6 +255,7 @@ func (r *Runtime) Resume() error {
 	}
 	// OS invokes Resume after verifying the owner, BEFORE committing routes.
 	// Its gate may still be false; clearing our local fence cannot bypass it.
+	r.resumeDirectLocked()
 	r.paused = false
 	return nil
 }
@@ -338,6 +340,9 @@ func (r *Runtime) release(c net.Conn) {
 	r.mu.Lock()
 	delete(r.active, c)
 	if sc, udp := c.(*sourceConn); udp {
+		if sc.retired != nil {
+			close(sc.retired)
+		}
 		r.udpHandlers--
 		if r.udpHandlers == 0 {
 			close(r.udpDrained)

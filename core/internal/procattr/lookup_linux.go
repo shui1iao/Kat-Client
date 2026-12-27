@@ -26,7 +26,7 @@ const (
 
 type udpTupleEntry struct {
 	id      Identity
-	expires int64
+	expires time.Time
 }
 
 var udpTupleCache struct {
@@ -38,11 +38,11 @@ func cachedUDPTuple(q Query) (Identity, bool) {
 	if q.Network != "udp" || !q.Source.IsValid() || q.Source.Port() == 0 || q.Source.Addr().IsUnspecified() {
 		return Identity{}, false
 	}
-	now := time.Now().UnixNano()
 	udpTupleCache.RLock()
 	e, ok := udpTupleCache.m[q.Source]
+	now := time.Now()
 	udpTupleCache.RUnlock()
-	if ok && now < e.expires {
+	if ok && now.Before(e.expires) && now.UnixNano() < e.expires.UnixNano() {
 		return e.id, true
 	}
 	return Identity{}, false
@@ -60,12 +60,12 @@ func storeUDPTuple(q Query, id Identity) {
 		}
 		return
 	}
-	now := time.Now().UnixNano()
+	now := time.Now()
 	if udpTupleCache.m == nil {
 		udpTupleCache.m = make(map[netip.AddrPort]udpTupleEntry, 64)
 	} else if len(udpTupleCache.m) >= 1024 {
 		for k, v := range udpTupleCache.m {
-			if now >= v.expires {
+			if !now.Before(v.expires) || now.UnixNano() >= v.expires.UnixNano() {
 				delete(udpTupleCache.m, k)
 			}
 		}
@@ -73,7 +73,7 @@ func storeUDPTuple(q Query, id Identity) {
 			clear(udpTupleCache.m)
 		}
 	}
-	udpTupleCache.m[q.Source] = udpTupleEntry{id: id, expires: now + int64(udpTupleCacheTTL)}
+	udpTupleCache.m[q.Source] = udpTupleEntry{id: id, expires: now.Add(udpTupleCacheTTL)}
 }
 
 func Lookup(ctx context.Context, q Query) Identity {

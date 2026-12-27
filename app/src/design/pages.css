@@ -26,25 +26,25 @@
 .hero {
   align-self: flex-start;
   width: 312px;
-  height: 146px;
-  padding: 0 12px 12px;
+  height: 153px;
+  padding: 7px 2px 12px;
 }
 
 .hero-rate {
   height: 74px;
   display: flex;
   align-items: baseline;
-  font: 350 var(--fs-readout) / 74px var(--font);
+  font: 500 var(--fs-readout) / 74px var(--font);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.05em;
   white-space: nowrap;
 }
 
 .hero-value {
   flex: none;
-  width: 3.45ch;
+  min-width: 3.1ch;
   text-align: left;
-  color: var(--down);
+  color: var(--text);
 }
 
 .hero-value > span {
@@ -632,7 +632,6 @@
 
 .row.on {
   background: var(--accent-soft);
-  box-shadow: var(--sel-edge);
 }
 
 .row[aria-disabled="true"] {
@@ -650,6 +649,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.row-t {
+  font-weight: 500;
+  color: var(--text);
 }
 
 .row-s {
@@ -713,7 +717,9 @@
   min-height: 0;
   overflow: hidden auto;
   scrollbar-width: none;
-  border-radius: var(--r-card);
+  /* Room for the cards' shadow inside the scroller; their coordinates stay the same. */
+  margin: -4px -12px -9px -26px;
+  padding: 4px 12px 9px 26px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -723,24 +729,29 @@
   display: none;
 }
 
+
 .policies > .card, .policy-slot {
   flex: none;
   overflow-anchor: none;
 }
 
-.policy-slot:not(.expanded) {
+/* Every group is the same card, open or closed; opening only makes it taller. */
+.pcard { background: var(--raise); backdrop-filter: none; box-shadow: var(--shadow-low); border-radius: 18px; }
+
+/* Clip retained contents inside the rounded card, never its outer shadow. */
+.policy-slot:not(.expanded) > .pcard {
   height: var(--group-head);
-  overflow: clip;
-  border-radius: var(--r-card);
 }
 
 .pc-head {
+  flex: none;
   display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) auto 62px auto 28px;
+  /* Who, and right under it where it leaves now · how healthy · how fast. */
+  grid-template-columns: 32px minmax(0, 1fr) minmax(88px, auto) 62px auto 24px;
   align-items: center;
   gap: 12px;
   height: var(--group-head);
-  padding: 0 10px 0 16px;
+  padding: 0 10px 0 14px;
   cursor: pointer;
   user-select: none;
 }
@@ -752,20 +763,35 @@
 }
 
 .pc-name > .row-t {
-  font-size: var(--fs-title);
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
   line-height: 22px;
   color: var(--text);
 }
 
+.pc-type {
+  flex: none;
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+@container kat-workspace (max-width: 760px) {
+  .pc-head { grid-template-columns: 32px minmax(0, 1fr) 62px auto 24px; }
+  .pc-head > .pc-health { display: none; }
+}
+
 .pc-unpin-chip {
+  flex: none;
+  white-space: nowrap;
+  color: var(--accent-text);
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 20px;
   padding: 0 7px;
   border-radius: var(--r-chip);
-  background: var(--accent-soft);
+  background: var(--chip);
   font-size: var(--fs-micro);
 }
 
@@ -780,20 +806,37 @@
   opacity: 0.6;
 }
 
+.pc-exit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 20px;
+  min-width: 0;
+}
+
+.pc-route {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+
 .pc-route b {
-  display: inline-block;
-  vertical-align: top;
   font-weight: 400;
-  color: var(--text);
+  color: var(--text-2);
 }
 
 .pc-health {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
 }
 
 .pc-health i {
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: var(--r-pill);
@@ -853,7 +896,8 @@
   grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
   grid-auto-rows: 56px;
   gap: 8px;
-  padding: 2px 12px 12px;
+  /* 2px above: the reveal clips there and must not cut the first row's edge. */
+  padding: 2px 10px 10px;
 }
 
 .member-grid[data-smart] {
@@ -885,12 +929,13 @@
   gap: 10px;
   height: 100%;
   padding-right: 4px;
-  background: var(--card-2);
+  /* Every node is its own tile; the current one is pale blue. */
+  background: var(--member);
   transition: none;
 }
 
 .member:hover:not(.on) {
-  background: var(--press);
+  background: var(--chip-hover);
 }
 
 .member > :is(.lead, .pc-icon-box) {
@@ -903,11 +948,11 @@
 
 .member.on {
   background: transparent;
+  box-shadow: none;
 }
 
-.member.on .row-t {
-  color: var(--selected-label);
-}
+.member.on .row-t { color: var(--selected-label); }
+
 
 /* The latency is its own button: it measures this one node and nothing else. */
 .nt-test {
@@ -936,13 +981,6 @@
 .conn-log-entry.is-open > .pc-reveal,
 .pc-reveal.open {
   grid-template-rows: 1fr;
-}
-
-/* Frost the open body as one surface, not one compositor layer per node. */
-:is(.pc-reveal.open, .is-open > .pc-reveal):not(.subscriptions-reveal) > .pc-reveal-inner,
-.modal :is(.pe-details[open], .sparkle-notes-box, .sub-review, .sub-invalid-list),
-.routing-db-card, .cfg-legacy-dns {
-  backdrop-filter: var(--blur-card);
 }
 
 .pc-reveal-inner {
@@ -977,9 +1015,8 @@
   transition: opacity var(--t-fast) var(--ease);
 }
 
-/* Only the outer clip changes. Keep the member grid at its natural height
-   until the closing animation hands it back to PolicyReveal for disposal. */
-.pcard > .pc-reveal { display: block; transition: none; }
+/* Keep the grid at its natural height while the shell reveals it. */
+.pcard > .pc-reveal { flex: none; display: block; transition: none; }
 .pcard > .pc-reveal > .pc-reveal-inner {
   opacity: 1;
   transition: none;
@@ -1117,7 +1154,7 @@
 .pe-details {
   min-width: 0;
   border-radius: var(--r-ctl);
-  background: var(--card-2);
+  background: var(--chip);
   padding: 8px 12px;
 }
 
@@ -1176,7 +1213,7 @@
 
 .pe-members {
   border-radius: var(--r-ctl);
-  background: var(--card-2);
+  background: var(--chip);
   overflow: hidden;
 }
 
@@ -1366,21 +1403,24 @@
   flex-direction: column;
 }
 
-.subscriptions-reveal { flex: none; }
+.subscriptions-reveal { flex: none; margin-inline: -8px; }
 .nodes-page .pb-tabs { min-width: 0; gap: 8px; }
 .nodes-page .pb-tabs .card-note { overflow: hidden; text-overflow: ellipsis; }
 /* Reserve empty tracks too: one subscription is as wide as one in a full row.
    The column count follows workspace width, including when the sidebar folds. */
 .subs-strip {
   --sub-columns: 2;
-  --sub-height: 132px;
-  --sub-gap: 12px;
+  --sub-height: 108px;
+  --sub-gap: 10px;
   display: grid;
   grid-template-columns: repeat(var(--sub-columns), minmax(0, 1fr));
   grid-auto-rows: var(--sub-height);
   align-content: start;
   gap: var(--sub-gap);
-  margin-bottom: var(--sub-gap);
+  box-sizing: content-box;
+  padding: 0 8px 8px;
+  margin-bottom: calc(var(--sub-gap) - 8px);
+  scroll-padding-bottom: 8px;
   max-height: calc(2 * var(--sub-height) + var(--sub-gap));
   overflow-y: auto;
   scrollbar-width: thin;
@@ -1393,12 +1433,18 @@
 /* Short windows keep a full row rather than cutting the next card in half. */
 @container kat-workspace (max-height: 620px) { .subs-strip { max-height: var(--sub-height); } }
 
+
 .sub-card {
-  padding: 9px 14px 11px;
+  background: var(--raise);
+  backdrop-filter: none;
+  /* The strip scrolls: only a shadow that fits its 8px margin. */
+  box-shadow: var(--shadow-low);
+  border-radius: 18px;
+  padding: 8px 8px 12px 14px;
   justify-content: space-between;
   scroll-snap-align: start;
 }
-.sub-head, .sub-actions, .sub-counts {
+.sub-head, .sub-actions {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1411,25 +1457,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-title);
-  font-weight: 600;
+  font-weight: 700;
   color: var(--text);
 }
 .sub-head > :not(h3) { flex: none; }
 .sub-actions { gap: 1px; }
 .sub-actions .ib { height: 26px; width: 26px; }
 .sub-actions .btn { height: 26px; padding-inline: 7px; }
-.sub-counts {
-  justify-content: space-between;
-  align-items: baseline;
-  white-space: nowrap;
-  font-size: var(--fs-meta);
-  color: var(--text-2);
-}
+.sub-card > :not(.sub-head) { margin-right: 6px; }
 .sub-node-count b {
-  color: var(--text);
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 1;
+  color: var(--text-body);
+  font-weight: 500;
 }
 .sub-usage { display: grid; min-width: 0; gap: 5px; }
 .sub-usage-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1448,7 +1486,7 @@
 .sub-usage-track i {
   display: block;
   height: 100%;
-  background: var(--accent);
+  background: var(--light);
   border-radius: var(--r-bar);
 }
 
@@ -1497,6 +1535,7 @@
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1945,7 +1984,8 @@
 }
 
 :is(.conn-entry, .conn-log-entry).is-open {
-  background: var(--card-2);
+  background: var(--raise);
+  box-shadow: var(--shadow-low);
 }
 
 :is(.conn-entry, .conn-log-entry).is-open > .row {
@@ -2229,14 +2269,13 @@
 
 .cfg-outline {
   flex: none;
-  padding: 8px 10px 0;
+  padding: 10px 14px 6px;
   overflow-x: auto;
   scrollbar-width: thin;
 }
 
 .cfg-outline .seg {
   max-width: none;
-  background: var(--btn-bg);
 }
 .cfg-outline .seg > button { padding-inline: 11px; }
 .cfg-outline .seg-ink .ic { color: inherit; }
@@ -2398,34 +2437,37 @@
 .settings-scroll {
   position: relative;
   /* On a wide window a label must stay close to its control. */
-  width: 100%;
-  max-width: 960px;
+  width: calc(100% + 16px);
+  max-width: 976px;
+  margin: 0 -8px -9px;
+  padding: 0 8px 9px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: none;
-  border-radius: var(--r-card);
 }
 
 .settings-stack,
 .settings-group {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .settings-group > .card {
   flex: none;
   overflow: visible;
-  padding: 8px 20px 16px;
+  padding: 10px 18px 12px;
 }
 
 .settings-group .card-h {
-  min-height: 46px;
-  padding: 4px 0 8px;
+  min-height: 40px;
+  padding: 0 0 6px;
 }
 
-.settings-group .card-h h3 { gap: 9px; }
+.settings-group .card-h h3 { gap: 9px; font-size: 17px; font-weight: 700; }
+
+
 .settings-group .set-row > .seg { width: var(--w-setting); }
 .settings-group .set-row > .seg > button { flex: 1 0 auto; }
 .settings-group .kernel-info { padding: 12px 0 16px; }
@@ -2747,13 +2789,12 @@
   margin-top: 12px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 0 32px;
 }
 
 .diagnostic-summary > div {
-  padding: 8px 12px;
-  border-radius: var(--r-ctl);
-  background: var(--card-2);
+  padding: 9px 0;
+  background: var(--sep-fade) top / 100% 1px no-repeat;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3266,10 +3307,9 @@
   position: sticky;
   top: 0;
   z-index: 4;
-  height: 40px;
-  border-radius: var(--r-row);
+  height: 36px;
   color: var(--text-3);
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
 }
 
 :is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]
@@ -3277,6 +3317,7 @@
   background: var(--sticky-bg);
   backdrop-filter: var(--sticky-blur);
 }
+
 
 /* Icon, subject, route, number: the same columns on 连接 / DNS / 日志 / 节点 / 规则.
    The number always ends at the right edge; row actions wait to its left. */
@@ -3302,6 +3343,12 @@
 :is(.flow-head, .flow-row).has-acts {
   --num: 72px;
   grid-template-columns: var(--lead) minmax(0, 1.45fr) minmax(0, 1fr) 148px var(--num);
+}
+
+/* Room for a whole address with its port. */
+.node-table-scroll :is(.flow-head, .flow-row).has-acts {
+  --num: 62px;
+  grid-template-columns: var(--lead) minmax(0, 1fr) minmax(0, 1.25fr) 148px var(--num);
 }
 
 :is(.flow-head, .flow-row).has-time {
@@ -3430,7 +3477,8 @@
 .flow-l1 {
   font-size: var(--fs-body);
   line-height: 19px;
-  color: var(--text-body);
+  font-weight: 500;
+  color: var(--text);
 }
 
 .flow-l2 {
@@ -3441,7 +3489,7 @@
 
 .flow-l2 .network-tag {
   width: auto;
-  padding: 0 5px;
+  padding: 0 2px;
 }
 
 .flow-proc {
@@ -3476,7 +3524,6 @@
 
 .flow-landing {
   display: block;
-  font-weight: 400;
 }
 
 .flow-exit-cell > .flow-l2 {
@@ -3535,6 +3582,16 @@ time.row-s,
   .conn-single .proc-group-toggle { width: var(--h-ctl); padding: 0; }
   .proc-group-toggle span { display: none; }
   .conn-single .pb-tabs > .seg > button { min-width: 78px; padding-inline: 8px; }
+  .page-bar .pb-tabs > .seg > button { min-width: 74px; padding-inline: 9px; }
+  .flow-row.has-time .flow-proc > :not(.ell) { display: none; }
+  .flow-row.has-time .flow-proc { max-width: 56%; }
+  /* No free space between tabs and search: the hint waits at the end of the search field. */
+  .page-bar { position: relative; }
+  .page-bar:has(.conn-freeze-hint:not(:empty)) .search,
+  .pb-search:has(.resume-stream) > .search { padding-right: 88px; }
+  .conn-freeze-hint { position: absolute; z-index: 1; right: 160px; top: 6px; padding: 0 6px; background: var(--ground-chip); border-radius: var(--r-chip); }
+  .cid-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cid-span { grid-column: auto; }
 }
 
 /* Hover-Freeze Restrained Indicator (Connections.tsx) */
@@ -3666,7 +3723,7 @@ time.row-s,
   color: var(--text-3);
   padding: 1px 6px;
   border-radius: var(--r-chip);
-  background: var(--btn-bg);
+  background: var(--card-2);
 }
 
 .lan-addr-sep {
@@ -3764,9 +3821,8 @@ time.row-s,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
-  border-radius: var(--r-ctl);
-  background: var(--card-2);
+  padding: 12px 0;
+  background: var(--sep-fade) top / 100% 1px no-repeat;
 }
 
 .db-info {

@@ -10,6 +10,7 @@ import (
 	"github.com/shui1iao/Kat/internal/outbound"
 	"golang.org/x/net/dns/dnsmessage"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -35,22 +36,131 @@ type dnsFlightKey struct {
 }
 
 type dnsFlight struct {
-	done      chan struct{}
-	ips       []netip.Addr
-	server    string
-	err       error
-	waiters   int
-	canceled  bool
-	cancel    context.CancelFunc
-	maxDLNano atomic.Int64 // 0 means unbounded; otherwise latest joined caller deadline UnixNano
+	done   chan struct{}
+	ips    []netip.Addr
+	server string
+	err    error
+	dnsWaiters
+	canceled bool
+	cancel   context.CancelFunc
 }
 
-func withDynamicDeadline(parent context.Context, targetFn func() time.Time) (context.Context, context.CancelFunc) {
+// Worker-local, one entry per configured step plus the optional system
+// fallback. Zero means finished, -1 pending, otherwise the caller deadline
+// under which that particular step ran out of time.
+type dnsLookupSteps [maxDNSServers + 1]int64
+
+const dnsStepPending = -1
+
+func (steps *dnsLookupSteps) expirePending(deadline int64) {
+	for i, state := range steps {
+		if state == dnsStepPending {
+			steps[i] = deadline
+		}
+	}
+}
+
+func (steps *dnsLookupSteps) extend(deadline int64) bool {
+	retry := false
+	for i, state := range steps {
+		if state > 0 && state < deadline {
+			steps[i] = dnsStepPending
+			retry = true
+		}
+	}
+	return retry
+}
+
+type dnsWaiters struct {
+	waiters int // resolver.mu; zero means draining, not joinable
+	// The latest live caller drives the split between upstreams. Remove
+	// canceled deadlines as well so they cannot starve later upstreams.
+	deadlines map[int64]int // resolver.mu; lazily allocated on the first join
+	latest    atomic.Int64
+	// The earliest live caller; a wire query keeps later upstreams within reach of it.
+	first   atomic.Int64
+	refresh func() // resolver.mu; re-arm the split if the budget shrinks
+}
+
+func (f *dnsWaiters) joinLocked(dl int64) {
+	current := f.latest.Load()
+	if f.deadlines == nil {
+		f.deadlines = map[int64]int{current: 1}
+	}
+	f.waiters++
+	f.deadlines[dl]++
+	if dl > current {
+		f.latest.Store(dl)
+	}
+	if first := f.first.Load(); first != 0 && dl < first {
+		f.first.Store(dl)
+		if f.refresh != nil {
+			f.refresh()
+		}
+	}
+}
+
+func (f *dnsWaiters) leaveLocked(dl int64) bool {
+	f.waiters--
+	if f.waiters == 0 {
+		return true
+	}
+	f.deadlines[dl]--
+	if f.deadlines[dl] == 0 {
+		delete(f.deadlines, dl)
+		if dl == f.first.Load() {
+			next := int64(math.MaxInt64)
+			for d := range f.deadlines {
+				next = min(next, d)
+			}
+			f.first.Store(next) // later: a sleeping timer rechecks it
+		}
+		if dl == f.latest.Load() {
+			var next int64
+			for d := range f.deadlines {
+				if d > next {
+					next = d
+				}
+			}
+			f.latest.Store(next)
+			if f.refresh != nil {
+				f.refresh()
+			}
+		}
+	}
+	return false
+}
+
+// Only one worker owns a flight. Its nested step and chain timers are
+// installed and unwound in stack order. Guard changes with the same lock
+// as waiter admission so a concurrent cancellation cannot miss a timer.
+func (r *internalDNS) withDNSDeadline(parent context.Context, w *dnsWaiters, target func() time.Time) (context.Context, context.CancelFunc) {
+	r.mu.Lock()
+	ctx, stop, refresh := newDynamicDeadline(parent, target)
+	outer := w.refresh
+	w.refresh = func() {
+		if outer != nil {
+			outer()
+		}
+		refresh()
+	}
+	r.mu.Unlock()
+	return ctx, func() {
+		r.mu.Lock()
+		w.refresh = outer
+		r.mu.Unlock()
+		stop()
+	}
+}
+
+// Growing budgets are rechecked when the timer fires. A reduction must
+// also wake a timer which is already sleeping on the old, later target.
+func newDynamicDeadline(parent context.Context, targetFn func() time.Time) (context.Context, context.CancelFunc, func()) {
 	sub, cancel := context.WithCancel(parent)
 	rem := time.Until(targetFn())
 	if rem <= 0 {
 		cancel()
-		return sub, cancel
+		return sub, cancel, func() {}
 	}
 	var mu sync.Mutex
 	var tm *time.Timer
@@ -73,15 +183,14 @@ func withDynamicDeadline(parent context.Context, targetFn func() time.Time) (con
 	return sub, func() {
 		mu.Lock()
 		tm.Stop()
-		mu.Unlock()
 		cancel()
-	}
+		mu.Unlock()
+	}, fire
 }
 
-func (r *internalDNS) releaseFlightWaiter(fkey dnsFlightKey, fl *dnsFlight) {
+func (r *internalDNS) releaseFlightWaiter(fkey dnsFlightKey, fl *dnsFlight, deadline int64) {
 	r.mu.Lock()
-	fl.waiters--
-	stop := fl.waiters <= 0 && !fl.canceled
+	stop := fl.leaveLocked(deadline) && !fl.canceled
 	if stop {
 		fl.canceled = true
 		if r.inflight[fkey] == fl {
@@ -115,7 +224,10 @@ type internalDNS struct {
 	systemQuery  func(context.Context, []byte) ([]byte, error)
 	dnsContext   func(context.Context) (context.Context, func(), uint64)
 	wireCache    map[string]dnsWireEntry
+	wireFlights  map[dnsWireFlightKey]*dnsWireFlight
 	upstreams    []*dnsUpstream
+
+	wireAvailable chan struct{} // broadcast when a full flight table frees a place
 	// Instance-local I/O seam; production always uses the ordinary direct dialer.
 	dial      func(context.Context, string, string) (net.Conn, error)
 	capacity  int
@@ -381,25 +493,17 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 			return nil, "", false, context.DeadlineExceeded
 		}
 	}
+	var initDLNano int64
+	if dl, ok := ctx.Deadline(); ok {
+		initDLNano = dl.UnixNano()
+	}
 	fkey := dnsFlightKey{name: name, epoch: epoch, seq: startSeq}
 	r.mu.Lock()
 	if r.inflight == nil {
 		r.inflight = make(map[dnsFlightKey]*dnsFlight)
 	}
 	if fl, exists := r.inflight[fkey]; exists && !fl.canceled {
-		fl.waiters++
-		if dl, ok := ctx.Deadline(); ok {
-			if ns := dl.UnixNano(); ns > 0 {
-				for {
-					cur := fl.maxDLNano.Load()
-					if cur == 0 || ns <= cur || fl.maxDLNano.CompareAndSwap(cur, ns) {
-						break
-					}
-				}
-			}
-		} else {
-			fl.maxDLNano.Store(0)
-		}
+		fl.joinLocked(initDLNano)
 		r.mu.Unlock()
 		select {
 		case <-fl.done:
@@ -414,7 +518,7 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 			}
 			return append([]netip.Addr(nil), fl.ips...), fl.server, false, nil
 		case <-ctx.Done():
-			r.releaseFlightWaiter(fkey, fl)
+			r.releaseFlightWaiter(fkey, fl, initDLNano)
 			return nil, "", false, ctx.Err()
 		}
 	}
@@ -426,9 +530,7 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 	}
 	var fctx context.Context
 	var fcancel context.CancelFunc
-	var initDLNano int64
 	if dl, ok := ctx.Deadline(); ok {
-		initDLNano = dl.UnixNano()
 		fctx, fcancel = context.WithTimeout(baseCtx, max(time.Until(dl), 5*time.Second))
 	} else {
 		fctx, fcancel = context.WithCancel(baseCtx)
@@ -438,25 +540,34 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 		cancelScope()
 	}
 	fl := &dnsFlight{
-		done:    make(chan struct{}),
-		waiters: 1,
-		cancel:  stopFlight,
+		done:       make(chan struct{}),
+		dnsWaiters: dnsWaiters{waiters: 1},
+		cancel:     stopFlight,
 	}
-	fl.maxDLNano.Store(initDLNano)
+	fl.latest.Store(initDLNano)
 	r.inflight[fkey] = fl
 	r.mu.Unlock()
 
 	go func() {
 		defer stopFlight()
+		var steps dnsLookupSteps
+		for i := range r.upstreams {
+			steps[i] = dnsStepPending
+		}
+		if !r.policyOnly {
+			steps[len(r.upstreams)] = dnsStepPending
+		}
 		for {
-			usedMaxDL := fl.maxDLNano.Load()
-			ips, srv, err := r.lookupCold(fctx, fl, name, startSeq, epoch, hostScope)
+			ips, srv, err := r.lookupCold(fctx, fl, name, startSeq, epoch, hostScope, &steps)
 			r.mu.Lock()
-			curMaxDL := fl.maxDLNano.Load()
-			// If a longer-deadline waiter joined right as the short-budget attempt ended,
-			// retry seamlessly under the extended budget before completing the flight.
+			curMaxDL := fl.latest.Load()
+			if hard, ok := fctx.Deadline(); ok && curMaxDL > hard.UnixNano() {
+				curMaxDL = hard.UnixNano()
+			}
+			// Only retry steps whose timer actually fired before the join.
+			// Never replay quick failures or a completed fallback.
 			if err != nil && fctx.Err() == nil && !fl.canceled && fl.waiters > 0 &&
-				usedMaxDL > 0 && (curMaxDL == 0 || curMaxDL > usedMaxDL) && time.Now().UnixNano() < curMaxDL {
+				time.Now().UnixNano() < curMaxDL && steps.extend(curMaxDL) {
 				r.mu.Unlock()
 				continue
 			}
@@ -485,12 +596,12 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 		}
 		return append([]netip.Addr(nil), fl.ips...), fl.server, false, nil
 	case <-ctx.Done():
-		r.releaseFlightWaiter(fkey, fl)
+		r.releaseFlightWaiter(fkey, fl, initDLNano)
 		return nil, "", false, ctx.Err()
 	}
 }
 
-func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string, startSeq, epoch uint64, hostScope dnsHostScope) ([]netip.Addr, string, error) {
+func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string, startSeq, epoch uint64, hostScope dnsHostScope, steps *dnsLookupSteps) ([]netip.Addr, string, error) {
 	if len(r.upstreams) == 0 {
 		ips, err := r.bootstrap(ctx, "ip", name)
 		if epoch != r.dnsEpoch() {
@@ -512,7 +623,7 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 	startedAt := time.Now()
 	effectiveDL := func() (time.Time, bool) {
 		if fl != nil {
-			if ns := fl.maxDLNano.Load(); ns > 0 {
+			if ns := fl.latest.Load(); ns > 0 {
 				dl := time.Unix(0, ns)
 				if fdl, ok := ctx.Deadline(); ok && dl.After(fdl) {
 					return fdl, true
@@ -527,48 +638,69 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 		return nil, "", errDNS
 	}
 	if !initDL.After(startedAt) {
+		steps.expirePending(initDL.UnixNano())
 		return nil, "", context.DeadlineExceeded
 	}
 	// The complete chain (including system) gets half the remaining caller
 	// budget, dynamically extended if a longer-deadline waiter joins fl.
 	// Divide the current remainder equally among untried upstreams plus system,
 	// reusing time saved by fast failures. Never reset dial_timeout.
-	chainEnd := func() time.Time {
-		dl, ok := effectiveDL()
-		if !ok {
-			return startedAt
-		}
-		rem := dl.Sub(startedAt)
-		if rem <= 0 {
-			return startedAt
-		}
-		return startedAt.Add(rem / 2)
+	chainEnd := func(dl time.Time) time.Time {
+		return startedAt.Add(dl.Sub(startedAt) / 2)
 	}
-	qctx, cancel := withDynamicDeadline(ctx, chainEnd)
+	var timerDL atomic.Int64
+	qctx, cancel := r.withDNSDeadline(ctx, &fl.dnsWaiters, func() time.Time {
+		dl, _ := effectiveDL()
+		timerDL.Store(dl.UnixNano())
+		return chainEnd(dl)
+	})
 	defer cancel()
 	chainError := func() error {
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		if qctx.Err() != nil || !time.Now().Before(chainEnd()) {
+		dl, _ := effectiveDL()
+		if qctx.Err() != nil || !time.Now().Before(chainEnd(dl)) {
+			expired := dl.UnixNano()
+			if qctx.Err() != nil {
+				expired = timerDL.Load()
+			}
+			steps.expirePending(expired)
 			return errDNS
 		}
 		return nil
 	}
+	left := 0
+	for _, state := range steps {
+		if state == dnsStepPending {
+			left++
+		}
+	}
+	if r.policyOnly {
+		left++ // keep the existing policy-chain reserve
+	}
 	for i, u := range r.upstreams {
+		if steps[i] != dnsStepPending {
+			continue
+		}
 		if e := chainError(); e != nil {
 			return nil, "", e
 		}
 		stepStart := time.Now()
-		stepsLeft := time.Duration(len(r.upstreams) - i + 1)
-		uctx, stop := withDynamicDeadline(qctx, func() time.Time {
-			rem := chainEnd().Sub(stepStart)
+		stepsLeft := time.Duration(left)
+		left--
+		var stepDL atomic.Int64
+		uctx, stop := r.withDNSDeadline(qctx, &fl.dnsWaiters, func() time.Time {
+			dl, _ := effectiveDL()
+			stepDL.Store(dl.UnixNano())
+			rem := chainEnd(dl).Sub(stepStart)
 			if rem <= 0 {
 				return stepStart
 			}
 			return stepStart.Add(rem / stepsLeft)
 		})
 		ips, ttl, complete, terminal := u.lookup(uctx, name)
+		stepExpired := uctx.Err() != nil
 		stop()
 		if ctx.Err() != nil {
 			return nil, "", ctx.Err()
@@ -584,20 +716,30 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 			return ips, u.ep.label(), nil
 		}
 		if terminal {
+			clear(steps[:]) // NXDOMAIN or complete NODATA ends the whole lookup
 			return nil, "", errDNS
 		}
+		steps[i] = 0
+		if stepExpired {
+			steps[i] = stepDL.Load()
+		}
+	}
+	if steps[len(r.upstreams)] != dnsStepPending {
+		return nil, "", errDNS
 	}
 	if e := chainError(); e != nil {
 		return nil, "", e
-	}
-	if r.policyOnly {
-		return nil, "", errDNS
 	}
 	// System answers have no known TTL and must never enter our cache.
 	ips, e := r.bootstrap(qctx, "ip", name)
+	var negative *net.DNSError
+	if errors.As(e, &negative) && negative.IsNotFound {
+		clear(steps[:])
+	}
 	if e := chainError(); e != nil {
 		return nil, "", e
 	}
+	steps[len(r.upstreams)] = 0
 	if len(ips) > maxDNSAddresses {
 		ips = ips[:maxDNSAddresses]
 	}

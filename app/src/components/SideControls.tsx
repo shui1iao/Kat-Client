@@ -6,7 +6,7 @@ import { Segmented, Switch } from './ui';
 import { measureDropdown, useDismissablePopup } from '../lib/floating';
 import { MODE_LABEL, type Mode } from '../client/types';
 import { resolveGroupPath } from '../client/groupDisplay';
-import { tunControl } from '../client/tray';
+import { tunControl, tunPhase } from '../client/tray';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
 
@@ -30,14 +30,21 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
 
   const sysShown = netPending?.key === 'sysproxy' ? netPending.enabled : !!sys?.enabled;
   const { on: tunOn, cleaning } = tunControl(tun);
-  const tunShown = netPending?.key === 'tun' ? netPending.enabled : tunOn;
+  const tunState = netPending?.key === 'tun' ? (netPending.enabled ? 'starting' : 'stopping') : tunPhase(tun);
+  const tunShown = !tunState && !!tun?.enabled;
   const tunDisabled = !tun || busy || !!netPending || cleaning || (!tun.error && !tunOn && (!tunReady || !service?.installed));
   const cleanupHint = cleaning ? '正在清理 TUN，请稍后再切换' : '';
-  const tunState = netPending?.key === 'tun' ? (netPending.enabled ? 'starting' : 'stopping') : tun?.state;
-  const tunTransition = cleaning || ['waiting_network', 'recovering', 'starting', 'stopping'].includes(tunState ?? '');
+  const tunTransition = !!tunState && tunState !== 'error';
+  const tunLabel = tunState ? `TUN ${{
+    waiting_network: '等待网络', recovering: '恢复中', starting: '启动中', stopping: '关闭中',
+    cleanup_pending: '清理中', error: '异常',
+  }[tunState]}` : 'TUN';
 
   const sysError = sys?.error ? errorText({ code: sys.error }) : '';
-  const tunError = tun?.error ? errorText({ code: tun.error }) : '';
+  const tunError = tunState !== 'error' ? '' : tun?.error ? errorText({ code: tun.error })
+    : tun?.state === 'egress_bind_unsafe' ? '物理出口校验未通过，TUN 暂停接管' : 'TUN 接管异常';
+  const tunHint = cleanupHint || tunError || (tunState ? tunLabel : '');
+  const tunHelp = tunHint && tunOn && !cleaning && !netPending ? `${tunHint}，点击关闭 TUN` : tunHint;
 
   if (collapsed) {
     const sysDisabled = !sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady);
@@ -61,9 +68,9 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
           disabled={tunDisabled}
           onClick={() => toggle('tun', !tunOn)}
           aria-pressed={tunShown}
-          aria-label={cleanupHint || 'TUN'}
+          aria-label={tunHelp || 'TUN'}
           data-toggle="tun"
-          {...tip(cleanupHint || tunError || (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
+          {...tip(tunHelp || (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
         >
           <Icon name="shield" size={17} />
         </button>
@@ -103,8 +110,9 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
           onClick={() => toggle('tun', !tunOn)}
           aria-pressed={tunShown}
           data-toggle="tun"
+          aria-label={tunHelp || 'TUN'}
           {...tip(
-            cleanupHint || tunError ||
+            tunHelp ||
               (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : null),
           )}
         >
@@ -113,7 +121,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
               <Icon name="alert" size={13} />
             </span>
           )}
-          <span className="ns-label">{cleaning ? 'TUN 清理中' : 'TUN'}</span>
+          <span className="ns-label">{tunLabel}</span>
           <Switch on={tunShown} />
         </button>
       </div>

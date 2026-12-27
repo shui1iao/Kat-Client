@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/outbound"
 	"github.com/shui1iao/Kat/internal/procattr"
 	"github.com/shui1iao/Kat/internal/tunstack"
@@ -746,9 +747,13 @@ func TestC50TUNUDPErrorQueueAndCancel(t *testing.T) {
 		t.Fatalf("UDP error false success %+v", end)
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
-	a := &udpAssociation{server: s, ctx: ctx, queue: make(chan packet, 1)}
+	a := &udpAssociation{server: s, ctx: ctx, queue: make(chan queuedPacket, 1), tunSend: func(context.Context, packet, time.Duration) {}}
+	before := flowstats.SendDrop.Load()
 	a.enqueue(packet{payload: []byte{1, 2, 3}})
 	a.enqueue(packet{payload: []byte{4}})
+	if flowstats.SendDrop.Load() <= before {
+		t.Fatal("missing TUN sender queue drop")
+	}
 	if len(a.queue) != 1 || a.queuedBytes.Load() != 3 {
 		t.Fatal("queue not bounded")
 	}

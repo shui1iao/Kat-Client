@@ -147,7 +147,7 @@ export default function App() {
                 }}
               />
             </TitleBar>
-            <main className="main">
+            <main className={page === 'overview' ? 'main is-home' : 'main'}>
               <div className={'content page-' + page}>
                 <CoreFaultBanner c={c} />
                 <ErrorBoundary scope="page" resetKey={page} onHome={page === 'overview' ? undefined : () => go('overview')}>

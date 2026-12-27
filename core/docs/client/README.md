@@ -170,6 +170,28 @@ are rate-limited observations, not unique flows or exact failure totals.
   conflict checks and retries; `table_total_us`/`table_max_us` time those
   calls, which may outlive the caller. The remaining outcome counters cover
   uncached attempts. No addresses or process identifiers are exported.
+- Windows `diagnostics.heap_top` also exports optional `udp_path` at the
+  report root, separate from `udp_attribution` for older readers. All values
+  are process totals or extrema, not per-game measurements. `send_queue` is
+  TUN's second sender queue (not the ingress byte gauge); `reply_queue` is the
+  endpoint-independent direct reply inbox. Both measure time until dequeue.
+  `dial_slot` times TUN UDP route admission; `egress_lock` / `device_lock`
+  measure contended shared lock waits only, `egress_check` times UDP source
+  selection and socket checks, `batch_write` times each batch write attempt
+  excluding unlocked waits. Shared locks and ring counters include other
+  traffic. Each timing reports `count`, `total_us`, `max_us`, `slow_10ms`
+  (at least 10 ms) and `last_slow_unix_ms` (zero if never slow).
+  `ingress_drop`, `send_drop`, `reply_drop`, `ring_retry`, `ring_drop` count
+  queue capacity refusals, slow ring waits and exhausted ring drops, not
+  network loss. `fragment_wait` times contended fragment slot waits only;
+  `fragment_busy` counts immediate capacity refusals, `fragment_timeout`
+  counts expired waits for a slot. Large UDP replies share the same retry
+  window across slot waits and ring retries, not a new window per fragment.
+  `owner_retry` / `owner_recovered` count bounded full proof
+  retries and successful same-owner retries. `owner_change` counts identity
+  transitions, `owner_retire` the mappings retired by them, and `mapping_open`
+  all TUN UDP mappings opened, including the first. Snapshots are not atomic
+  across fields. No flow identifiers, process details or payloads are stored.
 - `diagnostics.heap_top` additionally carries `memory_trend`, exported at the
   report root. The existing sampler records process and Go memory, GC cycles,
   goroutines and active TCP/UDP about every five minutes while running. The

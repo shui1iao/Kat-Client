@@ -19,7 +19,7 @@ type memberState struct {
 	openUntil        time.Time
 	observationEpoch uint64
 	suspectHosts     map[string]time.Time
-	udpRecovery      recovery
+	udpRecovery      udpRecovery
 	samples          []latencySample
 	recovery         recovery
 	real             quality
@@ -90,7 +90,9 @@ type autoGroup struct {
 	roundDone        chan struct{} // current automatic round terminal, even if incomplete/down
 	completeRound    bool
 	hasRound         bool
-	lastRound        time.Time
+	lastRound        time.Time // full-pool refresh, not a partial/manual member update
+	roundEnd         time.Time // last automatic round, complete or not; bounds demand-driven retries
+	coldRetryAt      time.Time // earliest demand-driven retry after a failed Smart bootstrap
 	fallbackRoundAt  time.Time // end of last independent full fallback evidence set
 	probing          bool
 	started          bool
@@ -403,7 +405,8 @@ func (g *autoGroup) tick() {
 		return
 	}
 	if g.cfg.kind != TypeSmart {
-		if g.cfg.head && g.cfg.lazy && g.hasRound && !g.cold && g.clk.Now().Sub(g.lastUse) >= g.cfg.interval {
+		// Fallback and LB never perform a latency-based cold selection.
+		if g.cfg.head && g.cfg.lazy && g.hasRound && (g.cfg.kind != TypeURLTest || !g.cold) && g.clk.Now().Sub(g.lastUse) >= g.cfg.interval {
 			g.scheduleTickLocked()
 			return
 		}
@@ -421,12 +424,16 @@ func (g *autoGroup) tick() {
 	g.scheduleTickLocked()
 }
 
+const incompleteRoundRetry = 30 * time.Second
+
 // useLocked records that the group is selecting a member for traffic.
 func (g *autoGroup) useLocked(now time.Time) {
 	g.lastUse = now
 	switch g.cfg.kind {
 	case TypeURLTest, TypeFallback, TypeLoadBalance:
-		if !g.hasRound || now.Sub(g.lastRound) >= g.cfg.interval {
+		// A member that cannot be measured keeps a round incomplete. Traffic
+		// must not turn that into back-to-back probes of the whole pool.
+		if !g.hasRound || now.Sub(g.lastRound) >= g.cfg.interval && now.Sub(g.roundEnd) >= min(g.cfg.interval, incompleteRoundRetry) {
 			g.triggerRoundLocked()
 		}
 	case TypeSmart:
@@ -458,9 +465,6 @@ func (g *autoGroup) acceptStartupSuccessLocked(i int, r ProbeSample) {
 		s.probeFailures = 0
 	}
 	g.addProbeLocked(i, r)
-	if r.At.After(g.lastRound) {
-		g.lastRound = r.At
-	}
 	g.startupSelectBestLocked(r.At)
 }
 
@@ -562,6 +566,7 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 	wg.Wait()
 	g.mu.Lock()
 	g.probing = false
+	g.roundEnd = g.clk.Now()
 	if ctx.Err() == nil && !g.closed {
 		first := !g.startupDone
 		g.startupDone = true
@@ -574,21 +579,34 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 			}
 		}
 		g.acceptSamplesLocked(res)
-		if first && g.cfg.head && streamed.Load() {
-			now := g.lastRound
-			if now.IsZero() {
-				now = g.clk.Now()
+		// A warm automatic check can be fully measured even if newer
+		// traffic superseded individual samples (e.g. active LB sessions).
+		// Advance only the schedule, never reapply stale health evidence.
+		if g.hasRound && g.cfg.kind != TypeSmart {
+			var end time.Time
+			for _, r := range res {
+				if r.At.IsZero() {
+					end = time.Time{}
+					break
+				}
+				end = maxTime(end, r.At)
 			}
+			g.lastRound = maxTime(g.lastRound, end)
+		}
+		if first && g.cfg.head && streamed.Load() {
 			g.hasRound = true
-			g.startupSelectBestLocked(now)
+			g.lastRound = maxTime(g.lastRound, g.clk.Now())
+			g.startupSelectBestLocked(g.lastRound)
 			g.markCompleteLocked()
-			g.closeFirstReadyLocked()
 			if g.cfg.kind != TypeSmart || !g.cfg.hasDamping {
 				g.gate.evidence = g.evidence
 				for _, el := range g.sitesElementsLocked() {
 					el.gate.evidence = g.evidence
 				}
 			}
+		}
+		if g.cfg.kind == TypeSmart && g.cold {
+			g.coldRetryAt = g.clk.Now().Add(firstRecoveryDelay)
 		}
 	}
 	g.unlock()
@@ -785,8 +803,8 @@ func (g *autoGroup) scheduleFallbackConfirmationLocked() {
 	g.retryStop = g.clk.AfterFunc(5*time.Second, g.retryStartup)
 }
 
-// candidatesLocked returns the member order for one connection (at most
-// maxAttempts entries); udp restricts it to UDP-capable members.
+// Smart UDP checks eligibility and limits actual attempts at reservation
+// time; all other paths return at most maxAttempts eligible members.
 func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int {
 	fixed, fixedOK := g.fixedHealthyLocked()
 	g.observeFixedLocked(fixedOK, triggerReselect)
@@ -827,9 +845,12 @@ func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int
 	if fixedOK {
 		order = orderCurrent(order, fixed)
 	}
+	if udp && g.cfg.kind == TypeSmart {
+		return order
+	}
 	out := make([]int, 0, maxAttempts)
 	for _, i := range order {
-		if (!g.fallbackUpLocked(i) && g.cfg.kind == TypeSmart) || (udp && (!g.members[i].UDP() || !g.st[i].udpRecovery.ready(now))) {
+		if (!g.fallbackUpLocked(i) && g.cfg.kind == TypeSmart) || (udp && !g.members[i].UDP()) {
 			continue
 		}
 		out = append(out, i)
@@ -857,11 +878,9 @@ func (g *autoGroup) closeFirstReadyLocked() {
 }
 
 func (g *autoGroup) markCompleteLocked() {
-	if !g.completeRound {
-		g.completeRound = true
-		if g.cfg.kind != TypeSmart || !g.cold {
-			g.closeFirstReadyLocked()
-		}
+	g.completeRound = true
+	if g.cfg.kind != TypeSmart || !g.cold {
+		g.closeFirstReadyLocked()
 	}
 }
 
@@ -889,10 +908,14 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	if e := ctx.Err(); e != nil {
 		return waitError(e)
 	}
+	prepared, _ := ctx.Value(preparedProbeKey{}).(bool)
+	// Desktop background targets retain the fast permission of their
+	// preflight. Manual preparation and ordinary probe dials never get it.
+	allowFast := g.cfg.head && (ctx.Value(bgPrepKey{}) != nil || ctx.Value(fastTrafficKey{}) != nil || (smart && prepared))
 	g.mu.Lock()
-	// This is a cold-admission gate only. Stopping background probing after
-	// a valid bootstrap must not invalidate the existing hot traffic path.
-	if smart && !g.cold {
+	// Stopping background probing after a valid bootstrap must not
+	// invalidate the existing hot traffic path.
+	if smart && !g.cold && (g.completeRound || allowFast) {
 		g.mu.Unlock()
 		return nil
 	}
@@ -903,9 +926,8 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	// A complete successful manual bootstrap is usable even for the standalone
 	// API. An unstarted cold Smart must not silently dial its zero-valued cur.
 	if !g.started {
-		ready := !smart || !g.cold
 		g.mu.Unlock()
-		if ready {
+		if !smart {
 			return nil
 		}
 		return errProbeDependencyUnready
@@ -915,12 +937,18 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 		g.mu.Unlock()
 		return waitError(life.Err())
 	}
-	allowFast := g.cfg.head && (ctx.Value(bgPrepKey{}) != nil || ctx.Value(fastTrafficKey{}) != nil)
-	if (smart && !g.cold) || (!smart && (g.completeRound || (allowFast && !g.cold))) {
+	if !smart && (g.completeRound || (allowFast && !g.cold)) {
 		g.mu.Unlock()
 		return nil
 	}
 	g.lastUse = g.clk.Now()
+	// Join any scheduled check in progress, but don't launch another
+	// full-pool check per flow while cold. Directed checks and the desktop
+	// startup retry are lifecycle-owned and bypass this demand-only gate.
+	if smart && g.cold && !g.probing && g.lastUse.Before(g.coldRetryAt) {
+		g.mu.Unlock()
+		return errProbeDependencyUnready
+	}
 	g.triggerRoundLocked()
 	ready := g.firstReady
 	if allowFast && g.fastReady != nil {
@@ -933,7 +961,7 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	g.mu.Unlock()
 	// A background target may discover a newly cold dependency after preflight.
 	// Never wait for that child's round while holding a shared HTTP slot.
-	if prepared, _ := ctx.Value(preparedProbeKey{}).(bool); prepared {
+	if prepared {
 		return errProbeDependencyUnready
 	}
 	select {
@@ -954,7 +982,7 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 			return waitError(e)
 		}
 		g.mu.Lock()
-		usable := !g.cold || g.cfg.fixed != ""
+		usable := (!g.cold && (g.completeRound || allowFast)) || g.cfg.fixed != ""
 		g.mu.Unlock()
 		if usable {
 			return nil
@@ -974,15 +1002,18 @@ func (g *autoGroup) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, e
 	if g.cfg.kind == TypeLoadBalance {
 		return g.lbDialTCP(ctx, dst)
 	}
-	if g.cfg.kind == TypeSmart {
-		return g.smartDialTCP(ctx, dst)
-	}
+	// Use the desktop fast-ready signal even for a Smart business dial that
+	// arrived before the first successful probe. Do not tag the dial itself:
+	// probe/dependency callers retain their own readiness policy.
 	waitCtx := ctx
 	if g.cfg.head && !isProbe(ctx) {
 		waitCtx = context.WithValue(ctx, fastTrafficKey{}, true)
 	}
 	if e := g.awaitFirst(waitCtx); e != nil {
 		return nil, e
+	}
+	if g.cfg.kind == TypeSmart {
+		return g.smartDialTCP(ctx, dst)
 	}
 	g.mu.Lock()
 	now := g.clk.Now()
@@ -1038,28 +1069,36 @@ func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, erro
 	g.reevaluateLocked(now, triggerReselect)
 	cands := g.candidatesLocked("", true, now)
 	g.unlock()
-	if len(cands) == 0 {
-		return nil, noMember(g.cfg.name, "UDP")
-	}
 	var errs []error
+	busy := false
 	for _, i := range cands {
-		if ctx.Err() != nil {
+		if len(errs) == maxAttempts || ctx.Err() != nil {
 			break
 		}
-		pc, err := g.members[i].ListenPacket(ctx)
-		if err == nil {
-			if g.cfg.kind != TypeSmart {
-				return pc, nil
+		var pc outbound.PacketConn
+		var err error
+		if g.cfg.kind == TypeSmart {
+			var attempted bool
+			pc, err, attempted = g.smartListenPacket(ctx, i)
+			if !attempted {
+				busy = busy || udpTrialBusyOnly(err)
+				continue // skipped members don't consume an attempt
 			}
-			return &obsPacket{PacketConn: pc, clk: g.clk, noReply: 0,
-				report: func(ok bool) { g.udpResult(i, ok) }}, nil
+		} else {
+			pc, err = g.members[i].ListenPacket(ctx)
+		}
+		if err == nil {
+			return pc, nil
 		}
 		errs = append(errs, err)
-		if g.cfg.kind == TypeSmart && !ignoredFailure(ctx, err) {
-			g.udpResult(i, false)
-		}
 	}
 	if len(errs) == 0 {
+		if len(cands) == 0 || ctx.Err() == nil {
+			if busy {
+				return nil, fmt.Errorf("group %q: %w", g.cfg.name, errUDPTrialBusy)
+			}
+			return nil, noMember(g.cfg.name, "UDP")
+		}
 		return nil, fmt.Errorf("group %q: %w", g.cfg.name, ctx.Err())
 	}
 	return nil, fmt.Errorf("group %q: %d member(s) failed: %w", g.cfg.name, len(errs), errors.Join(errs...))
@@ -1185,12 +1224,6 @@ func (g *autoGroup) realSuccess(i int, host string, ttfb time.Duration, hasTTFB 
 		}
 		g.smartReevalLocked(now, true)
 	}
-}
-
-func (g *autoGroup) udpResult(i int, ok bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.st[i].udpRecovery.observe(ok, g.clk.Now())
 }
 
 // Snapshot reports per-member state without any destination information.

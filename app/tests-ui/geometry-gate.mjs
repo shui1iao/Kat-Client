@@ -183,12 +183,12 @@ try {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Window and mode keys share one size and the control radius.
+          // 2. Window and mode keys share one height and the control radius.
           const keyRadius = '12px';
           for (const b of document.querySelectorAll('.winbtns button, .mode-seg > button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
-            const expectedWidth = b.closest('.mode-seg') ? 60 : 44;
+            const expectedWidth = b.closest('.mode-seg') ? 52 : 44;
             if (Math.round(r.width) !== expectedWidth || Math.round(r.height) !== 34 || rad !== keyRadius) {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }

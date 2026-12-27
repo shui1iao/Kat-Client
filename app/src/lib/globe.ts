@@ -1,8 +1,8 @@
 /**
- * Orbit backdrop. Two stacked canvases and a static fallback:
- *  - WebGL draws the planet, and only when the camera, theme or size changes;
- *  - 2D tracks the camera at display rate; route-only animation runs at 30 fps.
- *  - a cached 2D projection replaces both if WebGL or its textures are unavailable.
+ * Orbit backdrop: a planet made of points. Two stacked canvases and a static fallback:
+ *  - WebGL draws the points, and only when the camera, theme, size or a wave changes;
+ *  - 2D draws the routes on top of it;
+ *  - a single 2D projection of the same points replaces both if WebGL is unavailable.
  */
 export interface GlobePin {
   id: string;
@@ -13,14 +13,11 @@ export interface GlobePin {
 }
 
 export interface GlobeState {
-  /** `home` shows the open planet and lets it be turned; `page` lowers it behind the panels. */
-  view: 'home' | 'page';
   /** Pin the camera flies to; null centres the home view on the origin. */
   focus: string | null;
   /** Left edge of the panel area; follows the sidebar. */
   left: number;
   light: boolean;
-  acrylic: boolean;
   animated: boolean;
   home: { lat: number; lon: number; city?: string };
   pins: GlobePin[];
@@ -32,7 +29,7 @@ type LabelBox = { x: number; y: number; w: number; h: number; dy: number; shift?
 type Rotation = { lon: number; sinLon: number; cosLon: number; sinLat: number; cosLat: number };
 
 const RAD = Math.PI / 180;
-// Fixed resting view behind panels and on the static fallback.
+// Resting view until a city or a route gives a better one.
 const LON = 108;
 const LAT = -2;
 /** Latitude difference between the planet's centre and the open middle of the window. */
@@ -41,66 +38,55 @@ const ZOOM_MAX = 2;
 /** Left alone this long, a turned planet drifts back. */
 const IDLE_MS = 5000;
 const GROW = 0.9;
-/** How far the planet steps back behind a page's panels. */
-const DIM = 0.34;
-/** Only the planet uses a smaller viewport during motion. */
-const MOTION_DPR = 1.25;
 const FRAME_MS = 1000 / 30;
 const ARC_STEPS = 72;
+/** Points of the whole sphere; the sea keeps every seventh. */
+const POINTS = 42000;
+/** A wave crosses the planet in this many seconds; a quiet planet sends one now and then. */
+const WAVE = 2.6;
+const WAVE_GAP_MS = 6500;
+const WAVES = 3;
 
-const VERTEX = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
-const FRAGMENT = `precision highp float;
-uniform vec2 c,tilt;uniform float R,lo,lt,dpr,h,dm,glass;uniform sampler2D tn,tw,tp;
-const float PI=3.14159265;
-vec3 rot(vec3 v){return vec3(v.x,v.y*tilt.y+v.z*tilt.x,-v.y*tilt.x+v.z*tilt.y);}
-float hash(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+const VERTEX = `attribute vec4 p;uniform vec3 c;uniform vec2 size,lo,tilt;uniform float dpr,lt,quiet;uniform vec4 w0,w1,w2;varying vec4 col;
+float wave(vec4 w){if(w.w<0.)return 0.;float d=(acos(clamp(dot(p.xyz,w.xyz),-1.,1.))-w.w*1.15)*9.;return exp(-d*d)*exp(-w.w*1.05)*(1.-smoothstep(${(WAVE - 0.6).toFixed(1)},${WAVE.toFixed(1)},w.w));}
 void main(){
- vec2 f=vec2(gl_FragCoord.x,h*dpr-gl_FragCoord.y)/dpr;vec2 p=(f-c)/R;p.y=-p.y;float r=length(p);
- vec3 L=normalize(vec3(-.22,.60,.77));vec2 d=r>0.?p/r:vec2(0.);float side=mix(.42,1.,smoothstep(-.35,1.,d.y));
- // Fixed grazing light at the north-east limb; no clock or extra texture pass.
- float dawn=max(0.,1.-abs(d.x-.28)*2.1)*smoothstep(.50,.94,d.y);
- dawn*=dawn;
- float aa=1.5/(R*dpr);vec3 col=vec3(0.);
- // The globe interior needs neither the sky nor the atmosphere behind it.
- if(r>1.-aa){
-  vec3 nightBg=vec3(.014,.024,.05)+vec3(.012,.026,.055)*(1.-f.y/h);
-  vec3 dayBg=mix(vec3(.997,.999,1.),vec3(.918,.954,.998),f.y/h);col=mix(nightBg,dayBg,lt);
-  if(lt<.5&&r>1.02){float s=hash(floor(f/2.));if(s>.9988)col+=vec3(.55,.65,.85)*fract(s*7919.)*.6;}
-  float o=max(r-1.,0.);
-  float air=exp(-o*11.),rim=exp(-o*70.);
-  vec3 halo=(vec3(.045,.17,.39)*air+vec3(.17,.44,.66)*rim)*side;
-  halo+=dawn*(vec3(.19,.41,.43)*air+vec3(.70,.49,.31)*rim);
-  vec3 day=mix(col,vec3(.57,.84,1.),air*side*.53);
-  col=mix(col+halo,mix(day,vec3(1.),rim*.88+dawn*(air-rim)*.9),lt);
- }
- if(r<1.+aa){
-  float z=sqrt(max(0.,1.-r*r));vec3 n=vec3(p,z),e=rot(n);
-  float lat=asin(clamp(e.y,-1.,1.)),lon=atan(e.x,e.z)+lo;vec2 uv=vec2(fract(lon/(2.*PI)+.5),.5-lat/PI);
-  float w=texture2D(tw,uv).r,t=texture2D(tp,uv).r,tx=texture2D(tp,uv+vec2(.0008)).r;
-  float dif=.5+.5*dot(n,L);vec3 a=vec3(0.),b=vec3(0.);
-  if(lt<1.){
-   vec3 nt=texture2D(tn,uv).rgb;float city=smoothstep(.13,.52,dot(nt,vec3(.35,.4,.25)));
-   a=mix(vec3(.058,.080,.125),vec3(.016,.040,.092),w)+(1.-w)*(t*.12+(t-tx)*.55)*vec3(.6,.75,1.);
-   a*=mix(.40,1.30,dif*dif);
-   float limb=1.-z, haze=limb*limb*limb, edge=haze*haze*haze;
-   a+=haze*(vec3(.065,.245,.54)+dawn*vec3(.11,.26,.23))*side;
-   a+=edge*(vec3(.48,.72,.94)+dawn*vec3(.55,.39,.28))*side;
-   a+=(city*vec3(1.5,1.10,.68)*1.25+city*city*vec3(.9,.84,.7))*mix(.5,1.,z);
+ vec3 q=vec3(p.x*lo.y-p.z*lo.x,p.y,p.x*lo.x+p.z*lo.y);q=vec3(q.x,q.y*tilt.y-q.z*tilt.x,q.y*tilt.x+q.z*tilt.y);
+ float w=min(wave(w0)+wave(w1)+wave(w2),1.3),dk=1.-lt,land=p.w;q*=1.+w*.03;
+ vec2 at=vec2(c.x+q.x*c.z,c.y-q.y*c.z);gl_Position=vec4(at.x/size.x*2.-1.,1.-at.y/size.y*2.,0.,1.);
+ float f=smoothstep(-.12,.55,q.z),back=1.-smoothstep(-.35,.02,q.z);
+ // Electric blue in the south-east, cyan in the north-west; the near side is deeper by day and brighter by night.
+ vec3 a=mix(vec3(.10,.32,1.),vec3(.22,.48,1.),dk),b=mix(vec3(.02,.70,.84),vec3(.13,.90,.96),dk);
+ vec3 k=mix(a,b,clamp(.5+q.y*.55-q.x*.45,0.,1.));k=mix(k,mix(vec3(.02,.10,.42),vec3(.86,.97,1.),dk),.28*f*land);
+ k=mix(k,mix(vec3(0.,.78,.86),vec3(1.),dk),min(w,1.)*.75);
+ float al=mix(.10,.95,f)*land+(1.-land)*mix(.05,.26,f);al=mix(al,land*mix(.16,.22,dk),back);al+=w*.55*(1.-back*.8);
+ // The sidebar and the readings stay on clear ground.
+ al=clamp(al,0.,1.)*smoothstep(quiet-20.,quiet+300.,at.x);
+ gl_PointSize=dpr*pow(c.z/300.,.8)*(mix(1.2,2.9,f)*mix(.62,1.,land)+w*2.2*(1.-back));col=vec4(k*al,al);}`;
+const FRAGMENT = 'precision mediump float;varying vec4 col;void main(){gl_FragColor=col*(1.-smoothstep(.36,.5,length(gl_PointCoord-.5)));}';
+
+/** Evenly spread points, four numbers each: position and 1 for land, 0 for sea. */
+function cloud(image: HTMLImageElement): Float32Array | null {
+  const w = 1024, h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  if (!g || !image.naturalWidth) return null;
+  g.drawImage(image, 0, 0, w, h);
+  const map = g.getImageData(0, 0, w, h).data;
+  const out: number[] = [];
+  for (let i = 0; i < POINTS; i++) {
+    const y = 1 - (2 * (i + 0.5)) / POINTS;
+    const r = Math.sqrt(1 - y * y);
+    const a = i * Math.PI * (3 - Math.sqrt(5));
+    const x = r * Math.cos(a), z = r * Math.sin(a);
+    const row = Math.min(h - 1, Math.floor((0.5 - Math.asin(y) / Math.PI) * h));
+    const col = Math.min(w - 1, Math.floor((Math.atan2(x, z) / (2 * Math.PI) + 0.5) * w));
+    const land = map[(row * w + col) * 4] < 128;
+    if (land || i % 7 === 0) out.push(x, y, z, land ? 1 : 0);
   }
-  if(lt>0.){
-   b=mix(vec3(.985,.992,1.),vec3(.61,.80,.98),w)+(1.-w)*(t-tx)*vec3(1.0);b*=mix(.90,1.03,dif);
-   b=mix(b,vec3(.95,.99,1.),pow(1.-z,2.6)*.85);b+=dawn*vec3(.07,.04,.01)*(1.-z);b-=(1.-w)*(1.-smoothstep(0.,.12,t))*vec3(.035,.02,.0);
-  }
-  col=mix(mix(a,b,lt),col,smoothstep(1.-aa,1.+aa,r));
- }
- // Quiet side for the sidebar and readings, and a step back behind panels; dithered here so neither shows bands.
- float v=1.-smoothstep(0.,620.,f.x);v=1.-(1.-.94*v)*(1.-dm);
- col=mix(col,mix(vec3(.0157,.0275,.055),vec3(.969,.981,.996),lt),v);
- col+=(hash(f*dpr)-.5)/255.;
- // WebView2 composites premultiplied pixels over Desktop Acrylic. Keep the
- // map clearer than the sky and soften the change in the atmospheric rim.
- float alpha=1.-glass*mix(.15,.40,smoothstep(.985,1.055,r));
- gl_FragColor=vec4(clamp(col,0.,1.)*alpha,alpha);}`;
+  return new Float32Array(out);
+}
 
 function toVec(lat: number, lon: number): Vec {
   const cos = Math.cos(lat * RAD);
@@ -145,13 +131,11 @@ function nearestLabelY(neighbours: LabelBox[], y: number, h: number, fits: (v: n
   return best;
 }
 
-/** Camera per view; anchored to the panel area so the planet grows with the window. */
-function cameraFor({ view, left }: GlobeState, w: number, h: number): Camera {
+/** Anchored to the panel area so the planet grows with the window. */
+function cameraFor({ left }: GlobeState, w: number, h: number): Camera {
   const span = w - left - 12;
   const s = Math.min(span / 862, (h - 118) / 692);
-  return view === 'home'
-    ? { x: left + span * 0.5615, y: h * 0.699, r: 436 * s }
-    : { x: left + span * 0.6, y: h + 130 * s, r: 560 * s };
+  return { x: left + span * 0.5615, y: h * 0.699, r: 436 * s };
 }
 
 /** Magnifies around the open middle of the window, so what is being looked at stays put. */
@@ -160,88 +144,19 @@ function magnify(cam: Camera, zoom: number): Camera {
   return { x: cam.x, y: ay + (cam.y - ay) * zoom, r: cam.r * zoom };
 }
 
-/** Sample the existing maps once per fallback theme, never per frame or window resize.
- * Same inverse orthographic projection as FRAGMENT, fixed at the resting view. */
-function staticSphere(images: HTMLImageElement[], light: boolean): HTMLCanvasElement | null {
-  const size = 1024;
-  const canvas = document.createElement('canvas');
-  canvas.width = size * 2;
-  canvas.height = size;
-  const g = canvas.getContext('2d', { willReadFrequently: true });
-  if (!g) return null;
-  const sample = (image: HTMLImageElement) => {
-    if (!image.naturalWidth) return null;
-    g.drawImage(image, 0, 0, size * 2, size);
-    return g.getImageData(0, 0, size * 2, size).data;
-  };
-  const water = sample(images[1]);
-  const relief = sample(images[2]);
-  const night = light ? null : sample(images[0]);
-  if (!water && !relief && !night) return null;
-  canvas.width = size;
-  const sphere = g.createImageData(size, size);
-  const pixels = sphere.data;
-  const sin = Math.sin(LAT * RAD), cos = Math.cos(LAT * RAD);
-  for (let row = 0; row < size; row++) {
-    const y = 1 - (row + 0.5) * 2 / size;
-    for (let col = 0; col < size; col++) {
-      const x = (col + 0.5) * 2 / size - 1;
-      const d = 1 - x * x - y * y;
-      if (d <= 0) continue;
-      const z = Math.sqrt(d);
-      const u = Math.atan2(x, z * cos - y * sin) / (2 * Math.PI) + LON / 360 + 0.5;
-      const v = 0.5 - Math.asin(y * cos + z * sin) / Math.PI;
-      const i = 4 * (Math.floor(v * size) * size * 2 + Math.floor((u % 1) * size * 2));
-      const t = relief?.[i] ?? 0;
-      const sea = water ? water[i] / 255 : t > 0 ? 0 : 1;
-      const ridge = (t - (relief?.[i + 4] ?? t)) * (1 - sea);
-      const sun = 0.5 + 0.5 * (-0.22 * x + 0.60 * y + 0.77 * z);
-      const rim = (1 - z) ** 3;
-      const p = 4 * (row * size + col);
-      if (light) {
-        const shade = (0.90 + 0.13 * sun) * (1 - rim);
-        pixels[p] = (251 - 73 * sea + ridge) * shade + 245 * rim;
-        pixels[p + 1] = (253 - 40 * sea + ridge) * shade + 251 * rim;
-        pixels[p + 2] = (255 - 6 * sea + ridge) * shade + 255 * rim;
-      } else {
-        const land = (1 - sea) * (11 + t * 0.12) + ridge * 0.55;
-        const shade = 0.4 + 0.9 * sun * sun;
-        const city = Math.max(0, (night?.[i] ?? 0) - 33) * (0.5 + z);
-        pixels[p] = (4 + land * 0.8) * shade + 56 * rim + 3 * city;
-        pixels[p + 1] = (10 + land) * shade + 106 * rim + 2.2 * city;
-        pixels[p + 2] = (23 + land) * shade + 192 * rim + 1.4 * city;
-      }
-      pixels[p + 3] = 255;
-    }
-  }
-  g.putImageData(sphere, 0, 0);
-  return canvas;
-}
+interface Wave { at: Vec; t: number }
 
 class Planet {
   private gl: WebGLRenderingContext | null = null;
   private loc: Record<string, WebGLUniformLocation | null> = {};
-  private images: HTMLImageElement[];
-  private loaded = 0;
+  private image = new Image();
+  private points: Float32Array | null = null;
   private lost = false;
   private firstDraw = true;
-  private scale = 0;
-  private fallback?: { light: boolean; sphere: HTMLCanvasElement | null };
 
-  constructor(
-    private canvas: HTMLCanvasElement,
-    private textures: [string, string, string],
-    private onReady: () => void,
-  ) {
-    canvas.style.transformOrigin = 'left bottom';
-    this.images = textures.map((src) => {
-      const image = new Image();
-      image.onload = image.onerror = () => {
-        if (++this.loaded === textures.length) this.build();
-      };
-      image.src = src;
-      return image;
-    });
+  constructor(private canvas: HTMLCanvasElement, private source: string, private onReady: () => void) {
+    this.image.onload = this.image.onerror = () => this.build();
+    this.image.src = source;
   }
 
   get ready() {
@@ -255,38 +170,34 @@ class Planet {
 
   restore() {
     this.lost = false;
-    if (this.loaded === this.images.length && !this.retryImages()) this.build();
+    if (this.image.complete && !this.retry()) this.build();
   }
 
-  /** Retry a failed local asset on restoration or reopening, never on a timer. */
-  retryImages() {
-    if (this.lost || this.loaded !== this.images.length) return false;
-    this.images.forEach((image, i) => {
-      if (!image.naturalWidth) {
-        this.loaded--;
-        image.src = this.textures[i];
-      }
-    });
-    return this.loaded < this.images.length;
+  /** Load a failed local asset again on restoration or reopening, never on a timer. */
+  retry() {
+    if (this.lost || !this.image.complete || this.image.naturalWidth) return false;
+    this.image.src = this.source;
+    return true;
   }
 
   private build() {
     this.firstDraw = true;
-    this.fallback = undefined;
     try {
-      if (!this.lost && this.images.every((img) => img.naturalWidth)) this.init();
+      this.points ??= cloud(this.image);
+      if (!this.lost && this.points) this.init(this.points);
     } catch {
-      // Context creation, compilation or texture upload may throw instead of returning null.
+      // Context creation, compilation or upload may throw instead of returning null.
       this.gl = null;
     }
     this.onReady();
   }
 
-  private init() {
+  private init(points: Float32Array) {
     const gl = this.canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, powerPreference: 'low-power' });
     if (!gl || gl.isContextLost()) return;
     const program = gl.createProgram();
-    if (!program) return;
+    const buffer = gl.createBuffer();
+    if (!program || !buffer) return;
     for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
       const shader = gl.createShader(type);
       if (!shader) return;
@@ -295,89 +206,70 @@ class Planet {
       if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return;
       gl.attachShader(program, shader);
     }
+    gl.bindAttribLocation(program, 0, 'p');
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
     gl.useProgram(program);
-    const buffer = gl.createBuffer();
-    if (!buffer) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const attr = gl.getAttribLocation(program, 'a');
-    gl.enableVertexAttribArray(attr);
-    gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0);
-    for (const n of ['c', 'R', 'lo', 'tilt', 'lt', 'dpr', 'h', 'dm', 'glass']) this.loc[n] = gl.getUniformLocation(program, n);
-    for (const [i, name] of ['tn', 'tw', 'tp'].entries()) {
-      const texture = gl.createTexture();
-      if (!texture) return;
-      gl.activeTexture(gl.TEXTURE0 + i);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, this.images[i]);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.uniform1i(gl.getUniformLocation(program, name), i);
-    }
+    gl.bufferData(gl.ARRAY_BUFFER, points, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0, 0, 0, 0);
+    for (const n of ['c', 'size', 'lo', 'tilt', 'dpr', 'lt', 'quiet', 'w0', 'w1', 'w2']) this.loc[n] = gl.getUniformLocation(program, n);
     if (gl.getError() === gl.NO_ERROR && !gl.isContextLost()) this.gl = gl;
   }
 
-  draw(cam: Camera, rot: Rotation, light: number, dim: number, dpr: number, h: number, density: number, acrylic: boolean) {
+  draw(cam: Camera, rot: Rotation, light: number, dpr: number, w: number, h: number, quiet: number, waves: Wave[], now: number) {
     const gl = this.gl;
     if (!gl || gl.isContextLost()) return false;
-    // Keep both backing stores fixed. Scale just the bottom-left WebGL viewport
-    // from its own origin, with one extra texel for filtering at the edges.
-    const scale = dpr / density;
-    const { width, height } = this.canvas;
-    if (scale !== this.scale) {
-      this.canvas.style.transform = scale === 1 ? '' : `scale(${scale})`;
-      this.scale = scale;
-    }
-    gl.viewport(0, 0, Math.min(width, Math.ceil(width / scale) + 1), Math.min(height, Math.ceil(height / scale) + 1));
-    gl.uniform2f(this.loc.c, cam.x, cam.y);
-    gl.uniform1f(this.loc.R, cam.r);
-    gl.uniform1f(this.loc.lo, rot.lon);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.uniform3f(this.loc.c, cam.x, cam.y, cam.r);
+    gl.uniform2f(this.loc.size, w, h);
+    gl.uniform2f(this.loc.lo, rot.sinLon, rot.cosLon);
     gl.uniform2f(this.loc.tilt, rot.sinLat, rot.cosLat);
+    gl.uniform1f(this.loc.dpr, dpr);
     gl.uniform1f(this.loc.lt, light);
-    gl.uniform1f(this.loc.dpr, density);
-    gl.uniform1f(this.loc.h, h);
-    gl.uniform1f(this.loc.dm, dim);
-    gl.uniform1f(this.loc.glass, acrylic ? 1 : 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.uniform1f(this.loc.quiet, quiet);
+    for (let i = 0; i < WAVES; i++) {
+      const wave = waves[i];
+      if (wave) gl.uniform4f(this.loc['w' + i], wave.at[0], wave.at[1], wave.at[2], Math.max(0, now - wave.t) / 1000);
+      else gl.uniform4f(this.loc['w' + i], 0, 0, 0, -1);
+    }
+    gl.drawArrays(gl.POINTS, 0, this.points!.length / 4);
     if (this.firstDraw && gl.getError() !== gl.NO_ERROR) return false;
     this.firstDraw = false;
-    this.fallback = undefined;
     return !gl.isContextLost();
   }
 
-  drawStatic(canvas: HTMLCanvasElement, state: GlobeState, w: number, h: number) {
+  /** One still picture without WebGL; no routes, no turning. */
+  drawStatic(canvas: HTMLCanvasElement, cam: Camera, rot: Rotation, light: boolean, dpr: number, w: number, h: number, quiet: number) {
     canvas.hidden = true;
-    if (this.loaded !== this.images.length) return;
-    const { light } = state;
-    try {
-      if (!this.fallback || this.fallback.light !== light) this.fallback = { light, sphere: staticSphere(this.images, light) };
-      const { sphere } = this.fallback;
-      const g = canvas.getContext('2d');
-      if (!g || !sphere) return;
-      canvas.width = w;
-      canvas.height = h;
-      const { x, y, r } = cameraFor(state, w, h);
-      g.globalAlpha = state.view === 'home' ? 1 : 1 - DIM;
-      g.drawImage(sphere, x - r, y - r, r * 2, r * 2);
-      // Quiet the part behind the dashboard readings, just as in the shader.
-      const fade = g.createLinearGradient(0, 0, 620, 0);
-      fade.addColorStop(0, light ? '#f7fafff0' : '#04070ef0');
-      fade.addColorStop(1, 'transparent');
-      g.globalCompositeOperation = 'source-atop';
-      g.fillStyle = fade;
-      g.fillRect(0, 0, w, h);
-      canvas.hidden = false;
-    } catch {
-      // No readable map or no 2D renderer: keep the window background alone.
-      this.fallback = { light, sphere: null };
+    const g = canvas.getContext('2d');
+    const { points } = this;
+    if (!g || !points) return;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    g.scale(dpr, dpr);
+    g.fillStyle = light ? '#1C6BE8' : '#4FC4F0';
+    const size = 1.9 * Math.pow(cam.r / 300, 0.8);
+    for (let i = 0; i < points.length; i += 4) {
+      const x = points[i] * rot.cosLon - points[i + 2] * rot.sinLon;
+      const z = points[i] * rot.sinLon + points[i + 2] * rot.cosLon;
+      const depth = points[i + 1] * rot.sinLat + z * rot.cosLat;
+      if (depth < 0.02) continue;
+      const px = cam.x + x * cam.r, py = cam.y - (points[i + 1] * rot.cosLat - z * rot.sinLat) * cam.r;
+      const clear = Math.max(0, Math.min(1, (px - quiet) / 300));
+      g.globalAlpha = (points[i + 3] ? 0.9 : 0.2) * Math.min(1, 0.2 + depth * 1.6) * clear;
+      g.fillRect(px, py, size, size);
     }
+    canvas.hidden = false;
   }
 
   dispose() {
-    for (const image of this.images) image.onload = image.onerror = null;
+    this.image.onload = this.image.onerror = null;
     this.gl?.getExtension('WEBGL_lose_context')?.loseContext();
     this.gl = null;
   }
@@ -391,7 +283,6 @@ export class Globe {
   private dpr = 1;
   private cam: Camera | null = null;
   private light: number;
-  private dim: number;
   private base0: Camera | null = null;
   private lon = LON;
   private lat = LAT;
@@ -403,12 +294,10 @@ export class Globe {
   /** Turned by hand: ignore the resting view until left alone. */
   private free = false;
   private idle = 0;
-  private sharpen = 0;
-  private motionDensity = MOTION_DPR;
-  private slowFrames = 0;
-  private lastMotion = 0;
+  private pulse = 0;
   private drag: { x: number; y: number; t: number; travel: number } | null = null;
-  private ripples: { at: Vec; t: number }[] = [];
+  /** Rings running over the points, newest first. */
+  private waves: Wave[] = [];
   /** Only pending and growing routes; a finished route keeps its cached geometry. */
   private born = new Map<string, number>();
   private interactive = false;
@@ -420,6 +309,8 @@ export class Globe {
   private last = 0;
   private life = 0;
   private dirty = true;
+  /** Routes or labels changed without the camera. */
+  private stale = true;
   private visible = true;
   private observer: ResizeObserver;
   private abort = new AbortController();
@@ -429,19 +320,18 @@ export class Globe {
     private base: HTMLCanvasElement,
     private fx: HTMLCanvasElement,
     private fallback: HTMLCanvasElement,
-    textures: [string, string, string],
+    land: string,
     private pinElement: (id: string) => HTMLElement | null,
     private onTap: () => void,
     private state: GlobeState,
   ) {
     this.light = state.light ? 1 : 0;
-    this.dim = state.view === 'home' ? 0 : DIM;
     try {
       this.ctx = fx.getContext('2d');
     } catch {
       this.ctx = null;
     }
-    this.planet = new Planet(base, textures, () => this.invalidate());
+    this.planet = new Planet(base, land, () => this.invalidate());
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(base);
     const { signal } = this.abort;
@@ -456,7 +346,7 @@ export class Globe {
     this.reduced.addEventListener('change', this.syncMotion, { signal });
     this.syncMotion();
     fx.addEventListener('pointerdown', (e) => {
-      if (!this.interactive || e.button !== 0 || this.state.view !== 'home') return;
+      if (!this.interactive || e.button !== 0) return;
       this.drag = { x: e.clientX, y: e.clientY, t: e.timeStamp, travel: 0 };
       this.vLon = this.vLat = 0;
       this.hold();
@@ -486,7 +376,7 @@ export class Globe {
       if (e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
       if (d.travel < 4) {
         const at = this.unproject(e.offsetX, e.offsetY);
-        if (at) this.ripples = [...this.ripples.slice(-4), { at, t: performance.now() }];
+        if (at) this.wave(at);
         this.onTap();
       }
       this.hold();
@@ -494,7 +384,7 @@ export class Globe {
     fx.addEventListener('pointerup', release, { signal });
     fx.addEventListener('pointercancel', release, { signal });
     fx.addEventListener('wheel', (e) => {
-      if (!this.interactive || this.state.view !== 'home') return;
+      if (!this.interactive) return;
       e.preventDefault();
       this.zoomGoal = Math.max(1, Math.min(ZOOM_MAX, this.zoomGoal * Math.exp(-e.deltaY * 0.0016)));
       this.hold();
@@ -503,39 +393,9 @@ export class Globe {
     this.resize();
   }
 
-  // The non-home background has no text or routes. Take the low-resolution
-  // viewport directly after drawArrays (WebGL discards it on presentation).
-  // Reuse the fallback surface; no pixel readback, timers or extra full-size map.
-  private bakeBackdrop(density: number) {
-    const canvas = this.fallback;
-    const ctx = canvas.getContext('2d');
-    if (!ctx || !('filter' in ctx)) return;
-    const w = Math.ceil(this.w / 4), h = Math.ceil(this.h / 4);
-    if (canvas.width !== w) canvas.width = w;
-    if (canvas.height !== h) canvas.height = h;
-    ctx.save();
-    try {
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
-      ctx.clearRect(0, 0, w, h);
-      ctx.filter = 'blur(5px) saturate(112%)';
-      const sw = this.w * density, sh = this.h * density;
-      ctx.drawImage(this.base, 0, this.base.height - sh, sw, sh, 0, 0, w, h);
-      canvas.hidden = false;
-      this.base.parentElement!.setAttribute('data-baked', '');
-    } finally {
-      ctx.restore();
-    }
-  }
-
-  private unbake() {
-    this.base.parentElement!.removeAttribute('data-baked');
-    this.fallback.hidden = true;
-  }
-
   /** Never show or hit-test a route without a rendered planet underneath it. */
   private suspend() {
-    this.unbake();
+    this.fallback.hidden = true;
     this.interactive = false;
     this.base.style.visibility = this.fx.style.visibility = 'hidden';
     this.fx.style.opacity = '0';
@@ -553,43 +413,58 @@ export class Globe {
     this.drag = null;
     this.free = false;
     this.vLon = this.vLat = 0;
-    this.ripples = [];
-    window.clearTimeout(this.sharpen);
-    this.sharpen = 0;
+    this.waves = [];
     window.clearTimeout(this.idle);
+    window.clearTimeout(this.pulse);
   }
 
   private syncMotion = () => {
-    this.fx.parentElement!.toggleAttribute('data-still', !this.state.animated || this.reduced.matches);
+    this.fx.parentElement!.toggleAttribute('data-still', this.still);
     this.invalidate();
+    this.beat();
   };
 
   set(next: GlobeState) {
     const prev = this.state;
     this.state = next;
-    if (next.view !== prev.view) this.unbake();
     if (next.animated !== prev.animated) this.syncMotion();
-    const viewChanged = next.view !== prev.view || next.left !== prev.left || next.light !== prev.light || next.acrylic !== prev.acrylic;
+    const viewChanged = next.left !== prev.left || next.light !== prev.light;
+    const homeChanged = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon || !!next.home.city !== !!prev.home.city;
     if (!this.interactive) {
-      if (viewChanged) this.invalidate();
+      // The still picture is aimed too.
+      if (viewChanged || homeChanged || next.focus !== prev.focus) this.invalidate();
       return;
     }
-    const homeChanged = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon;
     const moved = homeChanged || next.pins.length !== prev.pins.length || next.pins.some((p, i) => {
       const old = prev.pins[i];
       return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon;
     });
     if (moved) this.plot();
-    if (next.focus !== prev.focus || next.view !== prev.view || (homeChanged && next.view === 'home')) this.rest();
+    if (next.focus !== prev.focus || homeChanged) this.rest();
     else if (viewChanged) this.invalidate();
-    else if (moved || next.pins.some((p, i) => p.weight !== prev.pins[i].weight)) this.schedule();
+    else if (moved || next.pins.some((p, i) => p.weight !== prev.pins[i].weight)) {
+      this.stale = true;
+      this.schedule();
+    }
+  }
+
+  /** Gone from the overview: come back to a settled planet, not to the end of an old gesture. */
+  leave() {
+    this.drag = null;
+    this.vLon = this.vLat = 0;
+    this.waves = [];
+    this.rest();
+    ({ lon: this.lon, lat: this.lat, zoom: this.zoom } = this.aim());
   }
 
   setVisible(visible: boolean) {
-    if (visible && !this.visible && !this.interactive) this.planet.retryImages();
+    if (visible && !this.visible && !this.interactive) this.planet.retry();
     this.visible = visible;
-    if (visible) this.invalidate();
-    else {
+    if (visible) {
+      this.invalidate();
+      this.beat();
+    } else {
+      window.clearTimeout(this.pulse);
       cancelAnimationFrame(this.raf);
       this.raf = 0;
       this.last = 0;
@@ -601,28 +476,44 @@ export class Globe {
     this.observer.disconnect();
     cancelAnimationFrame(this.raf);
     window.clearTimeout(this.idle);
-    window.clearTimeout(this.sharpen);
+    window.clearTimeout(this.pulse);
     this.planet.dispose();
   }
 
   /** The hand is on the planet; let go of it again after a while. */
   private hold() {
     this.free = true;
-    // A drag can pause without a pointerup. Restore detail once, without polling.
-    window.clearTimeout(this.sharpen);
-    this.sharpen = 0;
-    if (this.drag?.travel && this.state.animated && !this.reduced.matches) {
-      this.sharpen = window.setTimeout(() => {
-        this.sharpen = 0;
-        this.invalidate();
-      }, 100);
-    }
     window.clearTimeout(this.idle);
     this.idle = window.setTimeout(() => !this.drag && this.rest(), IDLE_MS);
     this.invalidate();
   }
 
-  /** Back to the origin, the focused route or the page backdrop. */
+  private get still() {
+    return !this.state.animated || this.reduced.matches;
+  }
+
+  /** One ring from a place on the planet. */
+  private wave(at: Vec) {
+    if (this.still) return;
+    this.waves = [{ at, t: performance.now() }, ...this.waves].slice(0, WAVES);
+    this.schedule();
+  }
+
+  /** The regions in use answer in turn, one ring every few seconds; nothing runs in between. */
+  private beat(turn = 0) {
+    window.clearTimeout(this.pulse);
+    if (this.still || !this.interactive || !this.visible) return;
+    this.pulse = window.setTimeout(() => {
+      const { pins } = this.state;
+      if (!this.drag && pins.length) {
+        const pin = pins[turn % pins.length];
+        this.wave(toVec(pin.lat, pin.lon));
+      }
+      this.beat(turn + 1);
+    }, WAVE_GAP_MS);
+  }
+
+  /** Back to the origin, or the focused route. */
   private rest() {
     window.clearTimeout(this.idle);
     this.free = false;
@@ -632,9 +523,9 @@ export class Globe {
 
   /** Frames home and the focused pin together: close pairs get closer, far ones share the horizon. */
   private aim(): { lon: number; lat: number; zoom: number } {
-    const { view, home, pins, focus } = this.state;
-    if (view !== 'home' || (!focus && !home.city)) return { lon: LON, lat: LAT, zoom: 1 };
+    const { home, pins, focus } = this.state;
     const pin = pins.find((p) => p.id === focus);
+    if (!focus && !home.city) return { lon: LON, lat: LAT, zoom: 1 };
     if (!pin) return { lon: home.lon, lat: Math.max(-80, home.lat - TILT), zoom: 1 };
     const a = toVec(home.lat, home.lon);
     const b = toVec(pin.lat, pin.lon);
@@ -657,6 +548,7 @@ export class Globe {
       }
     }
     const origin = toVec(home.lat, home.lon);
+    this.stale = true;
     pins.forEach((p, i) => {
       const path = `${home.lat},${home.lon}:${p.lat},${p.lon}`;
       if (this.routes.get(p.id)?.path === path) return;
@@ -692,41 +584,27 @@ export class Globe {
     if (!this.raf && this.visible) this.raf = requestAnimationFrame(this.frame);
   }
 
-  // Measure adjacent camera frames only. A slow data refresh or the 30 Hz line
-  // reveal is not evidence of GPU pressure. Only step down within a gesture;
-  // avoid bouncing between scales, and always redraw at full density at rest.
-  private renderDensity(now: number, motion: boolean) {
-    if (!motion) {
-      this.lastMotion = 0;
-      return this.dpr;
-    }
-    const elapsed = now - this.lastMotion;
-    if (!this.lastMotion || elapsed > 180) {
-      this.motionDensity = Math.min(this.dpr, MOTION_DPR);
-      this.slowFrames = 0;
-    } else if (elapsed > 24) {
-      if (++this.slowFrames >= 3) {
-        this.motionDensity = Math.max(0.8, this.motionDensity * 0.82);
-        this.slowFrames = 0;
-      }
-    } else {
-      this.slowFrames = Math.max(0, this.slowFrames - 1);
-    }
-    this.lastMotion = now;
-    return Math.min(this.dpr, this.motionDensity);
-  }
-
   private frame = (now: number) => {
     this.raf = 0;
     if (!this.cam || !this.w) return;
+    const { rot, still } = this;
+    const quiet = this.state.left;
+    const aimed = () => {
+      rot.lon = this.lon * RAD;
+      rot.sinLon = Math.sin(rot.lon);
+      rot.cosLon = Math.cos(rot.lon);
+      rot.sinLat = Math.sin(this.lat * RAD);
+      rot.cosLat = Math.cos(this.lat * RAD);
+    };
     if (!this.planet.ready || !this.ctx) {
       if (this.interactive) this.suspend();
-      this.planet.drawStatic(this.fallback, this.state, this.w, this.h);
+      ({ lon: this.lon, lat: this.lat } = this.aim());
+      aimed();
+      this.planet.drawStatic(this.fallback, cameraFor(this.state, this.w, this.h), rot, this.state.light, this.dpr, this.w, this.h, quiet);
       return;
     }
-    const still = !this.state.animated || this.reduced.matches;
-    const routesOnly = this.born.size && !this.ripples.length && !this.settling && !this.dirty && !this.fast;
-    if (!still && routesOnly && now - this.last < FRAME_MS - 2) {
+    // Growing routes and waves run at 30 fps; the camera follows the display.
+    if (!still && !this.settling && !this.dirty && !this.fast && now - this.last < FRAME_MS - 2) {
       this.schedule();
       return;
     }
@@ -737,54 +615,47 @@ export class Globe {
 
     if (!this.interactive) this.zoomGoal = this.aim().zoom;
     const moving = this.advance(still || !this.interactive, dt);
-    // Also redraw the frame that snaps the last tiny camera gap to its target.
-    if (this.dirty || moving || this.fast) {
-      const rot = this.rot;
-      rot.lon = this.lon * RAD;
-      rot.sinLon = Math.sin(rot.lon);
-      rot.cosLon = Math.cos(rot.lon);
-      rot.sinLat = Math.sin(this.lat * RAD);
-      rot.cosLat = Math.cos(this.lat * RAD);
-      for (const line of this.routes.values()) line.valid = false;
+    const waving = this.waves.length > 0;
+    this.waves = still ? [] : this.waves.filter((wave) => now - wave.t < WAVE * 1000);
+    // Also redraw the frame that snaps the last tiny camera gap to its target, and the one that ends a wave.
+    const turned = this.dirty || moving || this.fast;
+    if (turned || waving) {
+      aimed();
+      // A wave runs over the points only; routes keep their projection.
+      if (turned) for (const line of this.routes.values()) line.valid = false;
       let rendered = false;
-      let density = this.dpr;
       try {
-        const preview = this.interactive && !still && (moving || !!this.sharpen);
-        density = this.state.view === 'page' ? 0.4 : this.renderDensity(now, preview);
-        rendered = this.planet.draw(this.cam, rot, this.light, this.dim, this.dpr, this.h, density, this.state.acrylic);
+        rendered = this.planet.draw(this.cam, rot, this.light, this.dpr, this.w, this.h, quiet, this.waves, now);
       } catch {
         // A driver can fail the first draw even after a successful link.
       }
       if (!rendered) {
         this.planet.lose();
         this.suspend();
-        this.planet.drawStatic(this.fallback, this.state, this.w, this.h);
+        this.invalidate();
         return;
-      }
-      if (this.state.view === 'page') {
-        // Keep live CSS blur only through the short camera glide, then cache.
-        if (moving && !still) this.unbake();
-        else {
-          try { this.bakeBackdrop(density); } catch { this.unbake(); }
-        }
       }
     }
     if (!this.interactive) {
-      if (!this.base.parentElement!.hasAttribute('data-baked')) this.fallback.hidden = true;
+      this.fallback.hidden = true;
       this.base.style.visibility = this.fx.style.visibility = '';
       this.fx.parentElement!.inert = false;
       this.interactive = true;
       this.plot();
+      this.beat();
     }
     this.dirty = false;
-    // The final resting frame always restores the full viewport.
     this.fast = !still && moving;
-    if (still) this.ripples = [];
+    const redraw = turned || this.stale || this.settling || this.born.size > 0;
     for (const [id, start] of this.born) {
-      if (still || this.life >= start + GROW) this.born.delete(id);
+      if (!still && this.life < start + GROW) continue;
+      this.born.delete(id);
+      const pin = this.state.pins.find((p) => p.id === id);
+      if (pin) this.wave(toVec(pin.lat, pin.lon));
     }
-    this.settling = this.drawRoutes(still, now);
-    if (!still && (moving || this.settling || this.ripples.length || this.born.size)) this.schedule();
+    this.stale = false;
+    if (redraw) this.settling = this.drawRoutes(still);
+    if (!still && (moving || this.settling || this.waves.length || this.born.size)) this.schedule();
     else this.last = 0;
   };
 
@@ -806,12 +677,6 @@ export class Globe {
     if (Math.abs(lightGoal - this.light) < 0.01) this.light = lightGoal;
     else {
       this.light += (lightGoal - this.light) * (still ? 1 : 1 - Math.pow(0.88, dt * 60));
-      moving = true;
-    }
-    const dimGoal = this.state.view === 'home' ? 0 : DIM;
-    if (Math.abs(dimGoal - this.dim) < 0.004) this.dim = dimGoal;
-    else {
-      this.dim += (dimGoal - this.dim) * ease;
       moving = true;
     }
     if (Math.abs(this.zoomGoal - this.zoom) < 0.002) this.zoom = this.zoomGoal;
@@ -895,13 +760,12 @@ export class Globe {
     g.fill();
   }
 
-  private drawRoutes(still: boolean, now: number): boolean {
+  private drawRoutes(still: boolean): boolean {
     const g = this.ctx;
     if (!g) return false;
     const { pins } = this.state;
-    while (this.ripples.length && now - this.ripples[0].t >= 900) this.ripples.shift();
     // No need to clear a hidden full-DPR canvas on each backdrop frame.
-    if (!pins.length && !this.ripples.length) {
+    if (!pins.length) {
       if (this.fx.style.opacity !== '0') this.fx.style.opacity = '0';
       return false;
     }
@@ -910,16 +774,14 @@ export class Globe {
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.globalAlpha = 1;
     g.clearRect(0, 0, this.w, this.h);
-    if (this.ripples.length) this.drawRipples(now, light);
-    if (!pins.length) return false;
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.globalCompositeOperation = light ? 'source-over' : 'lighter';
     for (const pin of pins) this.drawRoute(pin, light);
-    this.drawNode(this.routes.get(pins[0].id)!.projected[0], light ? '#c86a00' : '#ffc07a', 3.4, light);
+    this.drawNode(this.routes.get(pins[0].id)!.projected[0], light ? '#FF6B3D' : '#FF8A5C', 3.6, light);
     for (const pin of pins) {
       if (!this.born.has(pin.id)) {
-        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], light ? '#1672ee' : '#8fcbff', 3, light);
+        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], light ? '#0A3BDB' : '#C8F4FF', 3.4, light);
       }
     }
     g.globalAlpha = 1;
@@ -1006,23 +868,6 @@ export class Globe {
     return 1 - Math.pow(1 - t, 3);
   }
 
-  private drawRipples(now: number, light: boolean) {
-    const g = this.ctx!;
-    const p: Vec = [0, 0, 0];
-    for (const { at, t } of this.ripples) {
-      this.project(at, p);
-      if (p[2] <= 0.02) continue;
-      const u = 1 - Math.pow(1 - (now - t) / 900, 3);
-      g.globalAlpha = (1 - u) * 0.7;
-      g.strokeStyle = light ? '#1672ee' : '#a9d8ff';
-      g.lineWidth = 1.4;
-      g.beginPath();
-      // Lies on the surface: flattened towards the edge of the planet.
-      g.ellipse(p[0], p[1], 6 + u * 44, (6 + u * 44) * Math.max(0.25, p[2]), Math.atan2(p[1] - this.cam!.y, p[0] - this.cam!.x) + Math.PI / 2, 0, 7);
-      g.stroke();
-    }
-  }
-
   private drawRoute(pin: GlobePin, light: boolean) {
     const g = this.ctx!;
     const line = this.routes.get(pin.id)!;
@@ -1048,7 +893,7 @@ export class Globe {
       else g.moveTo(p[0], p[1]);
     }
     const strength = 0.45 + Math.min(0.55, pin.weight * 1.3);
-    const glow = light ? '#1672ee' : '#6fbaff';
+    const glow = light ? '#1C5BFF' : '#3BD0F0';
     const stroke = (width: number, color: string, a: number) => {
       g.strokeStyle = color;
       g.lineWidth = width;
@@ -1056,8 +901,8 @@ export class Globe {
       g.stroke();
     };
     stroke(10, glow, light ? 0.06 : 0.09);
-    stroke(4, light ? '#009cff' : '#2baaff', light ? 0.19 : 0.30);
-    stroke(1.6, light ? '#0065dc' : '#b1edff', (light ? 0.91 : 0.83) * (0.6 + strength * 0.4));
+    stroke(4, light ? '#0FB8D6' : '#1FD3E6', light ? 0.19 : 0.30);
+    stroke(1.8, light ? '#1C5BFF' : '#CFF8FF', (light ? 0.91 : 0.83) * (0.6 + strength * 0.4));
 
     if (line.grown < 1 && seen[reach]) {
       const tip = points[reach];

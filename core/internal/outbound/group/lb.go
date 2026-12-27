@@ -490,7 +490,7 @@ func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
 			return nil, cause
 		}
 		errs = append(errs, err)
-		if !isProbe(ctx) && !errors.Is(err, errProbeDependencyUnready) {
+		if !isProbe(ctx) && !errors.Is(err, errProbeDependencyUnready) && !udpTrialBusyOnly(err) {
 			p.g.realFailure(i, "", false)
 		}
 		if len(errs) >= maxAttempts {
@@ -573,7 +573,7 @@ func (p *lbPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()
-		if !closed && !isProbe(p.ctx) && !isDeadline(err) && !errors.Is(err, errProbeDependencyUnready) {
+		if !closed && !isProbe(p.ctx) && !isDeadline(err) && !errors.Is(err, errProbeDependencyUnready) && !udpTrialBusyOnly(err) {
 			p.g.realFailure(s.i, dst.Host, false)
 		}
 		p.dropSub(s)

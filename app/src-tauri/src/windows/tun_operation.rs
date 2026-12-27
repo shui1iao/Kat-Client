@@ -10,6 +10,8 @@ impl NetworkController {
   if !enabled&&!self.desired_tun.load(Ordering::SeqCst)&&!self.tun_engaged.load(Ordering::SeqCst)&&!self.core.as_ref().is_some_and(|c|c.elevated()){return self.status_unlocked().await;}
   if enabled && !self.before_tun_enable_unlocked().await? {return self.status_unlocked().await;}
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
+  // Repeating OFF during its own cleanup keeps the later proxy choice.
+  if enabled||self.desired_tun.load(Ordering::SeqCst){self.proxy_declined.store(false,Ordering::SeqCst);}
   self.desired_tun.store(enabled,Ordering::SeqCst);self.tun_safety_stop.store(false,Ordering::SeqCst);
   let result=if enabled{self.tun_enable_unlocked().await}else{self.tun_disable_unlocked().await};
   if enabled&&result.as_ref().is_err_and(|e|e.code=="WAITING_NETWORK"){self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return self.status_unlocked().await;}
@@ -19,7 +21,7 @@ impl NetworkController {
    self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some(e.code.clone());
    if enabled {if let Err(recovery)=self.tun_failed_base_unlocked().await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::BaseRecovery)){self.tun_failure(Phase::Cleanup,&recovery,Stage::Cleanup);return Err(recovery);}}
    if !enabled {if let Err(recovery)=self.tun_cleared_base_unlocked().await{self.tun_failure(Phase::Cleanup,&recovery,Stage::BaseRecovery);}}
-  }else{*self.tun_error.lock().unwrap()=None;if !enabled{self.restore_base_proxy_unlocked().await?;}}
+  }else{*self.tun_error.lock().unwrap()=None;if !enabled{self.settle_base_proxy_unlocked().await?;}}
   result?;self.status_unlocked().await
  }
  // Called under operation, BEFORE publishing the next intent. An accepted OFF
@@ -45,7 +47,7 @@ impl NetworkController {
   if owned && !self.desired_tun.load(Ordering::SeqCst){
    self.tun_engaged.store(false,Ordering::SeqCst);
    *self.tun_error.lock().unwrap()=None;
-   self.restore_base_proxy_unlocked().await?;
+   self.settle_base_proxy_unlocked().await?;
   }
   Ok(true)
  }
@@ -54,7 +56,7 @@ impl NetworkController {
    if let Err(recovery)=self.tun_cleared_base_unlocked().await{self.tun_failure(Phase::Cleanup,&recovery,Stage::BaseRecovery);}
    return Err(primary)
   }
-  self.restore_base_proxy_unlocked().await
+  self.settle_base_proxy_unlocked().await
  }
  async fn tun_cleared_base_unlocked(&self)->Result<()>{
   let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
@@ -65,6 +67,12 @@ impl NetworkController {
   // OS interception is gone; this flag is not permission to Begin or complete
   // the journal. Native Manager and original service retain both those gates.
   self.tun_engaged.store(false,Ordering::SeqCst);
+  self.settle_base_proxy_unlocked().await
+ }
+ // The delayed half of an accepted OFF. A later explicit choice wins over it,
+ // however often cleanup is retried, until the next session starts.
+ async fn settle_base_proxy_unlocked(&self)->Result<()>{
+  if self.proxy_declined.load(Ordering::SeqCst){return Ok(())}
   self.restore_base_proxy_unlocked().await
  }
  async fn restore_base_proxy_unlocked(&self)->Result<()>{
@@ -103,18 +111,37 @@ impl NetworkController {
   self.tun_failed_base_unlocked().await
  }
  pub fn has_owned_tun_session(&self)->bool{self.desired_tun.load(Ordering::SeqCst)||self.tun_engaged.load(Ordering::SeqCst)||self.core.as_ref().is_some_and(|c|c.elevated())}
- async fn monitor_once(&self)->Option<Error>{
+ async fn monitor_once(&self,phase:&(impl Fn(&SwitchStatus)+Sync))->Option<Error>{
   let _lock=self.operation.lock().await;
   if self.quit_waiting.load(Ordering::SeqCst){return None;}
+  // Publish under operation, *after* any retry or fallback has settled. In
+  // particular an accepted OFF may finish without another WebView status read.
+  let failure=self.monitor_unlocked(phase).await;
+  phase(&self.tun_snapshot());
+  failure
+ }
+ async fn monitor_unlocked(&self,phase:&(impl Fn(&SwitchStatus)+Sync))->Option<Error>{
   if !self.desired_tun.load(Ordering::SeqCst)&&self.tun_engaged.load(Ordering::SeqCst){
    let Some(core)=&self.core else{return None};
    if core.elevated(){match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await {
     Ok(s) if tun_withdrawn(&s)=>{
      self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;
-     if let Err(e)=self.restore_base_proxy_unlocked().await {self.tun_failure(Phase::Cleanup,&e,Stage::BaseRecovery);return Some(e);}
+     self.remember_tun(&SwitchStatus::off());
+     if let Err(e)=self.settle_base_proxy_unlocked().await {
+      self.remember_tun(&SwitchStatus::error(&e.code));
+      self.tun_failure(Phase::Cleanup,&e,Stage::BaseRecovery);return Some(e);
+     }
     },
-    Ok(s) if s["state"]=="error"=>{if self.tun_error.lock().unwrap().is_none(){*self.tun_error.lock().unwrap()=Some("TUN_OPERATION_FAILED".into());let mut e=Error::new("TUN_OPERATION_FAILED","Owned cleanup has a retained error");if let Some(d)=s.get("failure").and_then(|d|serde_json::from_value::<Detail>(d.clone()).ok()){e=e.tun(d);}self.tun_failure(Phase::Cleanup,&e,Stage::Cleanup);return Some(e);}},
-    _=>{}
+    Ok(s) if s["state"]=="error"=>{
+     self.remember_tun(&reported_tun(&s));
+     if self.tun_error.lock().unwrap().is_none(){
+      *self.tun_error.lock().unwrap()=Some("TUN_OPERATION_FAILED".into());
+      let mut e=Error::new("TUN_OPERATION_FAILED","Owned cleanup has a retained error");
+      if let Some(d)=s.get("failure").and_then(|d|serde_json::from_value::<Detail>(d.clone()).ok()){e=e.tun(d);}
+      self.tun_failure(Phase::Cleanup,&e,Stage::Cleanup);return Some(e);
+     }
+    },
+    _=>{} // Until withdrawal or a retained error is confirmed, cleanup stays fenced.
    }}
    return None;
   }
@@ -123,11 +150,15 @@ impl NetworkController {
   // Read only: no GUI physical refresh/Pause/Replace, no second active writer.
   match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await{
    Ok(s)=>{
+    let mut observed=reported_tun(&s);
+    observed.intent=true;
+    self.remember_tun(&observed);
     self.tun_engaged.store(s["cleanup_complete"]!=true,Ordering::SeqCst);
     if s["state"]=="waiting_network"&&tun_withdrawn(&s){
+     phase(&observed);
      match self.tun_enable_unlocked().await{
       Ok(())=>{*self.tun_error.lock().unwrap()=None;return None;},
-      Err(e)if e.code=="WAITING_NETWORK"=>{self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return None;},
+      Err(e)if e.code=="WAITING_NETWORK"=>{self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;self.remember_tun(&observed);return None;},
       Err(e)if e.code=="RECOVERY_PENDING"=>{self.desired_tun.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return Some(e);},
       Err(e)=>{
        self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some(e.code.clone());
@@ -137,9 +168,22 @@ impl NetworkController {
       }
      }
     }
-    if s["state"]=="error"{self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some("TUN_OPERATION_FAILED".into());let mut failure=Error::new("TUN_OPERATION_FAILED","Owned TUN failed");if let Some(d)=s.get("failure").and_then(|d|serde_json::from_value::<Detail>(d.clone()).ok()){failure=failure.tun(d);}self.tun_failure(Phase::Observation,&failure,Stage::ActiveFailure);if let Err(e)=self.tun_failed_base_unlocked().await{self.tun_failure(Phase::Cleanup,&e,Stage::BaseRecovery);return Some(e);}return Some(failure);}
+    if s["state"]=="error"{
+     phase(&observed);
+     self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some("TUN_OPERATION_FAILED".into());
+     let mut failure=Error::new("TUN_OPERATION_FAILED","Owned TUN failed");
+     if let Some(d)=s.get("failure").and_then(|d|serde_json::from_value::<Detail>(d.clone()).ok()){failure=failure.tun(d);}
+     self.tun_failure(Phase::Observation,&failure,Stage::ActiveFailure);
+     if let Err(e)=self.tun_failed_base_unlocked().await{self.tun_failure(Phase::Cleanup,&e,Stage::BaseRecovery);return Some(e);}
+     return Some(failure);
+    }
    },
-   Err(e)=>{if matches!(*core.life().borrow(),crate::supervisor::Life::Exited(_)){self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some(e.code);}}
+   Err(e)=>{
+    // Do not extend a previous ON past a failed read. This is presentation
+    // only: a transient pipe failure must not issue a competing recovery.
+    self.remember_tun(&SwitchStatus{intent:true,state:"recovering".into(),..SwitchStatus::off()});
+    if matches!(*core.life().borrow(),crate::supervisor::Life::Exited(_)){self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some(e.code);}
+   }
   }
   None
  }

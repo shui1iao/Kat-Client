@@ -7,56 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Mutex, time::Duration};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SwitchStatus {
-    #[serde(default)]
-    pub intent: bool,
-    #[serde(default)]
-    pub cleanup_pending: bool,
-    pub enabled: bool,
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl SwitchStatus {
-    // Mirrors tunControl in client/tray.ts. Retained errors can be retried;
-    // an active cleanup worker must not be mistaken for a switchable OFF.
-    pub fn tun_toggle_target(&self) -> Result<bool> {
-        if self.state == "cleanup_pending" || (self.cleanup_pending && self.state != "error") {
-            return Err(Error::new("RECOVERY_PENDING", "正在清理 TUN，请稍后再切换"));
-        }
-        Ok(!(self.intent || self.enabled))
-    }
-
-    pub fn off() -> Self {
-        Self {
-            intent: false,
-            cleanup_pending: false,
-            enabled: false,
-            state: "off".into(),
-            error: None,
-        }
-    }
-    pub fn error(code: &str) -> Self {
-        Self {
-            intent: false,
-            cleanup_pending: false,
-            enabled: false,
-            state: "error".into(),
-            error: Some(code.into()),
-        }
-    }
-    pub fn on() -> Self {
-        Self {
-            intent: true,
-            cleanup_pending: false,
-            enabled: true,
-            state: "on".into(),
-            error: None,
-        }
-    }
-}
+include!("tun_status.rs");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceStatus {
@@ -90,13 +41,16 @@ pub struct NetworkController {
     // Fast status only. Never gates recovery, ownership, or control intents.
     pub(super) tun_commit_confirmed: std::sync::atomic::AtomicBool,
     pub(super) tun_fallback_ready: std::sync::atomic::AtomicBool,
+    /// The user turned the system proxy off while an accepted TUN stop was still cleaning up.
+    pub(super) proxy_declined: std::sync::atomic::AtomicBool,
     pub(super) operation: tokio::sync::Mutex<()>,
     pub(super) proxy_error: Mutex<Option<String>>,
     pub(super) watchdog: Mutex<Option<std::process::Child>>,
     pub(super) tun_error: Mutex<Option<String>>,
     pub(super) quit_waiting: std::sync::atomic::AtomicBool,
     pub(super) quit_notice: Mutex<Option<std::sync::Arc<dyn Fn(bool) + Send + Sync>>>,
-    pub(super) last_status: Mutex<Option<NetworkStatus>>,
+    last_service: Mutex<Option<ServiceStatus>>,
+    last_tun: Mutex<Option<(std::time::Instant, SwitchStatus)>>,
 }
 
 #[cfg(feature = "desktop")]
@@ -169,13 +123,15 @@ impl NetworkController {
             tun_engaged: std::sync::atomic::AtomicBool::new(false),
             tun_commit_confirmed: std::sync::atomic::AtomicBool::new(false),
             tun_fallback_ready: std::sync::atomic::AtomicBool::new(false),
+            proxy_declined: std::sync::atomic::AtomicBool::new(false),
             operation: tokio::sync::Mutex::new(()),
             proxy_error: Mutex::new(err),
             watchdog: Mutex::new(None),
             tun_error: Mutex::new(None),
             quit_waiting: std::sync::atomic::AtomicBool::new(false),
             quit_notice: Mutex::new(None),
-            last_status: Mutex::new(None),
+            last_service: Mutex::new(None),
+            last_tun: Mutex::new(None),
         })
     }
 
@@ -291,8 +247,15 @@ impl NetworkController {
     }
 
     pub async fn proxy_set(&self, enabled: bool) -> Result<NetworkStatus> {
+        use std::sync::atomic::Ordering::SeqCst;
         let _lock = self.operation.lock().await;
-        self.proxy_set_unlocked(enabled).await
+        let result = self.proxy_set_unlocked(enabled).await;
+        if result.is_ok() {
+            // Finishing that cleanup must not turn it back on.
+            let stopping = self.tun_engaged.load(SeqCst) && !self.desired_tun.load(SeqCst);
+            self.proxy_declined.store(!enabled && stopping, SeqCst);
+        }
+        result
     }
 
     pub(super) async fn proxy_set_unlocked(&self, enabled: bool) -> Result<NetworkStatus> {
@@ -371,8 +334,9 @@ impl NetworkController {
             system_proxy.state = "error".into();
             system_proxy.error = Some(error);
         }
-        let cached = self.last_status.lock().unwrap().clone();
-        let service = match super::scm::query() {
+        let scm = super::scm::query();
+        let running = matches!(scm, Ok((_, true, _)));
+        let service = match scm {
             Ok((installed, running, _)) => ServiceStatus {
                 installed,
                 running,
@@ -385,41 +349,17 @@ impl NetworkController {
                 }
                 .into(),
             },
-            Err(_) => cached.as_ref().map(|s| s.service.clone()).unwrap_or(ServiceStatus {
+            Err(_) => self.last_service.lock().unwrap().clone().unwrap_or(ServiceStatus {
                 installed: false,
                 running: false,
                 state: "error".into(),
             }),
         };
-        let engaged = self.tun_engaged.load(std::sync::atomic::Ordering::SeqCst);
-        let desired = self.desired_tun.load(std::sync::atomic::Ordering::SeqCst);
-        let mut tun = if let Some(err) = self.tun_error.lock().unwrap().clone() {
-            SwitchStatus::error(&err)
-        } else if engaged && !service.running {
-            SwitchStatus::error("RECOVERY_PENDING")
-        } else if engaged && !desired {
-            SwitchStatus {
-                state: "cleanup_pending".into(),
-                cleanup_pending: true,
-                ..SwitchStatus::off()
-            }
-        } else if engaged && !self.tun_commit_confirmed.load(std::sync::atomic::Ordering::SeqCst) {
-            SwitchStatus {
-                state: "starting".into(),
-                ..SwitchStatus::off()
-            }
-        } else if engaged {
-            SwitchStatus::on()
-        } else if let Some(last) = cached {
-            let mut t = last.tun;
-            if t.enabled || t.cleanup_pending || t.state == "cleanup_pending" {
-                t = SwitchStatus::off();
-            }
-            t
-        } else {
-            SwitchStatus::off()
-        };
-        tun.intent = desired;
+        // Cached SCM metadata is not evidence that an active service is still running.
+        let mut tun = self.tun_snapshot();
+        if !running && tun.enabled {
+            tun = SwitchStatus { intent: tun.intent, ..SwitchStatus::error("RECOVERY_PENDING") };
+        }
         Ok(NetworkStatus {
             system_proxy,
             tun,
@@ -454,13 +394,9 @@ impl NetworkController {
             tun = SwitchStatus::error("RECOVERY_PENDING");
         }
         tun.intent = self.desired_tun.load(std::sync::atomic::Ordering::SeqCst);
-        let res = NetworkStatus {
-            system_proxy,
-            tun,
-            service,
-        };
-        *self.last_status.lock().unwrap() = Some(res.clone());
-        Ok(res)
+        self.remember_tun(&tun);
+        *self.last_service.lock().unwrap() = Some(service.clone());
+        Ok(NetworkStatus { system_proxy, tun, service })
     }
 
     pub async fn core_mutation(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {

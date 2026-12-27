@@ -8,11 +8,11 @@ import { bareName, isoToFlag } from '../lib/region';
 import { showRate } from '../client/display';
 import { tip } from './Tooltip';
 
-const TEXTURES: [string, string, string] = ['./orbit/night.jpg', './orbit/water.jpg', './orbit/relief.jpg'];
+const LAND = './orbit/land.jpg';
 // Time-zone fallback when the city is unavailable.
 const HOME = { lat: 31, lon: -new Date().getTimezoneOffset() / 4 };
 
-/** The planet behind every page; 概览 leaves it open, with routes and labels, to be turned by hand. */
+/** The planet behind 概览. Away from it the canvas is hidden and draws nothing. */
 export const Orbit = memo(function Orbit({
   c,
   open: home,
@@ -37,37 +37,42 @@ export const Orbit = memo(function Orbit({
   const pins = home ? orbitPins(c) : [];
   const picked = pins.some((p) => p.id === shown) ? shown : null;
   const state: GlobeState = {
-    view: home ? 'home' : 'page',
     focus: picked,
     left: collapsed ? 64 : 206,
     light: document.documentElement.dataset.theme === 'light',
-    acrylic: document.documentElement.dataset.nativeAcrylic === 'enabled',
     animated,
     home: origin ?? HOME,
     pins,
   };
+  const openNow = useRef(home);
+  const syncVisible = useRef(() => {});
   const latest = useRef(state);
   latest.current = state;
 
   useLayoutEffect(() => {
     if (!base.current || !fx.current || !fallback.current) return;
     const g = new Globe(
-      base.current, fx.current, fallback.current, TEXTURES,
+      base.current, fx.current, fallback.current, LAND,
       (id) => labels.current.get(id) ?? null, () => setShown(null), latest.current,
     );
     globe.current = g;
     const root = document.documentElement;
-    const visibility = () => g.setVisible(!document.hidden && root.dataset.katWindowHidden !== 'true');
+    // High contrast hides the planet; it must not keep drawing underneath.
+    const contrast = window.matchMedia('(forced-colors: active)');
+    const visibility = () => g.setVisible(openNow.current && !contrast.matches && !document.hidden && root.dataset.katWindowHidden !== 'true');
+    syncVisible.current = visibility;
     const observer = new MutationObserver((changes) => {
       if (changes.some(change => change.attributeName === 'data-kat-window-hidden')) visibility();
-      g.set({ ...latest.current, light: root.dataset.theme === 'light', acrylic: root.dataset.nativeAcrylic === 'enabled' });
+      g.set({ ...latest.current, light: root.dataset.theme === 'light' });
     });
-    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-kat-window-hidden', 'data-native-acrylic'] });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-kat-window-hidden'] });
+    contrast.addEventListener('change', visibility);
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
     visibility();
     return () => {
       observer.disconnect();
+      contrast.removeEventListener('change', visibility);
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
       g.dispose();
@@ -76,6 +81,11 @@ export const Orbit = memo(function Orbit({
   }, []);
 
   useLayoutEffect(() => globe.current?.set(state));
+  useLayoutEffect(() => {
+    openNow.current = home;
+    syncVisible.current();
+    if (!home) globe.current?.leave();
+  }, [home]);
 
   useEffect(() => setShown(null), [home]);
   useEffect(() => {
@@ -86,7 +96,7 @@ export const Orbit = memo(function Orbit({
   }, [picked]);
 
   return (
-    <div className={home ? 'orbit' : 'orbit orbit-soft'}>
+    <div className={home ? 'orbit' : 'orbit is-away'}>
       <canvas ref={base} aria-hidden="true" />
       <canvas ref={fx} className="orbit-routes" aria-hidden="true" />
       <canvas ref={fallback} className="orbit-static" aria-hidden="true" hidden />

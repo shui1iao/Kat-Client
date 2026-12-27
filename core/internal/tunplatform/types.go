@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shui1iao/Kat/internal/clientegress"
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"io"
 	"net/netip"
 	"sync/atomic"
@@ -45,6 +46,13 @@ func (e *WintunRingFullError) WintunRingFull() bool {
 	return e != nil && e.Cause == wintunErrorBufferOverflow
 }
 
+// Single writes start fresh; the synchronous batch API shares one budget
+// across all allocations, including those that recover after a slow wait.
+type wintunRetryBudget struct {
+	waits    int
+	deadline time.Time
+}
+
 func retryWintunWrite(
 	b []byte,
 	firstErrno syscall.Errno,
@@ -54,21 +62,35 @@ func retryWintunWrite(
 	allocate func(int) (uintptr, syscall.Errno),
 	send func(uintptr, []byte),
 ) error {
+	var budget wintunRetryBudget
+	return budget.retry(b, firstErrno, closed, now, waitStop, allocate, send)
+}
+
+func (budget *wintunRetryBudget) retry(
+	b []byte,
+	firstErrno syscall.Errno,
+	closed *atomic.Bool,
+	now func() time.Time,
+	waitStop func() error,
+	allocate func(int) (uintptr, syscall.Errno),
+	send func(uintptr, []byte),
+) error {
 	errno := firstErrno
-	var deadline time.Time
-	for attempt := 0; ; attempt++ {
+	for {
 		if errno != wintunErrorBufferOverflow {
 			return fmt.Errorf("WINTUN_ALLOCATE: %w", errno)
 		}
-		if attempt >= wintunAllocateRetryLimit {
+		if budget.waits >= wintunAllocateRetryLimit {
 			return &WintunRingFullError{Cause: errno}
 		}
 		at := now()
-		if attempt == 0 {
-			deadline = at.Add(wintunAllocateMaxWait)
-		} else if !at.Before(deadline) {
+		if budget.waits == 0 {
+			budget.deadline = at.Add(wintunAllocateMaxWait)
+		} else if !at.Before(budget.deadline) {
 			return &WintunRingFullError{Cause: errno}
 		}
+		budget.waits++
+		flowstats.RingRetry.Add(1)
 		if err := waitStop(); err != nil {
 			return err
 		}

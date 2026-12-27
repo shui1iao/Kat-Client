@@ -25,6 +25,7 @@ func (g *autoGroup) InheritLearning(previous Group) {
 	for i, s := range old.st {
 		s.recoveryStop = nil
 		s.recoveryStep = 0
+		s.udpRecovery.opening = false // the old generation owns any pending setup
 		s.samples = append([]latencySample(nil), s.samples...)
 		s.failTimes = append([]time.Time(nil), s.failTimes...)
 		if s.suspectHosts != nil {

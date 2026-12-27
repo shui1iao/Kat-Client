@@ -3,12 +3,28 @@ package tunstack
 
 import (
 	"errors"
+	"io"
+	"time"
+
+	"github.com/shui1iao/Kat/internal/flowstats"
 )
 
 const (
 	tunReadBatchSize = 16
 	tunBatchSlotSize = 65536
+
+	// One slow-retry allowance per pump batch or UDP datagram, not per frame.
+	batchRetryDelay  = time.Millisecond
+	batchRetryLimit  = 8
+	batchRetryWindow = 8 * time.Millisecond
 )
+
+// A probe returns the committed prefix and a retryable ring-full error for
+// the first unsent frame. It never sleeps. Only the first probe may spend a
+// bounded fast-yield budget; later probes must try allocation directly.
+type packetBatchProber interface {
+	TryWritePackets(pkts [][]byte, fastRetry bool) (int, error)
+}
 
 type wintunRingFullError interface {
 	error
@@ -20,35 +36,120 @@ func isWintunRingFull(err error) bool {
 	return errors.As(err, &target) && target.WintunRingFull()
 }
 
-func (r *Runtime) writeRawPacket(pkt []byte) {
+func (r *Runtime) lockWrite() {
+	if r.writeMu.TryLock() {
+		return
+	}
+	start := time.Now()
 	r.writeMu.Lock()
+	flowstats.DeviceLock.Observe(time.Since(start))
+}
+
+func (r *Runtime) dropRingFull() {
+	r.dropped.Add(1)
+	flowstats.RingDrop.Add(1)
+}
+
+func (r *Runtime) writeRawPacket(pkt []byte) {
+	r.lockWrite()
 	err := r.cfg.Device.WritePacket(pkt)
 	r.writeMu.Unlock()
 	if err != nil {
 		if isWintunRingFull(err) {
-			r.dropped.Add(1)
+			r.dropRingFull()
 			return
 		}
 		r.fatal("TUN_DEVICE_WRITE_FAILED", err)
 	}
 }
 
+// ringRetry is local to one synchronous write. It starts a timer only on
+// congestion. An elapsed coarse tick must not buy a new window on progress.
+type ringRetry struct {
+	deadline time.Time
+	timer    *time.Timer
+	waits    int
+}
+
+func (b *ringRetry) available() bool {
+	return b.waits < batchRetryLimit && (b.deadline.IsZero() || time.Now().Before(b.deadline))
+}
+
+// Called outside both writer locks. False means cancellation, not exhaustion.
+func (b *ringRetry) wait(r *Runtime, closed, revoked <-chan struct{}) bool {
+	if b.deadline.IsZero() {
+		b.deadline = time.Now().Add(batchRetryWindow)
+	}
+	delay := min(batchRetryDelay, time.Until(b.deadline))
+	if b.timer == nil {
+		b.timer = time.NewTimer(delay)
+	} else {
+		b.timer.Reset(delay)
+	}
+	b.waits++
+	flowstats.RingRetry.Add(1)
+	select {
+	case <-b.timer.C:
+		return true
+	case <-r.ctx.Done():
+	case <-r.failed:
+	case <-closed:
+	case <-revoked:
+	}
+	b.timer.Stop()
+	return false
+}
+
 func (r *Runtime) writeRawBatch(bw PacketBatchWriter, pkts [][]byte) bool {
-	off := 0
-	for off < len(pkts) {
-		r.writeMu.Lock()
-		written, err := bw.WritePackets(pkts[off:])
-		r.writeMu.Unlock()
-		if err == nil {
-			return true
+	probe, canRetry := bw.(packetBatchProber)
+	var retry ringRetry
+	for len(pkts) > 0 {
+		r.lockWrite()
+		select {
+		case <-r.ctx.Done():
+			r.writeMu.Unlock()
+			return false
+		case <-r.failed:
+			r.writeMu.Unlock()
+			return false
+		default:
 		}
-		if isWintunRingFull(err) {
-			r.dropped.Add(1)
-			off += written + 1
+		start := time.Now()
+		var written int
+		var err error
+		if canRetry {
+			written, err = probe.TryWritePackets(pkts, retry.waits == 0)
+		} else {
+			// Legacy writers already exhausted their own retries on ring full.
+			written, err = bw.WritePackets(pkts)
+		}
+		d := time.Since(start)
+		r.writeMu.Unlock()
+		flowstats.BatchWrite.Observe(d)
+
+		if written < 0 || written > len(pkts) || (written == 0 && err == nil) {
+			r.fatal("TUN_DEVICE_WRITE_FAILED", io.ErrShortWrite)
+			return false
+		}
+		pkts = pkts[written:]
+		if err == nil {
 			continue
 		}
-		r.fatal("TUN_DEVICE_WRITE_FAILED", err)
-		return false
+		if !isWintunRingFull(err) || len(pkts) == 0 {
+			r.fatal("TUN_DEVICE_WRITE_FAILED", err)
+			return false
+		}
+		// Keep ownership of the read scratch, but neither writer lock, while
+		// waiting. Stop/fatal can interrupt even a coarsely scheduled timer.
+		if canRetry && retry.available() {
+			if !retry.wait(r, nil, nil) {
+				return false
+			}
+			continue
+		}
+		// Never discard the tail wholesale: a smaller/next packet may fit.
+		r.dropRingFull()
+		pkts = pkts[1:]
 	}
 	return true
 }

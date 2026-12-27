@@ -13,9 +13,17 @@
   backdrop-filter: var(--blur-card);
   border-radius: var(--r-card);
   border: 0;
-  box-shadow: none;
+  box-shadow: var(--shadow-card, none);
   overflow: hidden;
 }
+
+/* Away from the overview a list needs no plate: it lies on the ground. */
+.main:not(.is-home) .card:not(.pcard, .sub-card) {
+  background: none;
+  backdrop-filter: none;
+  border-radius: 0;
+}
+.main.is-home .card { box-shadow: var(--shadow-raise); }
 
 .card-h {
   display: flex;
@@ -54,8 +62,7 @@
 /* ---------- Push buttons and shared control surfaces ---------- */
 .btn,
 .kat-select {
-  background-color: var(--btn-bg);
-  box-shadow: var(--btn-shadow);
+  background-color: var(--chip);
 }
 
 .btn {
@@ -76,7 +83,7 @@
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--hover);
+  background: var(--chip-hover);
 }
 
 .btn:active:not(:disabled) {
@@ -100,38 +107,37 @@
 }
 
 .btn.primary {
-  background: var(--primary);
+  background: var(--light);
   color: var(--on-accent);
   box-shadow: none;
 }
 
 /* Like every other button, hover/press only change the surface, never the text. */
 .btn.primary:hover:not(:disabled) {
-  background: var(--primary-hover);
+  background: linear-gradient(rgb(255 255 255 / 10%) 0 0), var(--light);
 }
 
 .btn.primary:active:not(:disabled) {
-  background: var(--primary-pressed);
+  background: linear-gradient(rgb(0 0 0 / 12%) 0 0), var(--light);
 }
 
 .btn.danger {
   color: var(--bad);
-  background: var(--bad-soft);
-  box-shadow: none;
+
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 22%, transparent);
+  background: color-mix(in srgb, var(--bad) 7%, var(--chip));
 }
 
 .btn.danger:active:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 28%, transparent);
+  background: color-mix(in srgb, var(--bad) 13%, var(--chip));
 }
 
 .btn.primary.danger {
   background: var(--bad-solid);
   color: white;
-  box-shadow: var(--btn-shadow);
+  box-shadow: none;
 }
 
 .btn.primary.danger:hover:not(:disabled) {
@@ -150,15 +156,13 @@
 
 .btn.is-active,
 .btn.is-on {
-  background: var(--accent-soft);
   color: var(--accent-text);
-  box-shadow: none;
 }
 
 /* Pressed toggles keep their selection tint under the pointer (same as menu items). */
 :is(.btn.is-active, .btn.is-on, .kat-select[data-open]):hover:not(:disabled),
 .check-chip.on:hover:not(.is-disabled) {
-  background-color: var(--accent-soft-hover);
+  background-color: var(--chip-hover);
 }
 
 .link-btn {
@@ -183,6 +187,13 @@
   place-items: center;
   color: var(--text-3);
   flex: none;
+}
+
+/* Row tools repeat on every line: one quiet ink. Colour is for places and results. */
+.ib .ic { color: inherit; }
+
+.ib:hover:not(:disabled) {
+  background: var(--hover);
 }
 
 .ib:active:not(:disabled) {
@@ -242,11 +253,11 @@ input[type="number"]::-webkit-outer-spin-button {
 }
 
 .inp:not(.kat-select) {
-  background-color: var(--card-2);
+  background-color: var(--chip);
 }
 
 :is(input, textarea).inp:hover:not(:disabled):not(:focus) {
-  background-color: var(--hover);
+  background-color: var(--chip-hover);
 }
 
 :is(input, textarea).inp:focus {
@@ -297,7 +308,7 @@ textarea.inp {
 }
 
 .kat-select:hover:not(:disabled) {
-  background-color: var(--hover);
+  background-color: var(--chip-hover);
 }
 
 .kat-select:active:not(:disabled) {
@@ -306,7 +317,7 @@ textarea.inp {
 
 .kat-select[data-open],
 .kat-select[data-open]:active:not(:disabled) {
-  background-color: var(--accent-soft);
+  background-color: var(--chip);
   color: var(--accent-text);
 }
 
@@ -334,7 +345,7 @@ textarea.inp {
   height: var(--h-ctl-sm);
   padding: 0 10px;
   border-radius: var(--r-ctl);
-  background-color: var(--card-2);
+  background-color: var(--chip);
   color: var(--text-3);
   flex: 1 1 220px;
   width: auto;
@@ -344,7 +355,7 @@ textarea.inp {
 }
 
 .search:hover:not(:focus-within) {
-  background-color: var(--hover);
+  background-color: var(--chip-hover);
 }
 
 .search:focus-within {
@@ -423,17 +434,15 @@ textarea.inp {
   padding: 0;
   gap: 0;
   border-radius: var(--r-ctl);
-  background: var(--card);
-  backdrop-filter: var(--blur-card);
-  box-shadow: var(--recess-shadow);
+  background: var(--switch-off);
 }
 
 .seg.seg-sm {
   --r-thumb: var(--r-inner);
   height: 26px;
   border-radius: var(--r-inner);
-  background: var(--card-2);
 }
+
 
 .seg.seg-block {
   display: flex;
@@ -451,6 +460,12 @@ textarea.inp {
 }
 .seg-fill {
   border-radius: var(--r-thumb);
+}
+.seg-fill::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border-radius: calc(var(--r-thumb) - 3px);
   background: var(--seg-thumb);
 }
 
@@ -511,14 +526,11 @@ textarea.inp {
 .glide-thumb {
   z-index: 0;
   border-radius: var(--r-row);
-  background: var(--accent-soft);
-  box-shadow: var(--sel-edge);
+  background: var(--pick);
 }
 
 /* Only the sliding surface is translucent, not its text or icons. */
-.glide-member {
-  background: var(--member-fill);
-}
+.glide-member { background: var(--picked); }
 
 .seg > button {
   position: relative;
@@ -533,7 +545,7 @@ textarea.inp {
   font-size: var(--fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--text-3);
+  color: var(--text-2);
   white-space: nowrap;
   transition: color var(--t-fast) var(--ease);
 }
@@ -555,12 +567,12 @@ textarea.inp {
 }
 
 .seg > button:hover:not(.on):not(:disabled) {
-  color: var(--text-2);
+  color: var(--text);
 }
 
 .seg > button.on {
   /* Covered by the ink; only seen while the thumb is dragged away. */
-  color: var(--text-3);
+  color: var(--text-2);
 }
 
 :root:not([data-input="pointer"]) .seg > button:focus-visible {
@@ -595,7 +607,7 @@ textarea.inp {
   overflow: hidden;
 }
 
-/* Only the sidebar network switches use the longer track. */
+/* The sidebar network switches override the track size; the knob follows it. */
 .sw {
   --switch-width: 40px;
   --switch-height: 24px;
@@ -641,11 +653,11 @@ textarea.inp {
 }
 
 :is(.pref-toggle, .net-switch):not(.is-transition):hover:not(:disabled):not([aria-disabled="true"]) .sw.on {
-  background: var(--accent-hover);
+  background: linear-gradient(rgb(255 255 255 / 12%) 0 0), var(--light);
 }
 
 .sw.on {
-  background: var(--accent);
+  background: var(--light);
 }
 
 .sw.on i {
@@ -674,16 +686,16 @@ textarea.inp {
   justify-content: center;
   text-align: center;
   height: 20px;
-  padding: 0 6px;
+  padding: 0;
   border-radius: var(--r-chip);
   font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-micro);
-  font-weight: 400;
+  font-weight: 500;
   line-height: 1;
   /* Tinted towards the text colour: every tag stays readable on both themes. */
-  color: color-mix(in srgb, var(--tag-color) 50%, var(--text));
-  background: color-mix(in srgb, var(--tag-color) 13%, transparent);
+  color: color-mix(in srgb, var(--tag-color) 82%, var(--text));
+  /* Coloured words, never coloured boxes. */
   white-space: nowrap;
   flex: none;
 }
@@ -691,7 +703,6 @@ textarea.inp {
 /* Compact 17px sub-row / metadata badge (shared by sniffed, DNS source, and 2-line flow row) */
 
 .ktag.is-neutral {
-  background: var(--card-2);
   color: var(--text-3);
 }
 
@@ -705,7 +716,6 @@ textarea.inp {
 
 .tag {
   font-family: var(--font);
-  background: var(--card-2);
   color: var(--text-2);
 }
 
@@ -1501,8 +1511,7 @@ input[type="checkbox"]:disabled {
   width: 100%;
   padding: 7px 10px;
   border-radius: var(--r-inner);
-  background: var(--recess-bg);
-  box-shadow: var(--recess-shadow);
+  background: var(--card-2);
   color: var(--text-3);
   font: 400 var(--fs-meta)/1.5 var(--mono, ui-monospace, monospace);
   overflow-wrap: anywhere;

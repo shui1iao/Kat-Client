@@ -37,6 +37,15 @@ export function SubscriptionCard({
   const failure = needsConfirm ? undefined : notice ?? (result && !result.success ? subscriptionFailureText(result) : undefined);
   const updated = s.updated ? shortDateTimeStr(s.updated * 1000) : '—';
   const active = s.active !== false;
+  const nodes = s.counts?.outbounds ?? s.snapshot.outbounds?.length ?? 0;
+  const groups = s.counts?.groups ?? s.snapshot.groups?.length ?? 0;
+  const rules = s.counts?.rules ?? s.snapshot.rules?.length ?? 0;
+  const cadence = s.url ? (s.auto_update === false ? '手动更新' : intervalLabel(s.interval)) : '本地导入';
+  const expiry = usage && s.userinfo?.expire && (
+    <span className={usage.expired ? 'sub-expiry bad' : usage.days !== undefined && usage.days <= 7 ? 'sub-expiry warn' : 'sub-expiry'}>
+      {usage.expired ? '已过期' : `剩 ${usage.days} 天`}
+    </span>
+  );
   const invalids = s.overlay?.invalid ?? [];
 
   return (
@@ -89,13 +98,23 @@ export function SubscriptionCard({
           </button>
         </div>
       </header>
-      <div className="sub-counts num">
-        <span className="sub-node-count"><b>{s.counts?.outbounds ?? s.snapshot.outbounds?.length ?? 0}</b> 个节点</span>
-        <span>{s.counts?.groups ?? s.snapshot.groups?.length ?? 0} 组 · {s.counts?.rules ?? s.snapshot.rules?.length ?? 0} 规则</span>
-      </div>
-
       {usage ? (
         <div className="sub-usage">
+          <div
+            className="sub-usage-summary num"
+            {...tip(
+              `已用 ${showBytes(usage.used)}${usage.total ? ' / ' + showBytes(usage.total) : ''}${
+                s.userinfo?.expire ? ' · 到期 ' + dateStr(s.userinfo.expire * 1000) : ''
+              }`,
+              true,
+            )}
+          >
+            <span>
+              {usageValue(usage.used)}
+              {usage.total ? <> / {usageValue(usage.total)}</> : ''}
+            </span>
+            {expiry}
+          </div>
           {usage.percent !== undefined && (
             <div
               className="sub-usage-track"
@@ -111,29 +130,6 @@ export function SubscriptionCard({
               />
             </div>
           )}
-          <div
-            className="sub-usage-summary num"
-            {...tip(
-              `已用 ${showBytes(usage.used)}${usage.total ? ' / ' + showBytes(usage.total) : ''}${
-                s.userinfo?.expire ? ' · 到期 ' + dateStr(s.userinfo.expire * 1000) : ''
-              }`,
-              true,
-            )}
-          >
-            <span>
-              已用 {usageValue(usage.used)}
-              {usage.total ? <> / {usageValue(usage.total)}</> : ''}
-            </span>
-            {s.userinfo?.expire && (
-              <span
-                className={
-                  usage.expired ? 'sub-expiry bad' : usage.days !== undefined && usage.days <= 7 ? 'sub-expiry warn' : 'sub-expiry'
-                }
-              >
-                {usage.expired ? '已过期' : `剩 ${usage.days} 天`}
-              </span>
-            )}
-          </div>
         </div>
       ) : (
         <div className="sub-usage">
@@ -145,9 +141,10 @@ export function SubscriptionCard({
       )}
 
       <footer className="sub-card-footer">
+        <span className="sub-node-count num" role="group" aria-label={`${nodes} 个节点，${groups} 组，${rules} 规则`} {...tip(`${groups} 组 · ${rules} 规则`)}><b>{nodes}</b> 个节点</span>
         <div
           className="sub-status"
-          {...tip(failure ?? `${routeLabel(s.last_route)}${!usage ? ' · 未提供流量/到期信息' : ''}`)}
+          {...tip(failure ?? `${cadence} · ${routeLabel(s.last_route)}${!usage ? ' · 未提供流量/到期信息' : ''}`)}
         >
           {failure ? (
             <button
@@ -159,9 +156,7 @@ export function SubscriptionCard({
             </button>
           ) : (
             <span className="sub-updated num">
-              <Icon name="clock" size={12} />
-              更新于 {updated}
-              {usage ? ` · ${s.url ? (s.auto_update === false ? '手动' : intervalLabel(s.interval)) : '本地'}` : ''}
+              {updated} 更新
             </span>
           )}
         </div>

@@ -243,27 +243,15 @@ func (r *Runtime) admitICMP(req ICMPEchoRequest, body []byte) {
 		if replyBody == nil {
 			replyBody = req.Payload
 		}
-		r.writeMu.Lock()
-		defer r.writeMu.Unlock()
-		r.mu.Lock()
-		valid := !r.stopping && !r.paused && r.cfg.Admitting() && r.cfg.Epoch() == req.Epoch && r.ctx.Err() == nil
-		r.mu.Unlock()
-		if !valid {
-			return
-		}
 		packets, err := ICMPReply(req.Destination, req.Source, req.Ident, req.Sequence, rep.TTL, replyBody, r.packetID.Add(1))
 		if err != nil {
 			return
 		}
-		for _, p := range packets {
-			if err = r.cfg.Device.WritePacket(p); err != nil {
-				if isWintunRingFull(err) {
-					r.dropped.Add(1)
-					return
-				}
-				r.fatal("TUN_DEVICE_WRITE_FAILED", err)
-				return
-			}
+		current := func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return !r.stopping && !r.paused && r.cfg.Admitting() && r.cfg.Epoch() == req.Epoch && r.ctx.Err() == nil
 		}
+		_ = r.writeReply(packets, &ringRetry{}, nil, nil, nil, current, nil)
 	}()
 }

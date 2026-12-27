@@ -95,5 +95,6 @@ export function comeFromPress(el: HTMLElement | null) {
   const y = press.y - innerHeight / 2;
   const k = 44 / Math.max(1, Math.hypot(x, y));
   el.style.setProperty('--from-x', `${(x * k).toFixed(1)}px`);
-  el.style.setProperty('--from-y', `${(y * k).toFixed(1)}px`);
+  // A tall dialog keeps 24px to the window: never start outside it.
+  el.style.setProperty('--from-y', `${Math.max(-24, Math.min(24, y * k)).toFixed(1)}px`);
 }

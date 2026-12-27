@@ -4,6 +4,6 @@ package kernel
 
 import "net"
 
-func tcpPairProgress(_, _ net.Conn) (uint64, bool) {
-	return 0, false
+func tcpConnProgress(_ net.Conn) (received, acked uint64, ok bool) {
+	return 0, 0, false
 }

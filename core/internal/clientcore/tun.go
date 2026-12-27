@@ -174,10 +174,21 @@ func (h *Host) tunStatus(params json.RawMessage) (any, *Error) {
 	if e := decodeParams(params, &struct{}{}); e != nil {
 		return nil, e
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.tun == nil {
-		return tunplatform.Status{State: "off", CleanupComplete: true}, nil
+	// A device transaction can take seconds. Never hold the sampling lock
+	// while waiting for it, and never return a retired manager's answer.
+	for {
+		h.mu.Lock()
+		manager := h.tun
+		h.mu.Unlock()
+		if manager == nil {
+			return tunplatform.Status{State: "off", CleanupComplete: true}, nil
+		}
+		status := manager.Status()
+		h.mu.Lock()
+		current := h.tun == manager
+		h.mu.Unlock()
+		if current {
+			return status, nil
+		}
 	}
-	return h.tun.Status(), nil
 }

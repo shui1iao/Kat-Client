@@ -62,27 +62,24 @@ function pickedMember(g: Group, hasRuntime: boolean, activeMember: string | null
   return g.fixed || activeMember;
 }
 
-// One layout per manual change. The slot takes its final height immediately;
-// its card reveals a fixed grid while the other visible cards move as units.
+// Freeze the slot at its destination. Only the card's shell changes height;
+// its own radius and shadow travel together, with a fixed grid inside.
 function useGroupMotion(openSet: ReadonlySet<string>, search: string) {
   const list = useRef<HTMLDivElement>(null);
   const before = useRef(new Map<HTMLElement, { top: number; height: number }>());
-  const running = useRef(new Map<HTMLElement, { animation: Animation; from: number; to: number }>());
+  const running = useRef(new Map<HTMLElement, Animation>());
   const capture = () => {
     before.current.clear();
     if (!list.current || search.trim() || reducedMotion()) return;
     for (const card of list.current.querySelectorAll<HTMLElement>('.pcard')) {
-      const r = card.getBoundingClientRect();
-      const flight = running.current.get(card);
-      const t = flight?.animation.effect?.getComputedTiming().progress ?? 1;
-      const height = flight ? flight.from + (flight.to - flight.from) * t : card.parentElement!.offsetHeight;
-      before.current.set(card, { top: r.top, height });
+      const { top, height } = card.getBoundingClientRect();
+      before.current.set(card, { top, height });
     }
   };
   useLayoutEffect(() => {
-    for (const [card, { animation }] of running.current) {
+    for (const [card, animation] of running.current) {
       animation.cancel();
-      card.parentElement?.style.removeProperty('overflow');
+      card.parentElement?.style.removeProperty('height');
     }
     running.current.clear();
     const host = list.current;
@@ -96,22 +93,22 @@ function useGroupMotion(openSet: ReadonlySet<string>, search: string) {
       if (Math.min(old.top, top) > bounds.bottom || Math.max(old.top + old.height, top + height) < bounds.top) continue;
       const dy = old.top - top;
       if (Math.abs(dy) < 0.5 && Math.abs(old.height - height) < 0.5) continue;
-      moves.push({ card, slot, dy, from: old.height, to: height, full: card.offsetHeight });
+      moves.push({ card, slot, dy, from: old.height, to: height });
     }
     before.current.clear();
-    for (const { card, slot, dy, from, to, full } of moves) {
+    for (const { card, slot, dy, from, to } of moves) {
       const frame = (y: number, h: number) => ({
         transform: `translate3d(0,${y}px,0)`,
-        ...(from === to ? {} : { clipPath: `inset(0 0 ${Math.max(0, full - h)}px 0 round var(--r-card))` }),
+        ...(from === to ? {} : { height: `${h}px` }),
       });
-      if (from > to || dy) slot.style.overflow = 'visible';
+      if (from !== to) slot.style.height = `${to}px`;
       const animation = card.animate([frame(dy, from), frame(0, to)], {
         duration: 245, easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
       });
-      running.current.set(card, { animation, from, to });
+      running.current.set(card, animation);
       const done = () => {
-        if (running.current.get(card)?.animation !== animation) return;
-        slot.style.removeProperty('overflow');
+        if (running.current.get(card) !== animation) return;
+        slot.style.removeProperty('height');
         running.current.delete(card);
       };
       animation.onfinish = animation.oncancel = done;
@@ -399,6 +396,17 @@ export function Policies({
             <div className="row-text">
               <div className="pc-name">
                 <span className="row-t">{c.label(g.name)}</span>
+                <span className="pc-type">{groupTypeLabel(g.type)}</span>
+              </div>
+              <div className="pc-exit">
+                <span className="pc-route" {...tip(groupSummary(g.type, hops.join(' → ')), true)}>
+                  {hops.map((hop, i) => (
+                    <Fragment key={i}>
+                      {i > 0 && <i>›</i>}
+                      {i === hops.length - 1 ? <b>{hop}</b> : hop}
+                    </Fragment>
+                  ))}
+                </span>
                 {pin && g.fixed && (
                   <button
                     type="button"
@@ -417,16 +425,6 @@ export function Policies({
                   </button>
                 )}
               </div>
-              <span className="row-s pc-route" {...tip(groupSummary(g.type, hops.join(' → ')), true)}>
-                {groupTypeLabel(g.type)}
-                <i>·</i>
-                {hops.map((hop, i) => (
-                  <Fragment key={i}>
-                    {i > 0 && <i>›</i>}
-                    {i === hops.length - 1 ? <b>{hop}</b> : hop}
-                  </Fragment>
-                ))}
-              </span>
             </div>
             <span className="pc-health" aria-label={healthLabel} {...tip(healthLabel)}>
               {health.map((h) => (

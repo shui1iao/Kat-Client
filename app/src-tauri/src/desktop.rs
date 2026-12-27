@@ -320,6 +320,16 @@ async fn system_proxy_set(state: tauri::State<'_, Host>, enabled: bool) -> Resul
     result
 }
 
+// tun_set releases operation before its caller resumes. Re-read the controller
+// under the menu lock so an older command result cannot undo a monitor update.
+fn refresh_tun_tray(app: &tauri::AppHandle, state: &Host) {
+    let changed = {
+        let mut tray = state.tray_state.lock().unwrap();
+        tray.set_tun_status(state.network.tun_snapshot().tray_status())
+    };
+    if changed { crate::tray_native::refresh_if_visible(app); }
+}
+
 #[tauri::command]
 async fn tun_set(
     app: tauri::AppHandle,
@@ -342,7 +352,9 @@ async fn tun_set(
         } else {
             Ok(())
         };
-        let status = state.network.tun_set(enabled).await?;
+        let result = state.network.tun_set(enabled).await;
+        refresh_tun_tray(&app, &state);
+        let status = result?;
         off_intent?;
         if enabled {
             let _intent = state.settings_lock.lock().unwrap();
@@ -476,7 +488,7 @@ fn tray_sync(
         current.listener_ready = ready;
     }
     if let Some(snapshot) = snapshot {
-        current.sync(snapshot);
+        current.sync_with_tun(snapshot, state.network.tun_snapshot().tray_status());
     }
     drop(current);
     if resend {
@@ -1301,7 +1313,10 @@ fn ensure_tray(app: &tauri::AppHandle) -> bool {
                     ..
                 } = &event
                 {
-                    crate::tray_native::show(tray.app_handle(), *rect, *position);
+                    let app = tray.app_handle();
+                    // A long operation can delay the monitor past the evidence TTL.
+                    refresh_tun_tray(app, &app.state::<Host>());
+                    crate::tray_native::show(app, *rect, *position);
                     return;
                 }
                 if let tauri::tray::TrayIconEvent::Click {
@@ -1391,7 +1406,9 @@ async fn apply_tun_set_locked(app: &tauri::AppHandle, state: &Host, enabled: boo
         } else {
             Ok(())
         };
-        state.network.tun_set(enabled).await?;
+        let result = state.network.tun_set(enabled).await;
+        refresh_tun_tray(app, state);
+        result?;
         off_intent?;
         if enabled {
             let _intent = state.settings_lock.lock().unwrap();
@@ -1445,24 +1462,18 @@ async fn execute_toggle_proxy_headless(app: &tauri::AppHandle, state: &Host) {
 }
 
 async fn execute_toggle_tun_headless(app: &tauri::AppHandle, state: &Host) {
-    let outcome: Result<bool> = {
+    let outcome: Result<()> = {
         let _control = state.control.lock().await;
         match state.network.status().await.and_then(|s| s.tun.tun_toggle_target()) {
             Ok(target) => {
                 apply_tun_set_locked(app, state, target)
                     .await
-                    .map(|()| target)
             }
             Err(e) => Err(e),
         }
     };
     match outcome {
-        Ok(enabled) => {
-            state
-                .tray_state
-                .lock()
-                .unwrap()
-                .apply_headless_result(&crate::tray_controls::Action::Tun { enabled });
+        Ok(()) => {
             let _ = app.emit("network-changed", ());
         }
         Err(e) => tray_feedback(app, e),
@@ -1562,11 +1573,10 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
     };
     match result {
         Ok(()) => {
-            state
-                .tray_state
-                .lock()
-                .unwrap()
-                .apply_headless_result(&action);
+            // TUN uses the controller's latest observation, not the requested value.
+            if !matches!(action, Action::Tun { .. }) {
+                state.tray_state.lock().unwrap().apply_headless_result(&action);
+            }
             let _ = app.emit("network-changed", ());
         }
         Err(e) => {
@@ -2027,12 +2037,21 @@ pub fn run() {
                 }
             });
             let monitor_handle = handle.clone();
+            let phase_handle = handle.clone();
             tauri::async_runtime::spawn(network.clone().monitor(move |e| {
                 let _ = monitor_handle.emit(
                     "network-recovery-required",
                     crate::tun_diagnostics::safe_event(&e),
                 );
                 let _ = monitor_handle.emit("network-changed", ());
+            }, move |tun| {
+                let Some(state) = phase_handle.try_state::<Host>() else { return; };
+                let changed = {
+                    let mut tray = state.tray_state.lock().unwrap();
+                    // Keep a hidden or destroyed main window's native menu up to date.
+                    tray.set_tun_status(tun.tray_status())
+                };
+                if changed { crate::tray_native::refresh_if_visible(&phase_handle); }
             }));
             if let Some(c) = core.clone() {
                 let e = events.clone();

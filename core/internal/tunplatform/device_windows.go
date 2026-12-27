@@ -26,6 +26,8 @@ const (
 	_ = uint(wintunErrorBufferOverflow - windows.ERROR_BUFFER_OVERFLOW)
 )
 
+const wintunFastYields = 64
+
 const wintunSHA256 = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce"
 
 type nativeDevice struct {
@@ -109,13 +111,14 @@ func (d *nativeDevice) ReadPacket(b []byte) (int, error) {
 // tryAllocateFast retries briefly via SwitchToThread/Gosched when the Wintun
 // send ring is momentarily full, avoiding Windows 15.6ms WaitForSingleObject
 // timer quantization stalls that collapse high-speed uploads.
-func (d *nativeDevice) tryAllocateFast(b []byte) (uintptr, syscall.Errno) {
+func (d *nativeDevice) tryAllocateFast(b []byte, yields *int) (uintptr, syscall.Errno) {
 	p, _, errno := syscall.SyscallN(d.allocate, d.session, uintptr(len(b)))
-	if p != 0 || errno != wintunErrorBufferOverflow {
+	if p != 0 || errno != wintunErrorBufferOverflow || *yields == 0 {
 		return p, errno
 	}
 	swAddr := switchToThreadAddr()
-	for spin := 0; spin < 64; spin++ {
+	for *yields > 0 {
+		*yields--
 		if d.closed.Load() {
 			return 0, syscall.Errno(windows.ERROR_BROKEN_PIPE)
 		}
@@ -140,7 +143,8 @@ func (d *nativeDevice) WritePacket(b []byte) error {
 	if d.closed.Load() {
 		return io.ErrClosedPipe
 	}
-	p, errno := d.tryAllocateFast(b)
+	yields := wintunFastYields
+	p, errno := d.tryAllocateFast(b, &yields)
 	if p != 0 {
 		d.copyToRing(p, b)
 		syscall.SyscallN(d.send, d.session, p)
@@ -229,25 +233,47 @@ func (d *nativeDevice) ReadPackets(dst [][]byte, sizes []int) (int, error) {
 // packet hits bounded send-ring exhaustion it returns the index written so far
 // plus ErrWintunRingFull so callers can count drops without failing the device.
 func (d *nativeDevice) WritePackets(pkts [][]byte) (int, error) {
+	var budget wintunRetryBudget
+	return d.writePackets(pkts, wintunFastYields, &budget)
+}
+
+// TryWritePackets leaves all slow waits to the pump, outside both write locks.
+// The returned count excludes the blocked frame. No native pointer or handle
+// survives a probe; the next probe must acquire writeMu and recheck closed.
+func (d *nativeDevice) TryWritePackets(pkts [][]byte, fastRetry bool) (int, error) {
+	yields := 0
+	if fastRetry {
+		yields = wintunFastYields
+	}
+	return d.writePackets(pkts, yields, nil)
+}
+
+func (d *nativeDevice) writePackets(pkts [][]byte, yields int, budget *wintunRetryBudget) (int, error) {
 	if len(pkts) == 0 {
 		return 0, nil
 	}
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
-	if d.closed.Load() {
-		return 0, io.ErrClosedPipe
-	}
 	for i, b := range pkts {
+		if d.closed.Load() {
+			return i, io.ErrClosedPipe
+		}
 		if len(b) == 0 || len(b) > 65535 {
 			return i, errors.New("WINTUN_PACKET_SIZE")
 		}
-		p, errno := d.tryAllocateFast(b)
+		p, errno := d.tryAllocateFast(b, &yields)
 		if p != 0 {
 			d.copyToRing(p, b)
 			syscall.SyscallN(d.send, d.session, p)
 			continue
 		}
-		err := retryWintunWrite(
+		if budget == nil {
+			if errno == wintunErrorBufferOverflow {
+				return i, &WintunRingFullError{Cause: errno}
+			}
+			return i, fmt.Errorf("WINTUN_ALLOCATE: %w", errno)
+		}
+		err := budget.retry(
 			b,
 			errno,
 			&d.closed,

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/tunplatform"
 	"net"
 	"net/netip"
@@ -65,6 +66,7 @@ func TestM2UDPRejectsInvalidChecksumLengthAndTornEpoch(t *testing.T) {
 }
 
 func TestM2UDPGlobalQueueAndHandlerBudget(t *testing.T) {
+	before := flowstats.IngressDrop.Load()
 	src, dst := netip.MustParseAddrPort("10.50.0.2:4000"), netip.MustParseAddrPort("203.0.113.1:4444")
 	r := &Runtime{ctx: context.Background(), cfg: Config{Admitting: func() bool { return true }, Epoch: func() uint64 { return 1 }}, udpSources: map[sourceKey]*sourceConn{}, active: map[net.Conn]struct{}{}, pending: maxHandlers}
 	deliver := func() {
@@ -91,6 +93,9 @@ func TestM2UDPGlobalQueueAndHandlerBudget(t *testing.T) {
 	c.Close()
 	if r.udpQueuedBytes != 0 {
 		t.Fatal("close leaked queued bytes")
+	}
+	if got := flowstats.IngressDrop.Load() - before; got != 3 || r.dropped.Load() != 3 {
+		t.Fatalf("handler, byte and slot refusals: ingress=%d dropped=%d", got, r.dropped.Load())
 	}
 }
 
@@ -122,6 +127,7 @@ func TestM2UDPWriteFromRingFullDropsWithoutFatalAndPreservesFragmentSemantics(t 
 		c := &sourceConn{r: r, key: k, first: peer, queue: make(chan udpMessage, 4), closed: make(chan struct{}), changed: make(chan struct{})}
 		r.udpSources[k] = c
 
+		before := flowstats.RingDrop.Load()
 		n, err := c.WriteFrom([]byte("small-udp"), peer)
 		if n != 0 || err == nil || !errors.Is(err, tunplatform.ErrWintunRingFull) {
 			t.Fatalf("expected (0, WintunRingFullError), got (%d, %v)", n, err)
@@ -159,6 +165,9 @@ func TestM2UDPWriteFromRingFullDropsWithoutFatalAndPreservesFragmentSemantics(t 
 		}
 		if len(dev.writes) != 1 {
 			t.Fatalf("expected 1 written packet for recovered datagram, got %d", len(dev.writes))
+		}
+		if got := flowstats.RingDrop.Load() - before; got != 2 {
+			t.Fatalf("single and fragmented UDP drops=%d want 2", got)
 		}
 	})
 

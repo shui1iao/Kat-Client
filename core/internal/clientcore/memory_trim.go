@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/shui1iao/Kat/internal/flowstats"
 	anytlsout "github.com/shui1iao/Kat/internal/outbound/anytls"
 	"github.com/shui1iao/Kat/internal/procattr"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
@@ -72,6 +73,7 @@ type heapTopSite struct {
 }
 
 type heapTopReply struct {
+	UDPPath           *flowstats.UDPPath       `json:"udp_path,omitempty"`
 	UDPAttribution    *procattr.UDPAttribution `json:"udp_attribution,omitempty"`
 	MemoryTrend       []memoryPoint            `json:"memory_trend"`
 	MemoryTrendDetail []memoryDetail           `json:"memory_trend_detail,omitempty"`
@@ -199,6 +201,9 @@ func (h *Host) getHeapTop(params json.RawMessage) (any, *Error) {
 	}
 	reply := collectHeapTop()
 	reply.UDPAttribution = procattr.SnapshotUDPAttribution()
+	if runtime.GOOS == "windows" {
+		reply.UDPPath = flowstats.Snapshot()
+	}
 	h.mu.Lock()
 	reply.MemoryTrend = h.trend.snapshot(time.Now())
 	h.mu.Unlock()

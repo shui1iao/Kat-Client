@@ -24,6 +24,7 @@ type Manager struct {
 	transferred                                               bool
 	plane                                                     DataPlane
 	journal                                                   *Journal
+	withdrawn                                                 *Journal // exact receipt for a successful live route withdrawal
 	physical                                                  Physical
 	state                                                     Status
 	events                                                    chan Event
@@ -36,6 +37,8 @@ type Manager struct {
 	watchWake                                                 chan struct{}
 	candidate                                                 *Physical
 	candidateSince                                            time.Time
+	retryDue                                                  time.Time
+	retryDelay                                                time.Duration
 	cleanupWorker                                             bool
 	cleanupStarted                                            time.Time
 	removalFirst, removalFinal, removalPending, removalSecond bool
@@ -64,15 +67,26 @@ func newManager(c Config, backend osBackend) *Manager {
 	}
 	return m
 }
-func (m *Manager) Status() Status { m.mu.Lock(); defer m.mu.Unlock(); return m.state }
+func (m *Manager) Status() Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.state
+	// Presentation only. Keep the internal waiting state and all admission
+	// guards until the candidate is stable and routes have been verified.
+	if m.committed && !out.Enabled && out.State == "waiting_network" && m.candidate != nil && !m.rebindRequired && out.Code == "WAITING_NETWORK" {
+		out.State = "recovering"
+	}
+	return out
+}
 
 // DataPlaneMemoryStats queries optional numeric memory metrics from the active
 // data plane without coupling tunplatform to tunstack internals.
 func (m *Manager) DataPlaneMemoryStats() (tcpNATEntries, udpSources, udpQueuedBytes uint64, ok bool) {
-	if m == nil {
+	// Optional telemetry must never block the status/sampling lock behind
+	// a route transaction. Missing counters are not a zero measurement.
+	if m == nil || !m.mu.TryLock() {
 		return 0, 0, 0, false
 	}
-	m.mu.Lock()
 	p := m.plane
 	m.mu.Unlock()
 	if p == nil {
@@ -164,6 +178,7 @@ func (m *Manager) accept(s JournalState) error {
 	copy := *s.Journal
 	copy.Changes = append([]Change(nil), copy.Changes...)
 	m.journal = &copy
+	m.withdrawn = nil // even a partially applied WAL invalidates the old receipt
 	return nil
 }
 
@@ -356,6 +371,7 @@ func (m *Manager) watchFatal(p DataPlane) {
 			return
 		}
 		cause := p.Err()
+		stopping := cause == nil && !m.committed && !m.state.Intent
 		if cause == nil {
 			cause = errors.New("DATA_STOPPED")
 		}
@@ -363,6 +379,9 @@ func (m *Manager) watchFatal(p DataPlane) {
 		defer cancel()
 		if err := m.disableLocked(ctx, true); err != nil {
 			return // retain the withdrawal failure and its retry fence
+		}
+		if stopping {
+			return // the slow end of a requested stop, now fully cleaned up
 		}
 		m.state.State = "error"
 		m.state.Code = cause.Error()
@@ -775,6 +794,8 @@ func (m *Manager) Disable(ctx context.Context) (Status, error) {
 }
 func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error {
 	m.committed, m.rebindRequired = false, false
+	m.retryDue, m.retryDelay = time.Time{}, 0
+	m.withdrawn = nil
 	m.candidate = nil
 	m.state.NetworkClear = false
 	m.admission.Store(false)

@@ -207,26 +207,44 @@ type activityStream struct {
 	net.Conn
 	last           *atomic.Int64
 	kernelProgress bool
+	drain          *relayDrain
+}
+
+func (c *activityStream) advance() {
+	if c.last != nil {
+		c.last.Store(time.Now().UnixNano())
+	}
+	if c.drain != nil && c.drain.started.Load() {
+		c.drain.refresh()
+	}
 }
 
 func (c *activityStream) Read(p []byte) (int, error) {
 	n, e := c.Conn.Read(p)
 	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
+		c.advance()
 	}
 	return n, e
 }
 func (c *activityStream) Write(p []byte) (int, error) {
 	n, e := c.Conn.Write(p)
 	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
+		c.advance()
 	}
 	return n, e
 }
 func (c *activityStream) WriteBuffers(b *net.Buffers) (int64, error) {
-	n, e := b.WriteTo(c.Conn)
+	var n int64
+	var e error
+	if bw, ok := c.Conn.(interface {
+		WriteBuffers(*net.Buffers) (int64, error)
+	}); ok {
+		n, e = bw.WriteBuffers(b)
+	} else {
+		n, e = b.WriteTo(c.Conn)
+	}
 	if n > 0 {
-		c.last.Store(time.Now().UnixNano())
+		c.advance()
 	}
 	return n, e
 }
@@ -252,14 +270,25 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 			s.runtimeFailure(ctx, "relay", "unknown", result.err, observedStart)
 		}
 	}()
+	drain := relayDrain{a: a, b: b, timeout: s.cfg.Limits.DrainTimeout.value()}
+	_, rawA := a.(*net.TCPConn)
+	_, rawB := b.(*net.TCPConn)
+	splice := rawA && rawB && !s.cfg.Limits.DisableFastPath
+	var prevProgress uint64
+	var hasProgress bool
+	if idle > 0 || splice {
+		prevProgress, hasProgress = tcpPairProgress(a, b)
+	}
+	splice = splice && hasProgress
+	var activity *atomic.Int64
 	if idle > 0 {
 		var last atomic.Int64
+		activity = &last
 		last.Store(time.Now().UnixNano())
 		stop := make(chan struct{})
 		exited := make(chan struct{})
 		defer func() { close(stop); <-exited }()
 		originalA, originalB := a, b
-		prevProgress, hasProgress := tcpPairProgress(originalA, originalB)
 		go func() {
 			defer close(exited)
 			timer := time.NewTimer(idle)
@@ -287,15 +316,15 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 				}
 			}
 		}()
-		a = &activityStream{a, &last, hasProgress}
-		b = &activityStream{b, &last, hasProgress}
+	}
+	// Raw Linux TCP keeps splice. Otherwise track successful reads and writes,
+	// including the WriterTo/WriteBuffers path, even when TCPIdle is disabled.
+	if !splice || activity != nil {
+		a = &activityStream{Conn: a, last: activity, kernelProgress: splice, drain: &drain}
+		b = &activityStream{Conn: b, last: activity, kernelProgress: splice, drain: &drain}
 	}
 
 	done := make(chan streamResult, 2)
-	var drain struct {
-		started, clientSet, targetSet atomic.Bool
-		deadline                      time.Time // published once by started.Store(true)
-	}
 	up, down := meters(ctx)
 	transfer := func(dst, src net.Conn, m meter, direction string, sourceDeadlineSet *atomic.Bool) {
 		op, e := s.copyStream(dst, src, m)
@@ -308,7 +337,10 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		// Require success on this transfer's source already at copy return.
 		// A later SetDeadline or time spent in the queue proves nothing.
 		if r.drain && sourceDeadlineSet.Load() {
-			r.readDrainExpired = !time.Now().Before(drain.deadline)
+			now := time.Now()
+			drain.mu.Lock()
+			r.readDrainExpired = !now.Before(drain.deadline)
+			drain.mu.Unlock()
 		}
 		if e != nil && s.cfg.clientLog != nil && direction == "download" && op == "read" {
 			raw := src
@@ -336,11 +368,11 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 	if result.err != nil {
 		a.Close()
 		b.Close()
+	} else if splice {
+		stop := drain.watchSplice(result.direction)
+		defer stop()
 	} else {
-		drain.deadline = time.Now().Add(s.cfg.Limits.DrainTimeout.value())
-		drain.started.Store(true)
-		drain.clientSet.Store(a.SetDeadline(drain.deadline) == nil)
-		drain.targetSet.Store(b.SetDeadline(drain.deadline) == nil)
+		drain.refresh()
 	}
 	select {
 	case second := <-done:

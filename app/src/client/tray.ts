@@ -28,6 +28,18 @@ export function tunControl(tun?: NetworkStatus['tun']) {
   return { on, cleaning };
 }
 
+// Intent controls the next action, never the evidence that packets are being handled.
+export function tunPhase(tun?: NetworkStatus['tun']) {
+  if (!tun) return undefined;
+  if (tunControl(tun).cleaning) return 'cleanup_pending';
+  if (tun.error || tun.state === 'error' || tun.state === 'egress_bind_unsafe') return 'error';
+  if (tun.state === 'waiting_network') return 'waiting_network';
+  if (tun.state === 'starting' || tun.state === 'preparing' || tun.state === 'prepared') return 'starting';
+  if (tun.state === 'stopping') return 'stopping';
+  if (tun.state === 'recovering' || (tun.intent && !tun.enabled)) return 'recovering';
+  return undefined;
+}
+
 export function traySnapshot(
   d: DocumentSource | null,
   s: CoreStatus | null,
@@ -48,6 +60,7 @@ export function traySnapshot(
     mode: s?.mode ?? d?.client.mode ?? '',
     system_proxy: !!n?.system_proxy.enabled,
     tun: tun.on,
+    tun_phase: tunPhase(n?.tun),
     proxy_ready: !!n && (!!n.system_proxy.enabled || !!n.system_proxy.error || !!(running && s?.local?.http.ready)),
     tun_ready: !!n && !tun.cleaning && (tun.on || !!n.tun.error || !!(running && s?.local?.socks.ready && n.service.installed)),
     ...(httpPort !== undefined ? { http_port: httpPort } : {}),

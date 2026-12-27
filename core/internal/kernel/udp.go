@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/udpmmsg"
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -40,6 +41,14 @@ type packet struct {
 	target  Address
 	payload []byte
 }
+
+// Only the TUN sender timestamps the second queue. Keep this metadata out
+// of packet, which is also used for sniffing, reuse and batched forwarding.
+type queuedPacket struct {
+	packet
+	queuedAt time.Duration
+}
+
 type udpAssociation struct {
 	// TUN uses the existing bounded queue/sniffer, never its proxy codec/socket lifecycle.
 	tunSend func(context.Context, packet, time.Duration)
@@ -56,7 +65,7 @@ type udpAssociation struct {
 	queuedBytes                  atomic.Int64
 	outputMu                     sync.Mutex
 	req                          request
-	queue                        chan packet
+	queue                        chan queuedPacket
 	mu                           sync.Mutex
 	client                       netip.AddrPort
 	allowed                      map[netip.AddrPort]time.Time
@@ -134,7 +143,7 @@ func (s *Server) serveUDP(c net.Conn, r request) (retErr error) {
 	}
 	f, fparent := s.newFlow(parent, "udp", Address{})
 	ctx, cancel := context.WithCancel(fparent)
-	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, stream: c, req: r, queue: make(chan packet, s.cfg.Limits.UDPQueue), allowed: make(map[netip.AddrPort]time.Time), flow: f}
+	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, stream: c, req: r, queue: make(chan queuedPacket, s.cfg.Limits.UDPQueue), allowed: make(map[netip.AddrPort]time.Time), flow: f}
 	if f != nil {
 		f.mu.Lock()
 		f.socksUDP = a
@@ -276,6 +285,9 @@ func (a *udpAssociation) enqueue(p packet) {
 	for {
 		old := a.queuedBytes.Load()
 		if n > limit-old {
+			if a.tunSend != nil {
+				flowstats.SendDrop.Add(1)
+			}
 			a.server.counters.Dropped.Add(1)
 			a.server.failure(failUDPQueue, "udp", -1)
 			releaseUDPPayload(p.payload)
@@ -285,12 +297,19 @@ func (a *udpAssociation) enqueue(p packet) {
 			break
 		}
 	}
+	q := queuedPacket{packet: p}
+	if a.tunSend != nil {
+		q.queuedAt = flowstats.Stamp()
+	}
 	select {
 	case <-a.ctx.Done():
 		a.queuedBytes.Add(-n)
 		releaseUDPPayload(p.payload)
-	case a.queue <- p:
+	case a.queue <- q:
 	default:
+		if a.tunSend != nil {
+			flowstats.SendDrop.Add(1)
+		}
 		a.queuedBytes.Add(-n)
 		a.server.counters.Dropped.Add(1)
 		a.server.failure(failUDPQueue, "udp", -1)
@@ -419,7 +438,11 @@ func (a *udpAssociation) sendLoop() {
 			return
 		case <-sn.timerC():
 			sn.expire(a, time.Now(), idle)
-		case p := <-a.queue:
+		case q := <-a.queue:
+			if a.tunSend != nil {
+				flowstats.SendQueue.Observe(flowstats.Stamp() - q.queuedAt)
+			}
+			p := q.packet
 			batch[0] = p
 			n := 1
 			drainedBytes := int64(len(p.payload))
@@ -427,7 +450,7 @@ func (a *udpAssociation) sendLoop() {
 				for n < udpmmsg.BatchSize {
 					select {
 					case p2 := <-a.queue:
-						batch[n] = p2
+						batch[n] = p2.packet
 						drainedBytes += int64(len(p2.payload))
 						n++
 					default:

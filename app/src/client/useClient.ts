@@ -17,7 +17,7 @@ import { updatePreferences } from './daily';
 import { DocumentSession } from './session';
 import { createSniffWrites, patchSniff } from './sniff';
 import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
-import { ReadLane, RATE_BEAT_MS, closedLimit, expired, mergeFine } from './realtime';
+import { ReadLane, RATE_BEAT_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
 export { RATE_BEAT_MS };
 type Sample = SpeedSample;
 const MAIN_WINDOW_HIDDEN_EVENT = 'main-window-hidden';
@@ -234,6 +234,22 @@ export function useClient(connectionsVisible = false) {
   // Metadata, rate and connection reads settle independently. Only the beat
   // consumes the two pending slots, including after a save, probe or close.
   const rateApplied = useRef(0), measuredAt = useRef(0);
+  const rateNotice = useRef<number | undefined>(undefined);
+  function cancelRateNotice() {
+    if (rateNotice.current !== undefined) window.clearTimeout(rateNotice.current);
+    rateNotice.current = undefined;
+  }
+  function updateRateNotice(stale: boolean, awaitingReply = false) {
+    if (!stale || !awaitingReply) {
+      cancelRateNotice();
+      setRateStale(stale);
+    } else if (rateNotice.current === undefined) {
+      rateNotice.current = window.setTimeout(() => {
+        rateNotice.current = undefined;
+        if (!mainWindowHidden() && statusRef.current?.runtime.state === 'running') setRateStale(true);
+      }, RATE_NOTICE_MS);
+    }
+  }
   const pendingRate = useRef<{ at: number; status: CoreStatus } | null>(null);
   const pendingList = useRef<{ at: number; list: ConnectionsReply; full: boolean } | null>(null);
   const statusSource = useRef<DocumentSource | null>(null);
@@ -257,7 +273,7 @@ export function useClient(connectionsVisible = false) {
     pendingRate.current = null;
     rateApplied.current = request;
     measuredAt.current = Date.now();
-    setRateStale(false);
+    updateRateNotice(false);
     listReads.current.invalidate();
     staleConnections();
     if (!keepSnapshot) {
@@ -363,6 +379,14 @@ export function useClient(connectionsVisible = false) {
     if (tick && running && request >= rateApplied.current && statusRef.current?.runtime.state === 'running') {
       rateApplied.current = request;
       pendingRate.current = { at, status: s };
+      // Clear a pending or visible alert on the ordered reply itself. A probe,
+      // save or historical backfill still cannot move the display clock.
+      const sampleAt = rateTime(s.traffic, at);
+      if (sampleAt !== null && !expired(sampleAt, Date.now())) {
+        cancelRateNotice();
+        // A sample about to expire may be stale again by the beat that shows it.
+        if (!expired(sampleAt, Date.now() + RATE_BEAT_MS)) setRateStale(false);
+      }
     }
     return s;
   }
@@ -408,9 +432,10 @@ export function useClient(connectionsVisible = false) {
     if (next?.runtime.state !== 'running') { publishHistory(now); return; }
     const traffic = reading?.status.traffic;
     const point = traffic?.rate_sample;
-    if (reading) measuredAt.current = point?.at ?? reading.at;
+    const sampleAt = reading ? rateTime(reading.status.traffic, reading.at) : null;
+    if (sampleAt !== null) measuredAt.current = sampleAt;
     const stale = expired(measuredAt.current, now);
-    setRateStale(stale);
+    updateRateNotice(stale, !reading);
     if (reading || stale) {
       next = stabilizeMemory({ ...next,
         runtime: { ...next.runtime, memory_bytes: reading?.status.runtime.memory_bytes ?? null },
@@ -562,11 +587,20 @@ export function useClient(connectionsVisible = false) {
       if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
     };
     // Prefetch in parallel. A delayed IPC never moves the publication clock.
-    const prefetch = () => window.setTimeout(() => poll(), RATE_BEAT_MS / 2);
-    let nextRead = prefetch();
+    const prefetch = () => window.setTimeout(() => {
+      nextRead = 0;
+      poll();
+    }, RATE_BEAT_MS / 2);
+    let nextRead: number = prefetch();
     const beat = () => {
-      if (!mainWindowHidden()) publish(Date.now());
-      window.clearTimeout(nextRead);
+      const visible = !mainWindowHidden(), now = Date.now();
+      // The renderer can resume with both timers overdue. Don't cancel the
+      // sole prefetch and silently skip another turn of the status reader.
+      if (nextRead) {
+        window.clearTimeout(nextRead);
+        if (visible && now - lastPoll >= RATE_BEAT_MS) poll();
+      }
+      if (visible) publish(now);
       nextRead = prefetch();
     };
     const id = setInterval(beat, RATE_BEAT_MS);
@@ -578,7 +612,7 @@ export function useClient(connectionsVisible = false) {
       let current = statusRef.current;
       if (current?.runtime.state === 'running') {
         if (expired(measuredAt.current, now)) {
-          setRateStale(true);
+          updateRateNotice(true, true);
           current = { ...current, runtime: { ...current.runtime, memory_bytes: null },
             traffic: { ...current.traffic, rate_sample: null, down_rate: null, up_rate: null } };
         }
@@ -595,6 +629,7 @@ export function useClient(connectionsVisible = false) {
     return () => {
       live = false; mounted.current = false; lifetime.current++;
       window.clearTimeout(burstTimer); window.clearTimeout(nextRead); clearInterval(id);
+      cancelRateNotice();
       pendingRate.current = null; pendingList.current = null; pendingHistory.current = null;
       window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
       document.removeEventListener('visibilitychange', shown);

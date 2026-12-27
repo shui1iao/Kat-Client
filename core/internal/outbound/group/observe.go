@@ -203,11 +203,13 @@ type obsPacket struct {
 	clk     clock
 	noReply time.Duration
 	report  func(ok bool)
+	busy    func() // optional: a nested trial declined the write
 
 	mu      sync.Mutex
 	armed   bool
 	silent  bool
 	replied bool
+	sent    bool // a datagram left; its reply decides the trial
 	closed  bool
 	gen     uint64
 	stop    func() bool
@@ -217,7 +219,15 @@ func (p *obsPacket) LocalEndpoints() []string { return outbound.LocalEndpoints(p
 
 func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 	n, err := p.PacketConn.WriteTo(b, dst)
-	if err != nil && !isDeadline(err) {
+	if err != nil && p.busy != nil && udpTrialBusyOnly(err) {
+		p.mu.Lock()
+		unused := !p.sent && !p.closed
+		p.mu.Unlock()
+		if unused {
+			p.busy()
+		}
+	}
+	if err != nil && !isDeadline(err) && !udpTrialBusyOnly(err) {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()
@@ -227,6 +237,7 @@ func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 	}
 	if err == nil {
 		p.mu.Lock()
+		p.sent = true
 		if p.noReply > 0 && !p.armed && !p.silent && !p.closed {
 			p.armed = true
 			p.gen++
@@ -240,7 +251,7 @@ func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 
 func (p *obsPacket) ReadFrom(b []byte) (int, outbound.Addr, error) {
 	n, src, err := p.PacketConn.ReadFrom(b)
-	if err != nil && !isDeadline(err) {
+	if err != nil && !isDeadline(err) && !udpTrialBusyOnly(err) {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()

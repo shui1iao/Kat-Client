@@ -20,6 +20,10 @@ type dnsAnswer struct {
 	ttl       time.Duration
 	truncated bool
 	nxdomain  bool
+	// For a negative response the SOA has to cover the terminal owner,
+	// not necessarily the owner in the original question.
+	terminal string
+	aliases  int
 }
 
 func dnsQuestion(name string, typ dnsmessage.Type) ([]byte, dnsmessage.Question, error) {
@@ -62,7 +66,13 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 	if m.Unpack(w) != nil {
 		return out, errDNS
 	}
-	out.nxdomain = h.RCode == dnsmessage.RCodeNameError
+	return linkedDNSAnswer(m, q, maxDNSAddresses)
+}
+
+// Wire forwarding validates the same CNAME/address relationship without
+// imposing the internal dialer's candidate limit on a complete DNS RRset.
+func linkedDNSAnswer(m dnsmessage.Message, q dnsmessage.Question, limit int) (dnsAnswer, error) {
+	out := dnsAnswer{nxdomain: m.RCode == dnsmessage.RCodeNameError}
 	name := strings.ToLower(q.Name.String())
 	ttl := uint32(300)
 	minTTL := func(v uint32) {
@@ -89,10 +99,11 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 					return out, errDNS
 				}
 				cname = strings.ToLower(b.CNAME.String())
+				out.aliases++
 				minTTL(r.Header.TTL)
 			case *dnsmessage.AResource:
 				if q.Type == dnsmessage.TypeA {
-					if len(out.ips) >= maxDNSAddresses {
+					if len(out.ips) >= limit {
 						return out, errDNS
 					}
 					out.ips = append(out.ips, netip.AddrFrom4(b.A))
@@ -101,7 +112,7 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 				}
 			case *dnsmessage.AAAAResource:
 				if q.Type == dnsmessage.TypeAAAA {
-					if len(out.ips) >= maxDNSAddresses {
+					if len(out.ips) >= limit {
 						return out, errDNS
 					}
 					out.ips = append(out.ips, netip.AddrFrom16(b.AAAA).Unmap())
@@ -118,6 +129,7 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 			return out, nil
 		}
 		if cname == "" {
+			out.terminal = name
 			return out, nil
 		}
 		name = cname

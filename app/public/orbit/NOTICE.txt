@@ -1,9 +1,7 @@
 Earth textures — three-globe 2.45.7 example images
 Source: https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/img/
 Project: https://github.com/vasturiano/three-globe
-earth-night.jpg -> night.jpg (unchanged)
-earth-water.png -> water.jpg (resampled, grayscale JPEG)
-earth-topology.png -> relief.jpg (grayscale JPEG)
+earth-water.png -> land.jpg (resampled, grayscale JPEG; only sampled to place the points)
 Only the images are used. The following is the upstream package notice.
 
 MIT License

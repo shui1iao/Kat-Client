@@ -43,8 +43,10 @@ func processQuery(ctx context.Context, network string, target Address) (procattr
 
 type packetProcessKey struct{}
 type packetProcess struct {
-	once sync.Once
-	id   procattr.Identity
+	once      sync.Once
+	id        procattr.Identity
+	activeUDP procattr.UDPContinuity
+	refresh   *procattr.UDPRefreshGate
 }
 
 func processIdentity(ctx context.Context, network string, target Address) func() procattr.Identity {
@@ -74,7 +76,12 @@ func processIdentity(ctx context.Context, network string, target Address) func()
 		} else if p, ok := ctx.Value(packetProcessKey{}).(*packetProcess); network != "tcp" && ok && p != nil {
 			// Rule and display can share this datagram's proof, never a
 			// previous packet's positive on a long-lived UDP association.
-			p.once.Do(func() { p.id = lookup(ctx, q) })
+			p.once.Do(func() {
+				if tun && network == "udp" {
+					q.ActiveUDP, q.Refresh = p.activeUDP, p.refresh
+				}
+				p.id = lookup(ctx, q)
+			})
 			id = p.id
 		} else {
 			// A bare TUN context without accepted metadata has no lifetime

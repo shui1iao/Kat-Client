@@ -8,10 +8,15 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Query struct {
-	tunUDP                                                         bool // set only inside Windows LookupTuple, never from a proxy request
+	tunUDP                                                         bool            // set only inside Windows LookupTuple, never from a proxy request
+	ActiveUDP                                                      UDPContinuity   `json:"-"` // comparison only, never process evidence
+	Refresh                                                        *UDPRefreshGate `json:"-"`
+	refresh                                                        *udpRefresh
+	lookupDuration                                                 time.Duration
 	Network                                                        string
 	Source, Destination, ControlSource, ControlDestination, Target netip.AddrPort
 }
@@ -21,6 +26,7 @@ type Identity struct {
 	stage        failureStage `json:"-"`
 	httpOrigin   bool         `json:"-"`
 	udpProof     udpProofKind `json:"-"`
+	udpTransient bool         `json:"-"` // no candidate observed; a full retry may be safe
 	SessionEpoch uint64       `json:"-"`
 	SourceAddr   string       `json:"-"`
 	InboundKind  string       `json:"-"`
@@ -224,6 +230,7 @@ func withoutProcessEvidence(id Identity) Identity {
 	}
 	out.Win32 = id.Win32
 	out.stage, out.httpOrigin = id.stage, id.httpOrigin
+	out.udpTransient = id.udpTransient
 	return out
 }
 
@@ -249,16 +256,27 @@ func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32
 	binding, status := tunCandidate(first, q)
 	pid := binding.pid
 	if status != "known" {
-		return ownerFailure(status)
+		id := ownerFailure(status)
+		// Only an empty first snapshot is a possible sampling gap. A PID-zero
+		// row also reports closed, but is not an absence of evidence.
+		id.udpTransient = q.tunUDP && status == "closed" && len(first) == 0
+		return id
+	}
+	if q.refresh != nil && (pid != q.ActiveUDP.pid || binding.proofKind() != q.ActiveUDP.proof) {
+		q.refresh.stop()
+		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	id, valid, close := prove(pid)
 	if close != nil {
 		defer close()
 	}
+	if q.refresh != nil {
+		defer q.refresh.stop() // before handle teardown, including failed proofs
+	}
 	if id.Status != "known" {
 		return withoutProcessEvidence(id)
 	}
-	if id.PID != pid || id.Stamp == 0 {
+	if id.PID != pid || id.Stamp == 0 || q.refresh != nil && id.Stamp != q.ActiveUDP.stamp {
 		return unavailableIdentity("changed").at(stageRecheck)
 	}
 	second, status := rows(q)
@@ -272,14 +290,18 @@ func resolveCurrent(q Query, rows func(Query) ([]Row, string), prove func(uint32
 	if state != "known" || confirmed != binding || valid == nil || !valid() {
 		return unavailableIdentity("changed").at(stageRecheck)
 	}
-	if binding.extended() {
-		if binding.exact == 0 && binding.wildcard == 1 {
-			id.udpProof = proofWildcard
-		} else {
-			id.udpProof = proofSamePID
-		}
-	}
+	id.udpProof = binding.proofKind()
 	return id
+}
+
+func (v udpEvidence) proofKind() udpProofKind {
+	if !v.extended() {
+		return 0
+	}
+	if v.exact == 0 && v.wildcard == 1 {
+		return proofWildcard
+	}
+	return proofSamePID
 }
 
 type servicePeer struct {

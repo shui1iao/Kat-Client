@@ -497,7 +497,7 @@ func (o *Outbound) pick() (*session, error) {
 	}
 	var best *session
 	for _, s := range o.sessions {
-		if s.failed.Load() || s.reserved != 0 { // only idle sessions are reusable
+		if s.failed.Load() || s.reserved != 0 || s.partial.Load() { // never borrow a stalled frame
 			continue
 		}
 		if best == nil || (s.usedCount > 0 && best.usedCount == 0) ||
@@ -524,7 +524,9 @@ func (o *Outbound) release(s *session) {
 		o.removeLocked(s)
 	} else if s.reserved == 0 && o.removable(s) {
 		s.lastUsed = time.Now()
-		if o.closed {
+		// Only the final owner can retire this carrier. A partially read frame
+		// may never finish; do not return its blocked reader to the idle pool.
+		if o.closed || s.partial.Load() {
 			o.removeLocked(s)
 			closing = append(closing, s)
 		} else {

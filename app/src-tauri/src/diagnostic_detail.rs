@@ -210,6 +210,61 @@ pub fn memory_trend(raw: &Value) -> Result<Vec<MemoryPoint>, ()> {
     }).collect()
 }
 
+// Independent from udp_attribution: older hosts reject unknown fields there.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PathTiming {
+    count: u64,
+    total_us: u64,
+    max_us: u64,
+    slow_10ms: u64,
+    last_slow_unix_ms: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UdpPath {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fragment_wait: Option<PathTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fragment_busy: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fragment_timeout: Option<u64>,
+    send_queue: PathTiming,
+    reply_queue: PathTiming,
+    dial_slot: PathTiming,
+    egress_lock: PathTiming,
+    egress_check: PathTiming,
+    device_lock: PathTiming,
+    batch_write: PathTiming,
+    ingress_drop: u64,
+    send_drop: u64,
+    reply_drop: u64,
+    ring_retry: u64,
+    ring_drop: u64,
+    owner_retry: u64,
+    owner_recovered: u64,
+    owner_change: u64,
+    owner_retire: u64,
+    mapping_open: u64,
+}
+
+impl UdpPath {
+    pub fn parse(raw: &Value) -> Option<Self> {
+        fn numeric(v: &Value) -> bool {
+            v.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
+        }
+        if !raw.as_object()?.values().all(|v| numeric(v) || v.as_object().is_some_and(|o| o.values().all(numeric))) {
+            return None;
+        }
+        let path = Self::deserialize(raw).ok()?;
+        // Accept the original snapshot or all three values, never a partial extension.
+        if path.fragment_wait.is_some() != path.fragment_busy.is_some()
+            || path.fragment_wait.is_some() != path.fragment_timeout.is_some() { return None; }
+        Some(path)
+    }
+}
+
 /// Process-lifetime counters. No endpoint, PID, path or arbitrary text.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -245,6 +300,35 @@ mod tests {
     use super::*;
     use crate::safe_log::core_entries;
     use serde_json::json;
+
+    #[test]
+    fn udp_path_is_optional_strict_and_exported() {
+        let mut d = crate::diagnostics::DiagnosticReply::new(vec![]);
+        d.heap_top(&json!({}));
+        assert!(serde_json::to_value(&d).unwrap().get("udp_path").is_none());
+        let t = json!({"count":2,"total_us":12001,"max_us":12000,"slow_10ms":1,"last_slow_unix_ms":1798370723153u64});
+        let mut stats = json!({"send_queue":t,"reply_queue":t,"dial_slot":t,"egress_lock":t,
+            "egress_check":t,"device_lock":t,"batch_write":t,"ingress_drop":1,"send_drop":2,
+            "reply_drop":3,"ring_retry":4,"ring_drop":5,"owner_retry":6,"owner_recovered":5,
+            "owner_change":1,"owner_retire":1,"mapping_open":2});
+        d.heap_top(&json!({"udp_path":stats}));
+        d.bound_export();
+        assert_eq!(serde_json::to_value(&d).unwrap()["udp_path"], stats);
+        stats["fragment_wait"] = t;
+        assert!(UdpPath::parse(&stats).is_none());
+        stats["fragment_busy"] = json!(1);
+        stats["fragment_timeout"] = json!(2);
+        d.heap_top(&json!({"udp_path":stats}));
+        d.bound_export();
+        assert_eq!(serde_json::to_value(&d).unwrap()["udp_path"], stats);
+        for bad in [json!("secret"), json!(null), json!(-1), json!(1u64 << 53)] {
+            let mut invalid = stats.clone();
+            invalid["reply_queue"]["max_us"] = bad;
+            assert!(UdpPath::parse(&invalid).is_none());
+        }
+        stats["send_queue"]["pid"] = json!(5);
+        assert!(UdpPath::parse(&stats).is_none());
+    }
 
     #[test]
     fn udp_stats_are_optional_and_numeric_only() {

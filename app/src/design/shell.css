@@ -1,9 +1,7 @@
 /* ==========================================================================
    Kat Desktop — Window frame
-   One frame for every page. The planet fills the window; everything else sits
-   at fixed coordinates on top of it: sidebar 182 at 12, title and mode at 12,
-   page bar at 59, panels from 106. Controls never resize; a larger window only
-   gives the panels and the planet more room.
+   A planet of points behind the overview, clear ground behind every other page.
+   Sidebar, title, mode and window keys stay at fixed coordinates.
    ========================================================================== */
 
 .app {
@@ -18,15 +16,11 @@
    route strokes and text are not part of the transparent layer. */
 @media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
-    background: color-mix(in srgb, var(--canvas) 40%, transparent);
+    background: color-mix(in srgb, var(--canvas) 78%, transparent);
   }
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
     background: color-mix(in srgb, var(--canvas) 80%, transparent);
   }
-  :root[data-native-acrylic="enabled"] .orbit[inert] {
-    background: color-mix(in srgb, var(--canvas) 60%, transparent);
-  }
-  :root[data-native-acrylic="enabled"] .orbit:not([data-baked]) .orbit-static { opacity: 0.62; }
 }
 
 .body {
@@ -49,29 +43,13 @@
 }
 
 .orbit {
-  /* A reduced-density WebGL viewport scales inside the window, never the shell. */
   overflow: clip;
   isolation: isolate;
+  transition: opacity 260ms var(--ease), visibility 0s;
 }
 
-/* Away from home every card looks through the same softened planet. Sample
-   the map once, not the moving content behind every group/row. Menus, dialogs
-   and sticky headers still frost the text that actually passes behind them. */
-.orbit-soft ~ .workspace { --blur-card: none; }
-.orbit-soft { pointer-events: none; }
-.orbit-soft::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: color-mix(in srgb, var(--canvas) 6%, transparent);
-}
-.orbit-soft:not([data-baked]) { filter: blur(18px) saturate(112%); }
-.orbit[data-baked] > canvas:first-child { opacity: 0; }
-
-@media (forced-colors: active), (prefers-reduced-transparency: reduce) {
-  .orbit-soft::after { background: var(--canvas); }
-  .orbit-soft:not([data-baked]) { filter: none; }
-}
+.orbit.is-away { opacity: 0; visibility: hidden; transition: opacity 160ms var(--ease), visibility 0s 160ms; }
+@media (forced-colors: active) { .orbit { visibility: hidden; } }
 
 .orbit-static { pointer-events: none; }
 .orbit-static[hidden] { display: none; }
@@ -191,7 +169,7 @@
   bottom: 0;
   z-index: 4;
   width: 194px;
-  padding: 14px 0 12px 12px;
+  padding: 11px 0 12px 12px;
   display: flex;
   flex-direction: column;
   user-select: none;
@@ -206,7 +184,7 @@
   align-items: center;
   justify-content: space-between;
   height: 30px;
-  margin-bottom: 18px;
+  margin-bottom: 19px;
   padding-left: 6px;
   flex: none;
 }
@@ -277,7 +255,7 @@
 .nav-sec-title {
   height: 24px;
   padding: 0 11px;
-  color: var(--text-hint);
+  color: var(--text-3);
   font-size: var(--fs-micro);
   line-height: 20px;
 }
@@ -307,7 +285,6 @@
   color: var(--text-body);
   font-size: var(--fs-body);
   text-align: left;
-  overflow: hidden;
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
   font-weight: 500;
 }
@@ -323,6 +300,8 @@
   color: var(--selected-label);
 }
 .navcard.active .ic { color: inherit; }
+
+.nav-list > .glide-thumb { background: var(--pick); }
 
 .navcard .ico {
   display: grid;
@@ -415,8 +394,8 @@
 }
 
 .net-switch .sw {
-  --switch-width: 46px;
-  --switch-height: 22px;
+  --switch-width: 40px;
+  --switch-height: 20px;
   order: 2;
 }
 
@@ -590,11 +569,11 @@
 }
 
 .titlebar {
-  height: 46px;
+  height: 52px;
   flex: none;
   display: flex;
   align-items: center;
-  padding: 12px 12px 0;
+  padding: 0 10px 0 2px;
   user-select: none;
 }
 
@@ -620,12 +599,19 @@
   margin-right: 10px;
 }
 
+/* Keep the title-bar height aligned with the window keys. The moving ink
+   and the stationary labels must use exactly the same type size. */
+.seg.mode-seg > :is(button, .seg-ink) {
+  font-size: var(--fs-meta);
+}
+
 .seg.mode-seg > button {
   width: var(--mode-key);
   padding: 0;
 }
 
 .global-group-pill {
+  background: var(--chip);
   width: 190px;
   height: var(--h-ctl);
   padding: 0 12px;
@@ -673,9 +659,6 @@
   flex: none;
   padding: 0;
   height: var(--h-ctl);
-  border-radius: var(--r-ctl);
-  background: var(--card);
-  backdrop-filter: var(--blur-card);
 }
 
 .winbtns button {
@@ -707,7 +690,7 @@
 .content {
   position: relative;
   height: 100%;
-  padding: 13px 12px 12px 0;
+  padding: 6px 12px 12px 0;
   display: flex;
   flex-direction: column;
 }
@@ -718,7 +701,7 @@
   gap: 8px;
   height: 34px;
   padding: 0;
-  margin-bottom: 13px;
+  margin-bottom: 12px;
   flex: none;
 }
 
@@ -754,9 +737,14 @@
   background: var(--warn-soft);
 }
 
-.resume-stream:hover { background: var(--card); }
+@container kat-workspace (max-width: 800px) {
+  .resume-stream { inset: 4px 4px 4px auto; z-index: 1; background: color-mix(in srgb, var(--warn) 14%, var(--ground-chip)); }
+}
+
+.resume-stream:hover { background: color-mix(in srgb, var(--warn) 18%, transparent); }
 
 .pb-search > .search {
+  background: var(--chip);
   width: 100%;
   max-width: none;
 }
@@ -783,7 +771,7 @@
 }
 
 .pb-square:hover {
-  background: var(--press);
+  background: var(--chip-hover);
 }
 
 .pb-square.is-on::after {
@@ -797,22 +785,14 @@
   background: var(--accent);
 }
 
-/* Toolbar actions float directly above the planet. Keep the tint of
-   primary/paused states, but give them the same frosted backing. */
-.pb-action > .btn.primary,
-.resume-stream {
-  backdrop-filter: var(--blur-card);
-}
+/* Everything that is not the main action rests in the same well. */
 
-.pb-search > .search,
 .pb-tabs > .btn,
 .pb-action > .btn:not(.primary),
-.pb-square,
-.global-group-pill {
-  background: var(--card);
-  backdrop-filter: var(--blur-card);
-  box-shadow: var(--shadow-ctl);
+.pb-square {
+  background: var(--chip);
 }
+
 
 .filter-pop {
   position: fixed;

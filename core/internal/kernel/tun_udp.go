@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/outbound"
 	"github.com/shui1iao/Kat/internal/procattr"
 	"github.com/shui1iao/Kat/internal/tunstack"
 	"io"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,6 +30,7 @@ type tunUDPState struct {
 	c        net.Conn
 	t        tunstack.Flow
 	owner    procattr.Identity
+	refresh  procattr.UDPRefreshGate
 	dnsBusy  atomic.Bool
 	mu       sync.Mutex
 	sessions map[tunNATKey]*tunNATSession
@@ -50,6 +53,8 @@ type tunNATSession struct {
 	last        atomic.Int64
 	closed      atomic.Bool
 	closeOnce   sync.Once
+	replyMu     sync.Mutex // serializes revocation with one non-waiting device submission
+	revoked     chan struct{}
 	sendMu      sync.Mutex // terminal record waits for the one sender's accounting
 	endCode     string     // routeMu protects the first failure; later success cannot erase it
 	shared      bool
@@ -107,7 +112,7 @@ func (v *tunNATSession) rememberPeer(peer netip.AddrPort, host, member string) (
 
 func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (result error) {
 	ctx, cancel := context.WithCancel(ctx)
-	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, source: t.Source.Addr(), queue: make(chan packet, s.cfg.Limits.UDPQueue)}
+	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, source: t.Source.Addr(), queue: make(chan queuedPacket, s.cfg.Limits.UDPQueue)}
 	u := &tunUDPState{a: a, c: c, t: t, sessions: map[tunNATKey]*tunNATSession{}}
 	a.tunSend = u.send
 	maxActivity(a)
@@ -180,8 +185,46 @@ func (u *tunUDPState) closePC() {
 		v.close()
 	}
 }
+
+// ReplyGuard is scoped to this mapping, not the source shared with its
+// successor. A ring or fragment wait must hold neither replyMu nor u.mu.
+func (v *tunNATSession) Revoked() <-chan struct{} {
+	v.replyMu.Lock()
+	defer v.replyMu.Unlock()
+	if v.revoked == nil {
+		v.revoked = make(chan struct{})
+		if v.closed.Load() {
+			close(v.revoked)
+		}
+	}
+	return v.revoked
+}
+
+func (v *tunNATSession) BeginWrite() bool {
+	v.replyMu.Lock()
+	if v.closed.Load() {
+		v.replyMu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (v *tunNATSession) EndWrite() { v.replyMu.Unlock() }
+
+func (v *tunNATSession) revoke() bool {
+	v.replyMu.Lock()
+	defer v.replyMu.Unlock()
+	if v.closed.Swap(true) {
+		return false
+	}
+	if v.revoked != nil {
+		close(v.revoked)
+	}
+	return true
+}
+
 func (v *tunNATSession) close() {
-	v.closeOnce.Do(func() { v.closed.Store(true); _ = v.pc.Close() })
+	v.closeOnce.Do(func() { v.revoke(); _ = v.pc.Close() })
 }
 func (u *tunUDPState) maxPayload() int {
 	if u.t.Source.Addr().Is6() {
@@ -194,21 +237,34 @@ func (u *tunUDPState) maxPayload() int {
 // retires the old known owner's mappings; unknown traffic still follows the
 // existing skip-unavailable-process-rule semantics, in a fresh association.
 func (u *tunUDPState) identity(id procattr.Identity) {
-	old := u.owner
-	if old.Status != "" && (old.Status != id.Status || old.PID != id.PID || old.Stamp != id.Stamp) {
-		revoked := id
-		if id.Status == "known" {
-			revoked = procattr.Identity{Status: "changed"}
-		}
-		u.mu.Lock()
-		for _, v := range u.sessions {
-			v.f.tunIdentity(revoked)
-		}
-		u.mu.Unlock()
-		u.closePC()
-		u.pcWG.Wait() // called by the only session creator, never its readers
-	}
+	u.checkOwner(func() procattr.Identity { return id })
+}
+
+func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) {
+	// Mandatory proofs, retries and revocations fence replies. An early scan
+	// may overlap a live positive only until lookup closes its refresh gate.
+	// Mark revoked mappings before releasing readers; never close/join under mu.
+	u.mu.Lock()
+	old, id := u.owner, lookup()
 	u.owner = id
+	if old.Status == "" || old.Status == id.Status && old.PID == id.PID && old.Stamp == id.Stamp {
+		u.mu.Unlock()
+		return
+	}
+	flowstats.OwnerChange.Add(1)
+	revoked := id
+	if id.Status == "known" {
+		revoked = procattr.Identity{Status: "changed"}
+	}
+	for _, v := range u.sessions {
+		if v.revoke() {
+			flowstats.OwnerRetire.Add(1)
+		}
+		v.f.tunIdentity(revoked)
+	}
+	u.mu.Unlock()
+	u.closePC()
+	u.pcWG.Wait() // called by the only session creator, never its readers
 }
 func (v *tunNATSession) failure(target Address, code string, e error) {
 	v.routeMu.Lock()
@@ -239,24 +295,27 @@ func (u *tunUDPState) failure(ctx context.Context, p packet, rule int, chain []s
 	f.end(code)
 	u.a.server.counters.Dropped.Add(1)
 }
-func (u *tunUDPState) output(b []byte, peer netip.AddrPort) error {
+func (u *tunUDPState) output(b []byte, peer netip.AddrPort, guard tunstack.ReplyGuard) error {
 	if u.a.ctx.Err() != nil {
 		return u.a.ctx.Err()
 	}
 	if u.a.server.cfg.IPv6Disabled() && peer.Addr().Is6() {
 		return errors.New("ipv6_disabled")
 	}
-	if dc, ok := u.c.(tunstack.DatagramConn); ok {
-		n, e := dc.WriteFrom(b, peer)
-		if e == nil && n != len(b) {
-			e = io.ErrShortWrite
+	var n int
+	var e error
+	if dc, ok := u.c.(interface {
+		WriteFromGuarded([]byte, netip.AddrPort, tunstack.ReplyGuard) (int, error)
+	}); ok && guard != nil {
+		n, e = dc.WriteFromGuarded(b, peer, guard)
+	} else if dc, ok := u.c.(tunstack.DatagramConn); ok {
+		n, e = dc.WriteFrom(b, peer)
+	} else {
+		if peer != u.t.Destination {
+			return errors.New("TUN_UDP_INJECTION_UNSUPPORTED")
 		}
-		return e
+		n, e = u.c.Write(b)
 	}
-	if peer != u.t.Destination {
-		return errors.New("TUN_UDP_INJECTION_UNSUPPORTED")
-	}
-	n, e := u.c.Write(b)
 	if e == nil && n != len(b) {
 		e = io.ErrShortWrite
 	}
@@ -286,7 +345,7 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		f, fctx := s.newFlow(ctx, "udp", Address{})
 		tunDNSMeta(f, p.target)
 		e := s.tunDNSQuery(fctx, f, p.target, p.payload, false, func(b []byte) error {
-			return u.output(b, netip.AddrPortFrom(netip.MustParseAddr(p.target.Host), p.target.Port))
+			return u.output(b, netip.AddrPortFrom(netip.MustParseAddr(p.target.Host), p.target.Port), nil)
 		})
 		if e != nil {
 			f.end("dns_query_failed")
@@ -295,7 +354,21 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		}
 		return
 	}
-	u.identity(processIdentity(ctx, "udp", p.target)())
+	lookup := processIdentity(ctx, "udp", p.target)
+	if runtime.GOOS != "windows" || u.owner.Status != "known" {
+		u.identity(lookup())
+	} else {
+		u.checkOwner(func() procattr.Identity {
+			for _, v := range u.sessions {
+				if !v.closed.Load() {
+					proof := ctx.Value(packetProcessKey{}).(*packetProcess)
+					proof.activeUDP, proof.refresh = u.owner.UDPContinuity(), &u.refresh
+					break
+				}
+			}
+			return lookup()
+		})
+	}
 	candidates, name, host, rule, e := s.routeUDP(ctx, p.target, a.source)
 	if e != nil {
 		u.failure(ctx, p, rule, nil, dialResult(e), e)
@@ -392,11 +465,21 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 	}
 	// Load balancing can open an additional UDP socket for a new peer.
 	v.metadataForce(firstWrite || newTarget && member != "")
+	// No credit for an unresolved, redirected, cross-family, DNS or proxy
+	// send. These may still depend on the other family's physical owner.
+	if name == "direct" && dst == p.target && peer.IsValid() && peer.Addr().Is6() == u.t.Source.Addr().Is6() {
+		if c, ok := u.c.(interface{ DirectDatagramDone() }); ok {
+			c.DirectDatagramDone()
+		}
+	}
 }
 func (u *tunUDPState) binding(name string) (uint64, string, error) {
 	epoch, binding, err := u.currentBinding(name)
 	if err == nil && epoch != u.t.Epoch {
-		return 0, "", errors.New("TUN UDP ingress epoch superseded")
+		c, ok := u.c.(interface{ AdmittedUDPEpoch(uint64) bool })
+		if !ok || !c.AdmittedUDPEpoch(epoch) {
+			return 0, "", errors.New("TUN UDP ingress epoch superseded")
+		}
 	}
 	return epoch, binding, err
 }
@@ -425,6 +508,18 @@ func (u *tunUDPState) bindingCurrent(key tunNATKey) error {
 func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address) (*tunNATSession, error) {
 	u.mu.Lock()
 	old := u.sessions[key]
+	// binding() has already checked re-admission of this exact idle source.
+	// Keep a surviving direct mapping's creation key across even repeated
+	// handovers. New mappings and both bindingCurrent checks always use the
+	// real current epoch. No queued traffic is re-tagged here.
+	if old == nil && key.name == "direct" && key.epoch != u.t.Epoch {
+		for k, candidate := range u.sessions {
+			if k.name == key.name && k.rule == key.rule && k.binding == key.binding && !candidate.closed.Load() {
+				old = candidate
+				break
+			}
+		}
+	}
 	u.mu.Unlock()
 	if old != nil && !old.closed.Load() {
 		return old, nil
@@ -471,6 +566,7 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 		return nil, u.a.ctx.Err()
 	}
 	u.sessions[key] = v
+	flowstats.MappingOpen.Add(1)
 	u.pcWG.Add(1)
 	u.mu.Unlock()
 	release = false
@@ -551,6 +647,18 @@ func (v *tunNATSession) metadataForce(force bool) {
 	}
 	v.f.mu.Unlock()
 }
+
+// Only an early scan of this source's still-live positive can bypass the
+// sender. Expiry, contrary evidence and all mandatory lookups take the fence.
+func (v *tunNATSession) replyCurrent() bool {
+	if v.u.refresh.PermitReply() {
+		return !v.closed.Load()
+	}
+	v.u.mu.Lock()
+	defer v.u.mu.Unlock()
+	return !v.closed.Load()
+}
+
 func (v *tunNATSession) read() string {
 	a := v.u.a
 	s := a.server
@@ -591,21 +699,26 @@ func (v *tunNATSession) read() string {
 		}
 		peer := netip.AddrPortFrom(ip.Unmap(), src.Port)
 		// EIF: there is intentionally NO previously-sent peer allowlist here.
-		if v.closed.Load() {
-			return "ok"
-		}
 		// EIF also admits unsolicited replies. Only a peer used by this
 		// mapping may establish a CID, before the client sees the reply.
 		if sn := a.replySniffer; sn != nil && n > 0 && b[0]&0xc0 == 0xc0 {
 			v.routeMu.Lock()
 			_, visited := v.routes[peer]
 			v.routeMu.Unlock()
-			if visited {
+			if visited && v.replyCurrent() {
 				sn.observeReply(Address{peer.Addr().String(), peer.Port()}, b[:n], idle)
 			}
 		}
-		if e = v.u.output(b[:n], peer); e != nil {
-			if a.ctx.Err() == nil {
+		if !v.replyCurrent() {
+			return "ok"
+		}
+		if e = v.u.output(b[:n], peer, v); e != nil {
+			if v.closed.Load() {
+				return "ok" // revoked during a device wait, not a network failure
+			}
+			// A mapping kept across an egress change pauses with the device.
+			// That drops this reply; it does not end or fail the mapping.
+			if a.ctx.Err() == nil && !errors.Is(e, net.ErrClosed) {
 				v.failure(Address{src.Host, src.Port}, "udp_response_failed", e)
 			}
 			s.counters.Dropped.Add(1)

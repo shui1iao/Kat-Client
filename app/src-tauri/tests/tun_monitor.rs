@@ -7,8 +7,9 @@ use kat_host::{
     tun_diagnostics::{Detail, Phase, Stage},
 };
 pub use kat_host::{
-    lifecycle, preferences, service_protocol, supervisor, tun_diagnostics, user_store,
+    lifecycle, preferences, service_protocol, supervisor, tray_controls, tun_diagnostics, user_store,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     future::Future,
@@ -79,7 +80,7 @@ struct SwitchLike {
 struct NetworkStatus {
     enabled: bool,
     system_proxy: SwitchLike,
-    tun: SwitchLike,
+    tun: SwitchStatus,
 }
 
 struct MockSnapshot {
@@ -106,6 +107,18 @@ struct SharedCoreState {
     trace: Mutex<Vec<&'static str>>,
 }
 impl MockCore {
+    fn native_status(&self) -> Value {
+        let st = *self.controller.tun_state.lock().unwrap();
+        let cc = self.controller.cleanup_complete.load(Ordering::SeqCst);
+        json!({
+            "enabled": st == "on" && !cc,
+            "state": st,
+            "cleanup_complete": cc,
+            "cleanup_pending": self.controller.cleanup_pending.load(Ordering::SeqCst),
+            "interfaces_clean": cc,
+            "wfp_clean": cc
+        })
+    }
     fn elevated(&self) -> bool {
         self.controller.elevated.load(Ordering::SeqCst)
     }
@@ -125,23 +138,13 @@ impl MockCore {
                 if self.controller.status_error.load(Ordering::SeqCst) {
                     return Err(Error::new("PIPE_IO", "test status failure"));
                 }
-                let st = *self.controller.tun_state.lock().unwrap();
-                let cc = self.controller.cleanup_complete.load(Ordering::SeqCst);
-                let cp = self.controller.cleanup_pending.load(Ordering::SeqCst);
-                let enabled = st == "on" && !cc;
-                self.controller
-                    .trace
-                    .lock()
-                    .unwrap()
-                    .push(if enabled { "monitor_reads_on" } else { "monitor_reads_off" });
-                Ok(json!({
-                    "enabled": enabled,
-                    "state": st,
-                    "cleanup_complete": cc,
-                    "cleanup_pending": cp,
-                    "interfaces_clean": cc,
-                    "wfp_clean": cc
-                }))
+                let s = self.native_status();
+                self.controller.trace.lock().unwrap().push(if s["enabled"] == true {
+                    "monitor_reads_on"
+                } else {
+                    "monitor_reads_off"
+                });
+                Ok(s)
             }
             "network.egress.get" => Ok(json!({"enabled": false})),
             "status" => Ok(json!({"runtime": {"state": "running"}})),
@@ -175,8 +178,12 @@ mod inner {
         pub tun_attempt: AtomicU64,
         pub desired_tun: AtomicBool,
         pub tun_engaged: AtomicBool,
+        pub tun_commit_confirmed: AtomicBool,
+        pub last_tun: Mutex<Option<(std::time::Instant, SwitchStatus)>>,
+        pub tray: Mutex<tray_controls::MenuState>,
         pub tun_safety_stop: AtomicBool,
         pub tun_fallback_ready: AtomicBool,
+        pub proxy_declined: AtomicBool,
         pub quit_waiting: AtomicBool,
         pub tun_error: Mutex<Option<String>>,
         pub core: Option<MockCore>,
@@ -212,8 +219,12 @@ mod inner {
                 tun_attempt: AtomicU64::new(0),
                 desired_tun: AtomicBool::new(desired),
                 tun_engaged: AtomicBool::new(active),
+                tun_commit_confirmed: AtomicBool::new(active),
+                last_tun: Mutex::new(None),
+                tray: Mutex::new(tray_controls::MenuState::default()),
                 tun_safety_stop: AtomicBool::new(false),
                 tun_fallback_ready: AtomicBool::new(false),
+                proxy_declined: AtomicBool::new(false),
                 quit_waiting: AtomicBool::new(false),
                 tun_error: Mutex::new(None),
                 core: Some(core),
@@ -240,7 +251,7 @@ mod inner {
             Ok(NetworkStatus {
                 enabled: false,
                 system_proxy: SwitchLike { enabled },
-                tun: SwitchLike { enabled: false },
+                tun: SwitchStatus::off(),
             })
         }
         async fn drain_previous_watchdog(&self) -> Result<()> {
@@ -262,6 +273,9 @@ mod inner {
         }
         async fn tun_enable_unlocked(&self) -> Result<()> {
             self.enables.fetch_add(1, Ordering::SeqCst);
+            self.core_state.elevated.store(true, Ordering::SeqCst);
+            self.tun_commit_confirmed.store(false, Ordering::SeqCst);
+            self.tun_engaged.store(true, Ordering::SeqCst);
             self.event("enable_before_commit");
             let gate = self.commit_gate.lock().unwrap().take();
             if let Some(g) = gate {
@@ -283,6 +297,7 @@ mod inner {
             self.core_state
                 .cleanup_complete
                 .store(false, Ordering::SeqCst);
+            self.confirm_tun_commit(&self.core.as_ref().unwrap().native_status());
             self.event("commit_on");
             Ok(())
         }
@@ -295,6 +310,11 @@ mod inner {
                 self.disables.fetch_add(1, Ordering::SeqCst);
                 self.event("disable_owned");
                 self.active.store(false, Ordering::SeqCst);
+                if self.core_state.cleanup_pending.load(Ordering::SeqCst) {
+                    *self.core_state.tun_state.lock().unwrap() = "stopping";
+                    self.tun_engaged.store(true, Ordering::SeqCst);
+                    return Err(Error::new("RECOVERY_PENDING", "async withdrawal"));
+                }
                 self.tun_engaged.store(false, Ordering::SeqCst);
                 *self.core_state.tun_state.lock().unwrap() = "off";
                 self.core_state.cleanup_complete.store(true, Ordering::SeqCst);
@@ -303,20 +323,27 @@ mod inner {
             Ok(())
         }
         async fn status_unlocked(&self) -> Result<NetworkStatus> {
+            let mut tun = reported_tun(&self.core.as_ref().unwrap().native_status());
+            tun.intent = self.desired_tun.load(Ordering::SeqCst);
+            self.remember_tun(&tun);
             let en = self.active.load(Ordering::SeqCst);
             Ok(NetworkStatus {
                 enabled: en,
                 system_proxy: SwitchLike { enabled: !en },
-                tun: SwitchLike { enabled: en },
+                tun,
             })
         }
         pub async fn run_monitor_once(&self) -> Option<Error> {
-            self.monitor_once().await
+            self.monitor_once(&|tun| {
+                assert!(self.operation.try_lock().is_err());
+                self.tray.lock().unwrap().set_tun_status(tun.tray_status());
+            }).await
         }
     }
+    include!("../src/windows/tun_status.rs");
     include!("../src/windows/tun_operation.rs");
 }
-use inner::NetworkController;
+use inner::{NetworkController, SwitchStatus};
 
 #[tokio::test]
 async fn clean_session_reports_no_ownership_or_pending_recovery() {
@@ -416,6 +443,8 @@ async fn active_failure_triggers_owned_cleanup_and_base_proxy_fallback() {
     assert!(!c.desired_tun.load(Ordering::SeqCst));
     assert!(c.tun_safety_stop.load(Ordering::SeqCst));
     assert!(c.tun_fallback_ready.load(Ordering::SeqCst));
+    assert_eq!(tray_tun(&c).action, Some(tray_controls::Action::Tun { enabled: true }));
+    assert_eq!(tray_tun(&c).checked, Some(false));
 }
 
 #[tokio::test]
@@ -502,4 +531,209 @@ async fn waiting_network_keeps_desired_intent_recovers_on_monitor_and_allows_can
     assert!(!c2.desired_tun.load(Ordering::SeqCst));
     assert!(finishes(c2.run_monitor_once()).await.is_none());
     assert!(!c2.active.load(Ordering::SeqCst));
+}
+
+fn tray_tun(c: &NetworkController) -> tray_controls::Node {
+    c.tray.lock().unwrap().nodes().into_iter().find(|n| n.id == "k3-tun").unwrap()
+}
+
+async fn pending_headless_off() -> NetworkController {
+    use tray_controls::{Action, Snapshot, TunPhase};
+    let c = NetworkController::fixture(true, true);
+    c.tray.lock().unwrap().sync(Snapshot { ready: true, tun_ready: true, ..Snapshot::default() });
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert_eq!(tray_tun(&c).checked, Some(true));
+    let (token, action) = {
+        let mut tray = c.tray.lock().unwrap();
+        assert!(!tray.listener_ready);
+        let revision = tray.revision().to_string();
+        tray.select_headless(&revision, "k3-tun").unwrap().unwrap()
+    };
+    assert_eq!(action, Action::Tun { enabled: false });
+    c.core_state.cleanup_pending.store(true, Ordering::SeqCst);
+    let accepted = finishes(c.tun_set(false)).await.unwrap();
+    assert!(!accepted.tun.intent && !accepted.tun.enabled);
+    assert_eq!(accepted.tun.tray_status().phase, Some(TunPhase::CleanupPending));
+    assert_eq!(accepted.tun.tun_toggle_target().unwrap_err().code, "RECOVERY_PENDING");
+    {
+        let mut tray = c.tray.lock().unwrap();
+        tray.set_tun_status(c.tun_snapshot().tray_status());
+        tray.finish_headless(&token);
+    }
+    assert!(!tray_tun(&c).enabled);
+    assert_eq!(tray_tun(&c).checked, Some(false));
+    c
+}
+
+#[tokio::test]
+async fn headless_cleanup_stays_fenced_until_withdrawn_then_unlocks_without_a_webview() {
+    let c = pending_headless_off().await;
+    let revision = c.tray.lock().unwrap().revision();
+    for unreadable in [true, false] {
+        c.core_state.status_error.store(unreadable, Ordering::SeqCst);
+        assert!(finishes(c.run_monitor_once()).await.is_none());
+        assert!(!tray_tun(&c).enabled);
+        assert_eq!(revision, c.tray.lock().unwrap().revision());
+    }
+    *c.core_state.tun_state.lock().unwrap() = "off";
+    c.core_state.cleanup_pending.store(false, Ordering::SeqCst);
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert!(!tray_tun(&c).enabled); // off alone is not cleanup_complete
+    c.core_state.cleanup_complete.store(true, Ordering::SeqCst);
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert!(c.tun_fallback_ready.load(Ordering::SeqCst));
+    assert!(!c.tun_engaged.load(Ordering::SeqCst));
+    assert_eq!(c.tun_snapshot().state, "off");
+    let node = tray_tun(&c);
+    assert!(node.enabled);
+    assert_eq!(node.checked, Some(false));
+    assert_eq!(node.title, "TUN");
+    let mut tray = c.tray.lock().unwrap();
+    assert_eq!(tray.select_headless(&revision.to_string(), "k3-tun").unwrap_err().code, "TRAY_MENU_STALE");
+    let current = tray.revision().to_string();
+    assert_eq!(tray.select_headless(&current, "k3-tun").unwrap().unwrap().1,
+        tray_controls::Action::Tun { enabled: true });
+}
+
+#[tokio::test]
+async fn retained_cleanup_error_is_retryable_reports_once_and_keeps_ownership() {
+    let c = pending_headless_off().await;
+    *c.core_state.tun_state.lock().unwrap() = "error";
+    assert_eq!(finishes(c.run_monitor_once()).await.unwrap().code, "TUN_OPERATION_FAILED");
+    assert!(c.tun_engaged.load(Ordering::SeqCst));
+    assert!(!c.tun_fallback_ready.load(Ordering::SeqCst));
+    let node = tray_tun(&c);
+    assert!(node.enabled);
+    assert_eq!(node.title, "TUN 异常");
+    assert_eq!(node.checked, Some(false));
+    assert_eq!(node.action, Some(tray_controls::Action::Tun { enabled: true }));
+    assert!(c.tun_snapshot().tun_toggle_target().unwrap());
+    let revision = c.tray.lock().unwrap().revision();
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert_eq!(c.tray.lock().unwrap().revision(), revision);
+    assert_eq!(c.disables.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn proxy_turned_off_during_cleanup_is_not_turned_back_on() {
+    let c = pending_headless_off().await;
+    c.proxy_declined.store(true, Ordering::SeqCst);
+    *c.core_state.tun_state.lock().unwrap() = "off";
+    c.core_state.cleanup_pending.store(false, Ordering::SeqCst);
+    c.core_state.cleanup_complete.store(true, Ordering::SeqCst);
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert!(!c.tun_engaged.load(Ordering::SeqCst));
+    assert!(!c.tun_fallback_ready.load(Ordering::SeqCst)); // no proxy fallback ran
+    assert_eq!(c.tun_snapshot().state, "off");
+    // The choice holds through repeated cleanup; a new TUN session drops it.
+    assert!(c.proxy_declined.load(Ordering::SeqCst));
+    finishes(c.tun_set(true)).await.unwrap();
+    assert!(!c.proxy_declined.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn failed_proxy_fallback_after_withdrawal_does_not_latch_cleanup() {
+    let c = pending_headless_off().await;
+    *c.core_state.tun_state.lock().unwrap() = "off";
+    c.core_state.cleanup_pending.store(false, Ordering::SeqCst);
+    c.core_state.cleanup_complete.store(true, Ordering::SeqCst);
+    c.unsettled.store(true, Ordering::SeqCst);
+    assert_eq!(finishes(c.run_monitor_once()).await.unwrap().code, "CORE_MUTATION_UNCERTAIN");
+    assert!(!c.tun_fallback_ready.load(Ordering::SeqCst));
+    assert!(tray_tun(&c).enabled);
+    assert_eq!(tray_tun(&c).title, "TUN 异常");
+    assert!(!c.tun_snapshot().enabled);
+}
+
+#[tokio::test]
+async fn waiting_retry_does_not_flash_starting_and_commit_refreshes_in_the_same_tick() {
+    let c = NetworkController::fixture(false, false);
+    *c.enable_error.lock().unwrap() = Some("WAITING_NETWORK");
+    let waiting = finishes(c.tun_set(true)).await.unwrap().tun;
+    assert!(!waiting.tun_toggle_target().unwrap());
+    c.tray.lock().unwrap().set_tun_status(waiting.tray_status());
+    let revision = c.tray.lock().unwrap().revision();
+    let (tx, rx) = oneshot::channel();
+    *c.commit_gate.lock().unwrap() = Some(rx);
+    *c.enable_error.lock().unwrap() = None;
+    let mut retry = Box::pin(c.run_monitor_once());
+    drive_to_pending(retry.as_mut());
+    assert!(c.operation.try_lock().is_err());
+    let fast = c.tun_snapshot();
+    assert!(fast.intent && !fast.enabled);
+    assert_eq!(fast.state, "waiting_network");
+    assert_eq!(revision, c.tray.lock().unwrap().revision());
+    tx.send(()).unwrap();
+    assert!(finishes(retry).await.is_none());
+    assert!(c.tun_snapshot().enabled);
+    assert_eq!(tray_tun(&c).checked, Some(true));
+    assert_eq!(tray_tun(&c).action, Some(tray_controls::Action::Tun { enabled: false }));
+    assert_eq!(c.core_state.status_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn fast_reads_require_recent_evidence_and_failed_observations_replace_on() {
+    let c = NetworkController::fixture(true, true);
+    assert!(!c.tun_snapshot().enabled); // engaged + commit flag alone is not evidence
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    let revision = c.tray.lock().unwrap().revision();
+    {
+        let _busy = c.operation.lock().await;
+        for _ in 0..4 {
+            let fast = c.tun_snapshot();
+            assert!(fast.enabled);
+            assert!(!c.tray.lock().unwrap().set_tun_status(fast.tray_status()));
+        }
+        assert_eq!(revision, c.tray.lock().unwrap().revision());
+        c.last_tun.lock().unwrap().as_mut().unwrap().0 -= Duration::from_secs(10);
+        for _ in 0..2 {
+            let stale = c.tun_snapshot();
+            assert!(stale.intent && !stale.enabled);
+            assert_eq!(stale.state, "recovering");
+            c.tray.lock().unwrap().set_tun_status(stale.tray_status());
+            assert_eq!(tray_tun(&c).checked, Some(false));
+        }
+        assert_eq!(revision + 1, c.tray.lock().unwrap().revision());
+    }
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert!(c.tun_snapshot().enabled);
+    assert_eq!(tray_tun(&c).checked, Some(true));
+    c.core_state.status_error.store(true, Ordering::SeqCst);
+    assert!(finishes(c.run_monitor_once()).await.is_none());
+    assert!(!c.tun_snapshot().enabled);
+    assert_eq!(tray_tun(&c).checked, Some(false));
+    c.core_state.status_error.store(false, Ordering::SeqCst);
+    for state in ["waiting_network", "egress_bind_unsafe", "recovering", "on"] {
+        *c.core_state.tun_state.lock().unwrap() = state;
+        assert!(finishes(c.run_monitor_once()).await.is_none());
+        let fast = c.tun_snapshot();
+        assert_eq!(fast.state, state);
+        assert_eq!(fast.enabled, state == "on");
+        assert_eq!(tray_tun(&c).checked, Some(state == "on"));
+        assert!(!fast.tun_toggle_target().unwrap());
+    }
+    c.core_state.elevated.store(false, Ordering::SeqCst);
+    assert!(!c.tun_snapshot().enabled);
+    assert_eq!(c.enables.load(Ordering::SeqCst) + c.disables.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn contradictory_and_transitional_observations_are_not_confirmed_takeover() {
+    for native in [
+        json!({"state":"on"}),
+        json!({"state":"on","enabled":false}),
+        json!({"state":"on","enabled":true,"cleanup_pending":true}),
+        json!({"state":"on","enabled":true,"cleanup_complete":true}),
+        json!({"state":"preparing","enabled":true}),
+        json!({"state":"invalid","enabled":true}),
+    ] {
+        assert!(!inner::reported_tun(&native).tray_status().enabled);
+    }
+    let mut on = SwitchStatus::on();
+    on.intent = false;
+    assert!(on.tray_status().enabled);
+    // A live tunnel is turned off even when its intent was lost, like the sidebar.
+    assert!(!on.tun_toggle_target().unwrap());
+    on.error = Some("PIPE_IO".into());
+    assert!(!on.tray_status().enabled);
 }

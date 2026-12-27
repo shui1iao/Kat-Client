@@ -83,7 +83,11 @@ func TestR05OwnerSwitchEpochKeepsProvenSafeOldFlow(t *testing.T) {
 func TestR05PacketSourceResolvesBeforeBindAndRefusesWildcardProof(t *testing.T) {
 	o := ownerFixture()
 	snap := EgressSnapshot{Generation: 1, Epoch: 1, Options: fixtureOptions(), Owners: []OwnerState{o}}
-	s := &Switch{snapshot: &snap}
+	s := &Switch{snapshot: &snap, epoch: snap.Epoch}
+	if _, err := s.PacketSource("udp4", netip.IPv4Unspecified()); err == nil {
+		t.Fatal("physical snapshot without a ready lease accepted")
+	}
+	s.current = &Policy{}
 	ip, e := s.PacketSource("udp4", netip.IPv4Unspecified())
 	if e != nil || ip.String() != "192.0.2.9" {
 		t.Fatal(ip, e)

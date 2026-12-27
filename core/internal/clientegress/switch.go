@@ -12,10 +12,24 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
+
+	"github.com/shui1iao/Kat/internal/flowstats"
 )
 
+type switchMutex struct{ sync.Mutex }
+
+func (m *switchMutex) Lock() {
+	if m.TryLock() {
+		return
+	}
+	start := time.Now()
+	m.Mutex.Lock()
+	flowstats.EgressLock.Observe(time.Since(start))
+}
+
 type Switch struct {
-	mu           sync.Mutex
+	mu           switchMutex
 	current      *Policy
 	epoch        uint64
 	sockets      map[net.Conn]bool
@@ -27,6 +41,11 @@ type Switch struct {
 	frozen       bool
 	ipv6Set      bool
 	ipv6Enabled  bool
+
+	packetPending map[*net.UDPConn]bool // true: checking, false: canceled or retiring
+	packetFence   uint64
+	sourceVersion uint64
+	sourceSince   map[SocketOwner]uint64 // start of each continuously usable physical source (key omits epoch)
 }
 
 // PolicySnapshot borrows the current policy together with its physical
@@ -50,14 +69,14 @@ func (s *Switch) Replace(p *Policy) {
 	old := s.current
 	s.current = p
 	s.epoch++
+	s.packetFence++
+	s.sourceSince = nil
 	s.snapshot = nil
 	s.owners = nil
-	s.packetOwners = nil
 	s.frozen = false
 	sockets := s.sockets
-	packets := s.packets
+	packets := s.retirePacketsLocked(nil)
 	s.sockets = map[net.Conn]bool{}
-	s.packets = map[*net.UDPConn]bool{}
 	s.mu.Unlock()
 	if old != nil {
 		old.Fail()
@@ -65,32 +84,28 @@ func (s *Switch) Replace(p *Policy) {
 	for c := range sockets {
 		c.Close()
 	}
-	for c := range packets {
-		c.Close()
-	}
+	s.closePackets(packets)
 }
 func (s *Switch) Pause() {
-	p := s.policy()
+	s.mu.Lock()
+	p := s.current
+	s.epoch++
+	s.packetFence++
+	s.sourceSince = nil
+	s.snapshot = nil
+	s.owners = nil
+	s.frozen = true
+	sockets := s.sockets
+	packets := s.retirePacketsLocked(nil)
+	s.sockets = map[net.Conn]bool{}
+	s.mu.Unlock()
 	if p != nil {
 		p.Fail()
 	}
-	s.mu.Lock()
-	s.epoch++
-	s.snapshot = nil
-	s.owners = nil
-	s.packetOwners = nil
-	s.frozen = true
-	sockets := s.sockets
-	packets := s.packets
-	s.sockets = map[net.Conn]bool{}
-	s.packets = map[*net.UDPConn]bool{}
-	s.mu.Unlock()
 	for c := range sockets {
 		c.Close()
 	}
-	for c := range packets {
-		c.Close()
-	}
+	s.closePackets(packets)
 }
 func (s *Switch) Fail() {
 	if p := s.policy(); p != nil {
@@ -131,6 +146,7 @@ func (c *switchConnCW) CloseWrite() error {
 func (s *Switch) DialContext(ctx context.Context, n, a string) (net.Conn, error) {
 	s.mu.Lock()
 	p, epoch, generation, snapshot, frozen := s.current, s.epoch, s.generation, s.snapshot, s.frozen
+	version := s.sourceVersion
 	s.mu.Unlock()
 	if frozen {
 		return nil, errors.New("physical egress fenced")
@@ -184,7 +200,10 @@ func (s *Switch) DialContext(ctx context.Context, n, a string) (net.Conn, error)
 	if snapshot == nil {
 		stale = stale || s.epoch != epoch || s.current != p || (p != nil && !p.Ready())
 	} else {
-		stale = stale || !s.current.Ready() || s.snapshot == nil || s.snapshot.Epoch != snapshot.Epoch || ownership.LUID != 0 && !s.snapshot.valid(ownership) || s.generation < generation
+		stale = stale || !s.current.Ready() || s.snapshot == nil || s.snapshot.Epoch != snapshot.Epoch || s.generation < generation
+		if !stale && ownership.LUID != 0 {
+			stale = !s.snapshot.valid(ownership) || !s.sourceContinuousLocked(ownership, version)
+		}
 	}
 	if stale {
 		s.mu.Unlock()
@@ -207,50 +226,6 @@ func (s *Switch) DialContext(ctx context.Context, n, a string) (net.Conn, error)
 		return &switchConnCW{w}, nil
 	}
 	return w, nil
-}
-func (s *Switch) PacketControl(n string, c *net.UDPConn) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.frozen {
-		return errors.New("physical egress fenced")
-	}
-	if s.current != nil {
-		if e := s.current.PacketControl(n, c); e != nil {
-			return e
-		}
-	}
-	if s.snapshot != nil {
-		owner, e := s.snapshot.selected(strings.HasSuffix(n, "6"))
-		if e != nil {
-			return e
-		}
-		local, e := addrIP(c.LocalAddr())
-		if e != nil || local.IsUnspecified() {
-			return errors.New("physical UDP source must be resolved before ListenUDP")
-		}
-		proof := SocketOwner{Epoch: s.snapshot.Epoch, LUID: owner.LUID, IfIndex: owner.IfIndex, Family: owner.Family, Source: local.WithZone(""), Scope: sourceScope(local, owner.IfIndex)}
-		if !s.snapshot.valid(proof) {
-			return errors.New("UDP actual source no longer owned")
-		}
-		if e = platformConfirmSource(owner, proof.Source); e != nil {
-			return e
-		}
-		if s.packetOwners == nil {
-			s.packetOwners = map[*net.UDPConn]SocketOwner{}
-		}
-		s.packetOwners[c] = proof
-	}
-	if s.packets == nil {
-		s.packets = map[*net.UDPConn]bool{}
-	}
-	s.packets[c] = true
-	return nil
-}
-func (s *Switch) PacketRelease(c *net.UDPConn) {
-	s.mu.Lock()
-	delete(s.packets, c)
-	delete(s.packetOwners, c)
-	s.mu.Unlock()
 }
 func (s *Switch) Bootstrap(ctx context.Context, n, h string) ([]netip.Addr, error) {
 	p, _, frozen := s.PolicySnapshot()

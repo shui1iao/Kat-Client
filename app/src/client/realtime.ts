@@ -1,4 +1,4 @@
-import type { SpeedSample } from './types';
+import type { CoreStatus, SpeedSample } from './types';
 
 /** A pending read is not a result. Only a newer settled response (or a
  * lifecycle fence) can supersede a success or failure. Limit automatic reads
@@ -27,6 +27,17 @@ export const RATE_BEAT_MS = 2000;
 export function expired(at: number, now: number) {
   return !Number.isFinite(at) || now < at || now - at >= 3 * RATE_BEAT_MS;
 }
+
+/** Only an old core without a measurement clock may use the request time.
+ * A null/invalid modern sample is not a new measurement, even on a quick IPC. */
+export function rateTime(traffic: CoreStatus['traffic'], requestedAt: number) {
+  if (traffic.rate_sample !== undefined) return traffic.rate_sample?.at ?? null;
+  return traffic.down_rate != null || traffic.up_rate != null ? requestedAt : null;
+}
+
+// A stalled renderer may run the beat before already queued IPC callbacks.
+// Only debounce the notice in that race, never the validity of the numbers.
+export const RATE_NOTICE_MS = 350;
 
 export function closedLimit(visible: boolean, hidden: boolean) {
   return visible && !hidden ? 500 : 1;

@@ -5,7 +5,7 @@ use crate::{
         run_bridge_elevation, BridgeBoundary, BridgeOutcome, BridgePoll, BridgeRequest, Prepare,
     },
 };
-use super::{scm,pipe,identity::{self,Handle},security,network::{NetworkController,SwitchStatus,ServiceStatus,NetworkStatus},update_handoff::{self,BridgeListener}};
+use super::{scm,pipe,identity::{self,Handle},security,network::{NetworkController,SwitchStatus,ServiceStatus,NetworkStatus,reported_tun},update_handoff::{self,BridgeListener}};
 use crate::tun_diagnostics::{Stage,Change,Phase,Detail,Snapshot,Log};
 use std::{time::Duration,sync::atomic::Ordering};use serde_json::{json,Value};
 // This is only a local rejection of a known-untrusted GUI location, not an
@@ -21,7 +21,7 @@ pub async fn status(error:Option<String>,network:&NetworkController)->Result<(Sw
  // product pipe from a location the server is guaranteed to reject.
  if installed{if let Err(e)=require_installed_gui(){return Ok((SwitchStatus::error(&e.code),service));}}
  let mut tun=SwitchStatus::off();
- if let Some(core)=&network.core{if core.elevated(){match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await{Ok(s)=>{tun.enabled=s["enabled"]==true;tun.cleanup_pending=s["cleanup_pending"]==true;tun.state=s["state"].as_str().unwrap_or("error").into();if s["state"]=="error"{tun.error=Some("TUN_OPERATION_FAILED".into());}if tun.cleanup_pending&&s["state"]!="error"{tun.state="cleanup_pending".into();}},Err(e)=>tun=SwitchStatus::error(&e.code)}}}
+ if let Some(core)=&network.core{if core.elevated(){match core.request("network.tun.status",json!({}),Duration::from_secs(5)).await{Ok(s)=>tun=reported_tun(&s),Err(e)=>tun=SwitchStatus::error(&e.code)}}}
  if running&&network.tun_engaged.load(Ordering::SeqCst)&&matches!(network.core.as_ref().map(|c|c.life().borrow().clone()),Some(crate::supervisor::Life::Exited(_))){tun=SwitchStatus::error("RECOVERY_PENDING");}
  if let Some(error)=error{tun.error=Some(error);tun.state="error".into();}Ok((tun,service))
 }
@@ -70,7 +70,7 @@ impl NetworkController {
   let token=prepared["token"].as_u64().filter(|n|*n!=0).ok_or_else(||Error::new("TUN_NOT_READY","Core TUN readiness was not confirmed"))?;
   let status=core.request("network.tun.commit",json!({"token":token}),Duration::from_secs(70)).await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreCommit))?;
   if status["enabled"]!=true{return Err(Error::new("TUN_NOT_READY","Core TUN route commit was not confirmed"))};
-  self.tun_commit_confirmed.store(true,Ordering::SeqCst);
+  self.confirm_tun_commit(&status);
   Ok(())
  }
  pub(super) async fn tun_recover_owned_unlocked(&self)->Result<()>{
@@ -97,11 +97,11 @@ impl NetworkController {
   tokio::task::spawn_blocking(move||elevate(uninstall)).await.map_err(|_|Error::new("INSTALL_INTERRUPTED","Installer was interrupted"))??;self.status_unlocked().await
  }
  
- pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static){
+ pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static,phase:impl Fn(&SwitchStatus)+Send+Sync+'static){
   let mut retained=(0u32,0u32);loop{tokio::time::sleep(Duration::from_secs(1)).await;
    let days=crate::safe_archive::retention_days();
    if let Ok((_,true,pid))=scm::query(){if retained!=(pid,days){if self.tun_service(ServiceRequest::LogRetention{days}).await.is_ok(){retained=(pid,days);}}}
-   if let Some(e)=self.monitor_once().await{feedback(e);}}
+   if let Some(e)=self.monitor_once(&phase).await{feedback(e);}}
  }
  pub async fn startup_tun(&self,control:&tokio::sync::Mutex<()>,quitting:&std::sync::atomic::AtomicBool,app_restarting:&std::sync::atomic::AtomicBool)->Result<NetworkStatus>{
   let attempt=self.tun_attempt.fetch_add(1,Ordering::SeqCst).wrapping_add(1);

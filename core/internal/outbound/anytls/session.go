@@ -252,6 +252,7 @@ type session struct {
 	verOnce  sync.Once
 	failOnce sync.Once
 	failed   atomic.Bool
+	partial  atomic.Bool  // recvLoop needs more bytes to complete a frame
 	lastRecv atomic.Int64 // unix nanos of the last frame received
 	wg       sync.WaitGroup
 
@@ -315,7 +316,12 @@ func (s *session) fail(err error) {
 		s.queue = nil
 		close(s.done)
 		s.mu.Unlock()
-		if s.conn != nil {
+		if len(streams) == 0 && s.partial.Load() && s.rawWrite != nil {
+			// No stream owns this incomplete carrier. Abort the underlying
+			// connection directly: TLS close_notify can itself block on a
+			// peer that stopped reading as well as writing.
+			_ = s.rawWrite.Close()
+		} else if s.conn != nil {
 			_ = s.conn.Close()
 		}
 		for _, q := range queue {
@@ -762,28 +768,30 @@ func (s *session) readFramesFast() error {
 	var lastID uint32
 	var lastSt *stream
 
-	ensure := func(need int) error {
+	// The slab holds the largest possible body after consuming its header.
+	// Wait for all of it BEFORE borrowing a sink. A stream deadline or Close
+	// can then detach WriteTo while the session is still waiting on TLS.
+	ensure := func(need int, body bool) error {
 		if end-start >= need {
 			return nil
 		}
 		if start > 0 {
-			if start < end {
-				copy(slab, slab[start:end])
-				end -= start
-			} else {
-				end = 0
-			}
+			end = copy(slab, slab[start:end])
 			start = 0
 		}
 		for end < need {
-			nr, err := s.conn.Read(slab[end:])
-			if nr > 0 {
-				end += nr
+			if body || end > 0 {
+				s.partial.Store(true)
 			}
+			nr, err := s.conn.Read(slab[end:])
+			end += nr
 			if end >= need {
-				return nil
+				break
 			}
 			if err != nil {
+				if body || end != 0 {
+					return unexpected(err)
+				}
 				return err
 			}
 			if nr == 0 {
@@ -793,61 +801,25 @@ func (s *session) readFramesFast() error {
 		return nil
 	}
 
-	discardSlab := func(n int) error {
-		for n > 0 {
-			avail := end - start
-			if avail == 0 {
-				start, end = 0, 0
-				nr, err := s.conn.Read(slab)
-				if nr > 0 {
-					end = nr
-					avail = nr
-				} else if err != nil {
-					return unexpected(err)
-				} else {
-					return io.ErrUnexpectedEOF
-				}
-			}
-			take := n
-			if take > avail {
-				take = avail
-			}
-			start += take
-			n -= take
-		}
-		return nil
-	}
-
-	readExact := func(dst []byte) error {
-		off := 0
-		if avail := end - start; avail > 0 {
-			take := copy(dst, slab[start:end])
-			start += take
-			off += take
-			if start == end {
-				start, end = 0, 0
-			}
-		}
-		if off < len(dst) {
-			if _, err := io.ReadFull(s.conn, dst[off:]); err != nil {
-				return unexpected(err)
-			}
-		}
-		return nil
-	}
-
 	for {
-		if err := ensure(headerSize); err != nil {
+		if err := ensure(headerSize, false); err != nil {
 			return err
 		}
 		cmd := slab[start]
 		id := binary.BigEndian.Uint32(slab[start+1 : start+5])
 		n := int(binary.BigEndian.Uint16(slab[start+5 : start+7]))
 		start += headerSize
-		if start == end {
-			start, end = 0, 0
+		if cmd > cmdServerSettings || cmd == cmdSYN || cmd == cmdSettings {
+			return fmt.Errorf("%w: command %d", errProtocol, cmd)
 		}
-
+		if err := ensure(n, true); err != nil {
+			return err
+		}
+		if s.partial.Load() {
+			s.partial.Store(false)
+		}
+		body := slab[start : start+n]
+		start += n
 		switch cmd {
 		case cmdPSH:
 			var st *stream
@@ -857,135 +829,54 @@ func (s *session) readFramesFast() error {
 				st = s.lookup(id)
 				lastID, lastSt = id, st
 			}
-			if st == nil {
-				if err := discardSlab(n); err != nil {
-					return err
-				}
+			if st == nil || n == 0 {
 				continue
 			}
-			if n == 0 {
-				continue
-			}
-			// Zero-hop fast path: if WriteTo has registered a direct sink on st,
-			// assemble the full in-flight frame (up to 59 KiB to fill jumbo MTU
-			// without waiting past this frame) and coalesce any consecutive
-			// same-stream cmdPSH frames already buffered in slab into one write.
 			if sink := st.acquireDirectSink(); sink != nil {
+				// Coalesce complete same-stream frames already in the slab only.
 				const coalesceTarget = 59000
-				rem := n
+				if bw, ok := sink.w.(buffersWriter); ok && end-start >= headerSize && n < coalesceTarget {
+					var vec [8][]byte
+					vec[0] = body
+					count, size := 1, n
+					for count < len(vec) && end-start >= headerSize && slab[start] == cmdPSH {
+						nid := binary.BigEndian.Uint32(slab[start+1 : start+5])
+						nlen := int(binary.BigEndian.Uint16(slab[start+5 : start+7]))
+						if nid != id || nlen == 0 || end-start < headerSize+nlen || size+nlen > coalesceTarget {
+							break
+						}
+						start += headerSize
+						vec[count] = slab[start : start+nlen]
+						start += nlen
+						count++
+						size += nlen
+					}
+					if count > 1 {
+						bufs := net.Buffers(vec[:count])
+						nw, err := bw.WriteBuffers(&bufs)
+						sink.written += nw
+						if err == nil && nw != int64(size) {
+							err = io.ErrShortWrite
+						}
+						st.releaseDirectSink(sink, err)
+						continue
+					}
+				}
 				var writeErr error
-				writeAll := func(chunk []byte) {
-					for len(chunk) > 0 && writeErr == nil {
-						nw, ew := sink.w.Write(chunk)
-						sink.written += int64(nw)
-						chunk = chunk[nw:]
-						if ew != nil {
-							writeErr = ew
-							return
-						}
-						if nw == 0 {
-							writeErr = io.ErrShortWrite
-							return
-						}
+				for len(body) > 0 {
+					nw, err := sink.w.Write(body)
+					sink.written += int64(nw)
+					if err != nil {
+						writeErr = err
+						break
 					}
+					if nw == 0 {
+						writeErr = io.ErrShortWrite
+						break
+					}
+					body = body[nw:]
 				}
-				for rem > 0 {
-					want := rem
-					if want > coalesceTarget {
-						want = coalesceTarget
-					}
-					if want > len(slab) {
-						want = len(slab)
-					}
-					if end-start < want {
-						if start > 0 {
-							if start < end {
-								copy(slab, slab[start:end])
-								end -= start
-							} else {
-								end = 0
-							}
-							start = 0
-						}
-						for end < want {
-							nr, rerr := s.conn.Read(slab[end:])
-							if nr > 0 {
-								end += nr
-							}
-							if end >= want {
-								break
-							}
-							if rerr != nil {
-								if end > 0 {
-									writeAll(slab[:end])
-									end = 0
-								}
-								st.releaseDirectSink(writeErr)
-								return unexpected(rerr)
-							}
-							if nr == 0 {
-								st.releaseDirectSink(writeErr)
-								return io.ErrUnexpectedEOF
-							}
-						}
-					}
-					take := rem
-					if avail := end - start; take > avail {
-						take = avail
-					}
-					chunk := slab[start : start+take]
-					start += take
-					if start == end {
-						start, end = 0, 0
-					}
-					rem -= take
-					if writeErr == nil {
-						// Opportunistically coalesce any complete follow-up cmdPSH frames for the
-						// exact same stream already sitting in slab (zero wait, zero extra copy).
-						if rem == 0 && end-start >= headerSize && len(chunk) < coalesceTarget {
-							if bw, ok := sink.w.(interface {
-								WriteBuffers(*net.Buffers) (int64, error)
-							}); ok {
-								var vec [8][]byte
-								vec[0] = chunk
-								vcnt := 1
-								totBytes := len(chunk)
-								for vcnt < len(vec) && end-start >= headerSize && totBytes < coalesceTarget {
-									if slab[start] != cmdPSH {
-										break
-									}
-									nid := binary.BigEndian.Uint32(slab[start+1 : start+5])
-									if nid != id {
-										break
-									}
-									nlen := int(binary.BigEndian.Uint16(slab[start+5 : start+7]))
-									if nlen == 0 || end-start < headerSize+nlen || totBytes+nlen > coalesceTarget {
-										break
-									}
-									start += headerSize
-									vec[vcnt] = slab[start : start+nlen]
-									start += nlen
-									if start == end {
-										start, end = 0, 0
-									}
-									vcnt++
-									totBytes += nlen
-								}
-								if vcnt > 1 {
-									bufs := net.Buffers(vec[:vcnt])
-									nw, ew := bw.WriteBuffers(&bufs)
-									sink.written += nw
-									if ew != nil {
-										writeErr = ew
-									}
-									continue
-								}
-							}
-						}
-						writeAll(chunk)
-					}
-				}
-				st.releaseDirectSink(writeErr)
+				st.releaseDirectSink(sink, writeErr)
 				continue
 			}
 			ok, sessionDone := st.waitSpace(n)
@@ -996,16 +887,10 @@ func (s *session) readFramesFast() error {
 					}
 					return io.ErrUnexpectedEOF
 				}
-				if err := discardSlab(n); err != nil {
-					return err
-				}
 				continue
 			}
 			data := st.acquireBuf(n)
-			if err := readExact(data); err != nil {
-				releaseRecvBuf(data)
-				return err
-			}
+			copy(data, body)
 			st.pushPooled(data)
 		case cmdFIN:
 			s.lastRecv.Store(time.Now().UnixNano())
@@ -1015,33 +900,17 @@ func (s *session) readFramesFast() error {
 			if st := s.lookup(id); st != nil {
 				st.remoteClose(io.EOF)
 			}
-			if err := discardSlab(n); err != nil {
-				return err
-			}
 		case cmdSYNACK:
 			s.lastRecv.Store(time.Now().UnixNano())
-			if err := discardSlab(n); err != nil {
-				return err
-			}
 			if st := s.lookup(id); st != nil {
 				st.acknowledge(n == 0)
 			}
 		case cmdWaste, cmdHeartResponse:
-			if err := discardSlab(n); err != nil {
-				return err
-			}
 		case cmdHeartRequest:
-			if err := discardSlab(n); err != nil {
-				return err
-			}
 			if err := s.enqueueResponse(id); err != nil {
 				return err
 			}
 		case cmdServerSettings:
-			body := make([]byte, n)
-			if err := readExact(body); err != nil {
-				return err
-			}
 			s.verOnce.Do(func() {
 				s.mu.Lock()
 				s.peerVersion = parseVersion(body)
@@ -1049,21 +918,12 @@ func (s *session) readFramesFast() error {
 				close(s.ver)
 			})
 		case cmdUpdatePaddingScheme:
-			body := make([]byte, n)
-			if err := readExact(body); err != nil {
-				return err
-			}
 			if p, e := parsePaddingScheme(string(body)); e == nil {
 				s.o.scheme.Store(p)
 				s.o.paddingUpdates.Add(1)
 			}
 		case cmdAlert:
-			if err := discardSlab(n); err != nil {
-				return err
-			}
 			return errServerAlert
-		default:
-			return fmt.Errorf("%w: command %d", errProtocol, cmd)
 		}
 	}
 }

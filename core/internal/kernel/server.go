@@ -543,35 +543,31 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 	if !outbound.PublicTargetCandidatesOK(ctx, d.Candidates) {
 		return nil, errBlocked
 	}
-	blocked := 0
-	var lastDial error
 	f.dialIPs(d.Candidates, netip.Addr{})
+	// Race only the direct addresses retained by this routing decision.
+	// Keep the resolver's order for diagnostics, including on fast fallback.
+	allowed := d.Candidates[:0:0]
 	for _, ip := range d.Candidates {
-		if s.cfg.blockedDestination(ip) {
-			blocked++
-			continue
-		}
-		dialStart := time.Now()
-		c, e := s.plainDialer().DialContext(ctx, "tcp", netip.AddrPortFrom(ip, a.Port).String())
-		if e == nil {
-			f.setDialMs(nonNegMS(time.Since(dialStart)))
-			f.dialIPs(d.Candidates, ip)
-			return c, nil
-		}
-		lastDial = e
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if !s.cfg.blockedDestination(ip) && !(s.cfg.IPv6Disabled() && ip.Is6()) {
+			allowed = append(allowed, ip)
 		}
 	}
-	if blocked == len(d.Candidates) {
+	if len(allowed) == 0 {
 		s.failure(failBlocked, "outbound", -1)
 		return nil, errBlocked
 	}
-	s.failure(failDial, "outbound", -1)
-	if lastDial != nil {
-		return nil, lastDial
+	dialStart := time.Now()
+	c, ip, e := direct.DialCandidates(ctx, allowed, a.Port, s.plainDialer().DialContext, nil, nil)
+	if e == nil {
+		f.setDialMs(nonNegMS(time.Since(dialStart)))
+		f.dialIPs(d.Candidates, ip)
+		return c, nil
 	}
-	return nil, errors.New("destination dial failed")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	s.failure(failDial, "outbound", -1)
+	return nil, e
 }
 
 // decisionHead is the first element of the outbound chain of a decision.

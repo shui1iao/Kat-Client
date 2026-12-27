@@ -3,6 +3,7 @@ package direct
 import (
 	"context"
 	"errors"
+	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/outbound"
 	"net"
 	"net/netip"
@@ -137,11 +138,15 @@ func TestM2EIFInboxByteBudgetAndDrain(t *testing.T) {
 			t.Fatal("under-budget datagram dropped")
 		}
 	}
+	before := flowstats.Snapshot()
 	if p.enqueue(payload, peer) {
 		t.Fatal("large-payload budget bypassed")
 	}
 	if _, _, e := p.ReadFrom(make([]byte, 65535)); e != nil {
 		t.Fatal(e)
+	}
+	if after := flowstats.Snapshot(); after.ReplyDrop <= before.ReplyDrop || after.ReplyQueue.Count <= before.ReplyQueue.Count {
+		t.Fatal("missing direct reply queue diagnostics")
 	}
 	if !p.enqueue(payload, peer) {
 		t.Fatal("read did not release payload quota")
