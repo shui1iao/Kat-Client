@@ -210,12 +210,6 @@
 }
 
 /* Table actions are always visible. Only the grouped connection close action is contextual. */
-.row-more {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
 .conn-proc-group-row .row-more {
   opacity: 0;
 }
@@ -687,7 +681,8 @@ textarea.inp {
   font-size: var(--fs-micro);
   font-weight: 500;
   line-height: 1;
-  color: var(--tag-color);
+  /* Tinted towards the text colour: every tag stays readable on both themes. */
+  color: color-mix(in srgb, var(--tag-color) 50%, var(--text));
   background: color-mix(in srgb, var(--tag-color) 13%, transparent);
   white-space: nowrap;
   flex: none;
@@ -749,14 +744,6 @@ textarea.inp {
 .lat-off { color: var(--text-3); }
 
 /* Connection target & rule inline helpers */
-.conn-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-}
-
 .conn-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -910,7 +897,7 @@ textarea.inp {
   align-items: center;
   gap: 10px;
   height: 46px;
-  padding: 0 10px 0 18px;
+  padding: 0 13px 0 20px;
   background: transparent;
   flex: none;
 }
@@ -941,7 +928,8 @@ textarea.inp {
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 14px 20px 18px;
+  /* The 8px gutter completes the right inset, so fields, title and footer share both edges. */
+  padding: 14px 12px 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -988,10 +976,12 @@ textarea.inp {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 14px;
+  padding: 12px 20px 14px;
   background: transparent;
   flex: none;
 }
+
+.modal > footer .btn { min-width: 86px; }
 
 .modal > footer > :first-child:not(.btn) {
   margin-right: auto;

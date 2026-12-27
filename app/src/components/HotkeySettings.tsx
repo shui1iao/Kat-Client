@@ -12,7 +12,7 @@ import type { Client } from '../client/useClient';
 export function HotkeySettings({ c }: { c: Client }) {
   const p = c.desktop?.preferences;
   return (
-    <Card icon="settings" title="全局快捷键" extra={<span className="card-note">支持 Ctrl / Alt / Shift / Win 组合</span>}>
+    <Card icon="keyboard" title="全局快捷键" extra={<span className="card-note">支持 Ctrl / Alt / Shift / Win 组合</span>}>
       {p ? <HotkeyForm c={c} /> : <Empty>未连接</Empty>}
     </Card>
   );

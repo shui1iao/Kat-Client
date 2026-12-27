@@ -1,7 +1,6 @@
 import type { CSSProperties } from 'react';
 import { parseConnectionRule, ruleColor } from '../client/presentation';
 import { tip } from './Tooltip';
-import { DomainIcon } from './EntityIcons';
 
 export function KTag({
   label,
@@ -81,32 +80,6 @@ export function KState({ tone, label, title }: { tone: 'ok' | 'warn' | 'bad' | '
     <span className={'kstate ' + tone} {...tip(title && title !== label ? title : undefined)}>
       <i />
       {label}
-    </span>
-  );
-}
-
-export function ConnectionTarget({
-  name,
-  title,
-  sniffed,
-  showIcon,
-  ip,
-  rule,
-}: {
-  name: string;
-  title?: string;
-  sniffed?: boolean;
-  showIcon?: boolean;
-  ip?: string;
-  rule?: string;
-}) {
-  return (
-    <span className="conn-target">
-      {showIcon && <DomainIcon domain={name} ip={ip} rule={rule} size="sm" />}
-      <span className="conn-name" {...tip(title && title !== name ? title : name, !(title && title !== name))}>
-        {name || '—'}
-      </span>
-      {sniffed && <KTag size="xs" label="嗅探" tipText="嗅探得到的域名" />}
     </span>
   );
 }

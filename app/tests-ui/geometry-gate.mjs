@@ -183,8 +183,8 @@ try {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Continuous corners have longer run-ins in newer WebViews.
-          const keyRadius = CSS.supports('corner-shape', 'superellipse(1.6)') ? '14px' : '10px';
+          // 2. Window and mode keys share one size and the control radius.
+          const keyRadius = '12px';
           for (const b of document.querySelectorAll('.winbtns button, .mode-seg > button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;

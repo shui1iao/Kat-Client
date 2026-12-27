@@ -1,7 +1,7 @@
 /* ==========================================================================
    Kat Desktop — Orbit design tokens
-   A planet behind clear glass. One accent, one radius ladder (dialog and card 16 / popup 14 /
-   controls, rows, tiles and full-height selection 10), one control height and one type scale.
+   A planet behind clear glass. One accent, one radius ladder (dialog and card 20 / popup 16 /
+   controls, rows, tiles and full-height selection 12), one control height and one type scale.
    Hard-coded values elsewhere should resolve to these tokens.
    ========================================================================== */
 
@@ -33,7 +33,6 @@
   --press: rgba(255, 255, 255, 0.10);
   --accent: #218FFF;
   --accent-hover: #3D9EFF;
-  --selection-blue: #086AF0;
   --member-fill: rgb(31 110 217 / 32%);
   --accent-text: var(--text);
   --accent-soft: rgba(0, 120, 255, 0.30);
@@ -103,7 +102,6 @@
   --press: rgba(30, 70, 150, 0.10);
   --accent: #1685FF;
   --accent-hover: #3192FF;
-  --selection-blue: #0069ED;
   --member-fill: rgb(24 108 213 / 17%);
   --accent-text: var(--text);
   --accent-soft: rgba(0, 125, 255, 0.145);
@@ -155,11 +153,11 @@
 }
 
 :root {
-  /* Keep the original azure hue without a gradient or raised edge. */
-  --primary: #2175E0;
-  --primary-hover: #196ED5;
-  --primary-pressed: #1266C9;
-  --seg-thumb: var(--selection-blue);
+  /* One blue for the main action and the current choice; white text on it keeps 4.5:1. */
+  --primary: #2072DC;
+  --primary-hover: #196ACF;
+  --primary-pressed: #1262C2;
+  --seg-thumb: var(--primary);
   --seg-on: var(--on-accent);
   --window-key: 44px;
   --mode-key: 60px;
@@ -187,14 +185,14 @@
   --h-ctl: 34px;        /* standard input / button */
   --h-ctl-sm: 34px;     /* toolbar & card-header controls */
   /* Soft Concentric Corner Radii */
-  --r-modal: 16px;
-  --r-pop: 14px;
-  --r-card: 16px;
-  --r-ctl: 10px;
-  --r-inner: 8px;
-  --r-chip: 6px;
-  --r-xs: 4px;
-  --r-row: 10px;       /* a row inset 6px in a card: concentric with it */
+  --r-modal: 20px;
+  --r-pop: 16px;
+  --r-card: 20px;
+  --r-ctl: 12px;
+  --r-inner: 10px;
+  --r-chip: 7px;
+  --r-xs: 5px;
+  --r-row: var(--r-ctl);
   --r-thumb: var(--r-ctl); /* flush with the track */
   --r-pill: 999px;     /* switches, status marks and labels on the planet only */
   --r-bar: 4px;
@@ -209,33 +207,6 @@
   --t-reveal: 245ms;
   --t-fast: 0.13s;
   --t: 0.19s;
-}
-
-/* A continuous curve needs a longer run-in than a circular arc at the same
-   apparent roundness. Legacy WebView2 retains the original radius ladder.
-   Don't reshape switches, flags, status dots or the circular globe callouts. */
-@supports (corner-shape: superellipse(1.6)) {
-  :root {
-    --r-card: 23px;
-    --r-modal: 23px;
-    --r-pop: 20px;
-    --r-ctl: 14px;
-    --r-row: 14px;
-    --r-inner: 11px;
-    --r-chip: 8px;
-    --r-xs: 6px;
-  }
-  :where(.card, .modal, .kat-pop, .kat-opt, .filter-pop, .rule-judge-pop,
-      .kat-tip, .tip, .toast, .core-fault, .btn, .ib, .inp, .kat-select, .search,
-      .seg, .seg > button, .seg-fill, .glide-thumb, .winbtns, .winbtns button,
-      .global-group-pill, .pb-square, .sidebar-toggle, .navcard, .net-switch,
-      .rail-btn, .row, .ac-row, .reader-kind, .resource-content-row,
-      .resource-content-list, .kernel-log-row, .safe-log, .policies, .settings-scroll,
-      .flow-head, .conn-grid-head, .kernel-log-head, .safe-log-head, .line-hl,
-      .conn-entry, .conn-log-entry, .conn-proc-group-row, .check-chip, .ktag, .tag,
-      .form-error, .db-row, .sub-review, .sub-invalid-list, .sparkle-notes-box) {
-    corner-shape: superellipse(1.6);
-  }
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -298,6 +269,9 @@ strong {
 
 button {
   font: inherit;
+  /* Browsers reset both on buttons; a label and its selected copy would sit 1px apart. */
+  letter-spacing: inherit;
+  text-rendering: inherit;
   color: inherit;
   background: none;
   border: 0;

@@ -332,10 +332,8 @@ export function Connections({
           </span>
           <FlowTargetCell
             name={name}
-            ip={x.dest_ip}
             rule={x.rule}
             title={name && name !== x.target ? `${name} · ${x.target}` : x.target}
-            sniffed={x.sniffed && !!(x.dest_host || x.host)}
             network={x.network}
             processName={omitProcessCol ? undefined : x.process_name ?? null}
             processPath={x.process_path}
@@ -417,9 +415,7 @@ export function Connections({
               <span>按进程分组</span>
             </button>
             {!paused && (
-              <span className={'conn-freeze-hint' + (hoverFrozen ? ' is-on' : '')} aria-live="polite">
-                悬停已冻结
-              </span>
+              <span className="conn-freeze-hint" aria-live="polite">{hoverFrozen && '已暂停刷新'}</span>
             )}
           </>
         }

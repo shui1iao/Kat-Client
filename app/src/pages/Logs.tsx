@@ -205,10 +205,8 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
                   </span>
                   <FlowTargetCell
                     name={e.dest_host || e.host || e.target || '—'}
-                    ip={e.dest_ip}
                     rule={e.rule}
                     title={e.target}
-                    sniffed={e.sniffed && !!(e.dest_host || e.host)}
                     network={e.network}
                     processName={e.process_name ?? null}
                     processPath={e.process_path}

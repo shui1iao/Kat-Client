@@ -158,10 +158,10 @@ export function WeekBars({
                 )}
                 {showXLabel(i) && (
                   <text
-                    x={cx}
+                    x={Math.max(cx, mode === 'today' ? 12 : 18)}
                     y={height - 3}
                     className="xlab"
-                    textAnchor={i === 0 ? 'start' : 'middle'}
+                    textAnchor="middle"
                     style={isHovered || d.today ? { fill: 'var(--text)', fontWeight: 500 } : undefined}
                   >
                     {mode === 'today' ? `${i}时` : d.today ? '今天' : weekDateLabel(d.label)}

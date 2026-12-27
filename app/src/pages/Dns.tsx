@@ -15,7 +15,7 @@ import { tip } from '../components/Tooltip';
 import { core } from '../client/ipc';
 import { parseDnsQueryInput } from '../client/dnsInput';
 import { normalizeDNSLogs, normalizeDNSQuery } from '../client/normalize';
-import { clockStr } from '../client/display';
+import { clockStr, showDuration } from '../client/display';
 import { errorText } from '../lib/errors';
 import type { DNSCacheItem, DNSCacheListReply, DNSLogEntry } from '../client/types';
 import { useWindowPoll, type Client } from '../client/useClient';
@@ -81,14 +81,6 @@ interface AddrPopState {
   qtype: string;
   addrs: string[];
   anchor: HTMLElement;
-}
-
-function formatTTL(sec: number): string {
-  const n = Number.isFinite(sec) ? Math.max(0, Math.floor(sec)) : 0;
-  if (n < 60) return `${n}s`;
-  const m = Math.floor(n / 60);
-  const s = n % 60;
-  return s ? `${m}m ${s}s` : `${m}m`;
 }
 
 export function Dns({
@@ -410,7 +402,7 @@ export function Dns({
                     />
                       <span className="row-s" {...tip(it.server || serverText, true)}>{serverText}</span>
                     </span>
-                    <span className="row-num num" role="cell">{formatTTL(it.ttl_sec)}</span>
+                    <span className="row-num num" role="cell">{showDuration(it.ttl_sec * 1000)}</span>
                   </div>
                 );
               })}

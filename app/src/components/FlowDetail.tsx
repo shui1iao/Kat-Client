@@ -4,7 +4,7 @@ import { ConnectionRule } from './labels';
 import { CopyButton } from './ui';
 import { ProtocolTag } from './ProtocolTag';
 import { inboundLabel } from '../client/logDetails';
-import { clockStr, durationStr, showBytes } from '../client/display';
+import { clockStr, showBytes, showDuration } from '../client/display';
 import { flowTimingSegments, type FlowTimingKind } from '../client/flowTiming';
 import type { ConnLogEntry } from '../client/types';
 
@@ -86,44 +86,42 @@ export function FlowDetail({
   return (
     <div className="conn-inline-detail">
       <div className="cid-grid">
-        <div className="cid-item">
+        <div className="cid-item cid-span">
           <span>目标与解析</span>
-          <b className="mono ell" {...tip(targetSub, true)}>
-            {targetSub}
-          </b>
+          <b className="ell" {...tip(targetSub, true)}>{targetSub}</b>
         </div>
         <div className="cid-item">
-          <span>入站与来源</span>
-          <b className="mono ell" {...tip(inboundText, true)}>
-            {inboundText}
-          </b>
-        </div>
-        <div className="cid-item">
-          <span>流量与耗时</span>
+          <span>流量</span>
           <b className="num">
-            <em style={{ color: 'var(--up)', fontStyle: 'normal' }}>↑ {e.up == null ? '—' : showBytes(e.up)}</em>
+            <span className="is-up">↑ {showBytes(e.up)}</span>
             {' · '}
-            <em style={{ color: 'var(--down)', fontStyle: 'normal' }}>↓ {e.down == null ? '—' : showBytes(e.down)}</em>
-            {' · '}
-            {clockStr(e.start || e.time)}
-            {e.end ? ' → ' + clockStr(e.end) : ''}
-            {e.duration_ms != null ? ` (${durationStr(e.duration_ms)})` : ''}
+            <span className="is-down">↓ {showBytes(e.down)}</span>
           </b>
         </div>
         <div className="cid-item cid-span">
           <span>进程路径</span>
-          <b className="mono ell" {...tip(e.process_path || e.process_name || '未知', true)}>
+          <b className="ell" {...tip(e.process_path || e.process_name || '未知', true)}>
             {e.process_path || e.process_name || '未知'}
           </b>
         </div>
         <div className="cid-item">
-          <span>命中规则</span>
-          <b>
-            <ConnectionRule raw={e.rule} />
+          <span>时间与用时</span>
+          <b className="num">
+            {clockStr(e.start || e.time)}
+            {e.end ? ' → ' + clockStr(e.end) : ''}
+            {e.duration_ms != null ? ' · ' + showDuration(e.duration_ms) : ''}
           </b>
         </div>
+        <div className="cid-item">
+          <span>入站与来源</span>
+          <b className="ell" {...tip(inboundText, true)}>{inboundText}</b>
+        </div>
+        <div className="cid-item cid-span">
+          <span>命中规则</span>
+          <b><ConnectionRule raw={e.rule} /></b>
+        </div>
         {timing.length > 0 && (
-          <div className="cid-item cid-span cid-timing">
+          <div className="cid-item cid-timing">
             <span>建连时间线</span>
             <div className="cid-timing-bar" aria-label="建连阶段耗时">
               {timing.map((seg) => (

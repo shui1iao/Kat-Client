@@ -277,60 +277,57 @@ export function Nodes({ c }: { c: Client }) {
                   <span className="row-s">{n.source ?? '—'}</span>
                 </span>
                 <div className="row-actions">
-                  <span className="row-more">
-                    {shareUri && (
-                      <CopyButton
-                        variant="icon"
-                        icon="link"
-                        text={shareUri}
-                        label="复制节点链接"
-                        copiedLabel="已复制链接"
-                      />
-                    )}
-                    {manual && (
-                      <button
-                        type="button"
-                        className="ib"
-                        data-slot="2"
-                        {...tip('编辑节点')}
-                        disabled={!editable}
-                        onClick={() => setNode({ value: manual, previous: n.name })}
-                        aria-label="编辑节点"
-                      >
-                        <Icon name="edit" size={14} />
-                      </button>
-                    )}
-                    {copy && (
-                      <button
-                        type="button"
-                        className="ib"
-                        data-slot="3"
-                        {...tip('复制为手动节点')}
-                        disabled={!editable}
-                        onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
-                        aria-label="复制节点"
-                      >
-                        <Icon name="copy" size={14} />
-                      </button>
-                    )}
-                    {manual && (
-                      <button
-                        type="button"
-                        className="ib danger"
-                        data-slot="4"
-                        {...tip('删除节点')}
-                        disabled={!editable}
-                        onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
-                        aria-label="删除节点"
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
-                    )}
-                  </span>
+                  {manual && (
+                    <button
+                      type="button"
+                      className="ib"
+                      {...tip('编辑节点')}
+                      disabled={!editable}
+                      onClick={() => setNode({ value: manual, previous: n.name })}
+                      aria-label="编辑节点"
+                    >
+                      <Icon name="edit" size={14} />
+                    </button>
+                  )}
+                  {manual && (
+                    <button
+                      type="button"
+                      className="ib danger"
+                      {...tip('删除节点')}
+                      disabled={!editable}
+                      onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
+                      aria-label="删除节点"
+                    >
+                      <Icon name="trash" size={14} />
+                    </button>
+                  )}
+                  {/* Every node keeps the same columns, shareable or not. */}
+                  {shareUri ? (
+                    <CopyButton
+                      variant="icon"
+                      icon="link"
+                      text={shareUri}
+                      label="复制节点链接"
+                      copiedLabel="已复制链接"
+                    />
+                  ) : (
+                    <span className="ib" aria-hidden="true" />
+                  )}
+                  {copy && (
+                    <button
+                      type="button"
+                      className="ib"
+                      {...tip('复制为手动节点')}
+                      disabled={!editable}
+                      onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
+                      aria-label="复制节点"
+                    >
+                      <Icon name="copy" size={14} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={'ib' + (busy ? ' spin' : '')}
-                    data-slot="1"
                     {...tip('节点测速')}
                     disabled={c.status?.runtime.state !== 'running' || busy || !!c.probeAllProgress}
                     onClick={() => void c.probe('node', n.name)}

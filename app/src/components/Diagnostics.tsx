@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNewestFirst } from '../lib/useNewestFirst';
 import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
+import { eventName } from '../client/eventNames';
 import { KTag } from './labels';
 import { MenuField, PageBarFill, type PageBarSlots } from './PageBar';
 import { Icon } from './Icon';
@@ -11,7 +12,7 @@ import { host } from '../client/ipc';
 import { normalizeDiagnostics } from '../client/normalize';
 import { formatHostPort } from '../lib/netAddr';
 import { errorText } from '../lib/errors';
-import { fullDateTimeStr, showUptime } from '../client/display';
+import { fullDateTimeStr, showDuration } from '../client/display';
 import { stateLabel, type DiagnosticReply, type SaveReply } from '../client/types';
 import type { Client } from '../client/useClient';
 
@@ -76,8 +77,9 @@ export function Diagnostics({
   };
 
   // diagnosticEvents already sorts by descending time and sequence.
-  const events = diagnosticEvents(data, level, search).filter(
-    (e) => level === 'debug' || e.event !== 'runtime.observation',
+  const events = useMemo(
+    () => (showEvents ? diagnosticEvents(data, level, search).filter((e) => level === 'debug' || e.event !== 'runtime.observation') : []),
+    [data, level, search, showEvents],
   );
   const eventList = useRef<HTMLDivElement>(null);
   const eventKey = (e: (typeof events)[number]) => `${e.source}:${e.meta?.instance ?? 0}:${e.event}:${e.seq}`;
@@ -172,7 +174,7 @@ export function Diagnostics({
           </div>
           <div>
             <span>运行时长</span>
-            <b>{data ? showUptime(data.core?.uptime_ms) : '—'}</b>
+            <b>{data ? showDuration(data.core?.uptime_ms) : '—'}</b>
           </div>
           <div>
             <span>构建</span>
@@ -236,28 +238,32 @@ export function Diagnostics({
                 <span>代码</span>
               </div>
               {events.length ? (
-                events.map((e) => (
-                  <div className="safe-log" key={eventKey(e)}>
-                    <time className="num" {...tip(shanghai(e.time), true)}>
-                      {shanghai(e.time)}
-                    </time>
-                    <span>
-                      <KTag
-                        label={e.level}
-                        className={'log-level is-' + e.level}
-                        color={e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'}
-                      />
-                    </span>
-                    <span {...tip(e.source, true)}>{e.source}</span>
-                    <b className="event-text" {...tip((e.group ? c.label(e.group) + ' · ' : '') + e.event, true)}>
-                      {e.group && <span>{c.label(e.group)} · </span>}
-                      {e.event}
-                    </b>
-                    <code {...tip([e.code, tunDiagnosticText(e)].filter(Boolean).join(' · '), true)}>
-                      {[e.code, tunDiagnosticText(e)].filter(Boolean).join(' · ')}
-                    </code>
-                  </div>
-                ))
+                events.map((e) => {
+                  const name = eventName(e.event);
+                  const detail = [e.code, tunDiagnosticText(e)].filter(Boolean).join(' · ');
+                  return (
+                    <div className="safe-log" key={eventKey(e)}>
+                      <time className="num" {...tip(shanghai(e.time), true)}>
+                        {shanghai(e.time)}
+                      </time>
+                      <span>
+                        <KTag
+                          label={e.level}
+                          className={'log-level is-' + e.level}
+                          color={e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'}
+                        />
+                      </span>
+                      <span {...tip(e.source, true)}>{e.source}</span>
+                      <b className="event-text" {...tip((e.group ? c.label(e.group) + ' · ' : '') + `${name} (${e.event})`)}>
+                        {e.group && <span>{c.label(e.group)} · </span>}
+                        {name}
+                      </b>
+                      <code {...tip(detail, true)}>
+                        {detail}
+                      </code>
+                    </div>
+                  );
+                })
               ) : (
                 <Empty>暂无诊断事件</Empty>
               )}

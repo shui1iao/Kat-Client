@@ -55,7 +55,7 @@ function OverlaySummary({ patch, index }: { patch: SourceObject; index: number }
   const match = field ? `${ruleType(rule)} · ${rule[field]}` : '组合规则';
   const target = targetOf(rule);
   const summary = target ? `${match} → ${target}` : match;
-  const state = patch.disabled ? '已禁用' : patch.deleted ? '已删除' : patch.original ? '已修改 / 排序' : '本地新增';
+  const state = patch.disabled ? '已禁用' : patch.deleted ? '已删除' : patch.original ? '已修改 / 排序' : '本地添加';
   return (
     <span className="row-text">
       <span className="row-t" {...tip(summary, true)}>{summary}</span>
@@ -415,7 +415,7 @@ export function Rules({
               data-action="add-rule"
             >
               <Icon name="plus" size={14} />
-              新增
+              添加
             </button>
           ) : (
             <button
@@ -516,22 +516,6 @@ export function Rules({
                           <span className={'row-s' + (subOwn && subOwn.patch >= 0 ? ' is-modified' : '')}>{srcLabel}</span>
                         </span>
                         <div className="row-actions">
-                          <span className="row-more">
-                            <button
-                              type="button"
-                              className="ib danger"
-                              {...tip('删除规则')}
-                              disabled={c.doc.saving}
-                              onClick={() =>
-                                void c.edit((d) => {
-                                  d.kernel.routing!.rules!.splice(i, 1);
-                                })
-                              }
-                              aria-label="删除规则"
-                            >
-                              <Icon name="trash" size={14} />
-                            </button>
-                          </span>
                           <button
                             type="button"
                             className="ib"
@@ -541,6 +525,20 @@ export function Rules({
                             aria-label="编辑规则"
                           >
                             <Icon name="edit" size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ib danger"
+                            {...tip('删除规则')}
+                            disabled={c.doc.saving}
+                            onClick={() =>
+                              void c.edit((d) => {
+                                d.kernel.routing!.rules!.splice(i, 1);
+                              })
+                            }
+                            aria-label="删除规则"
+                          >
+                            <Icon name="trash" size={14} />
                           </button>
                         </div>
                         <span className="row-num num">{countStr(hits.get(keys[i]))}</span>
@@ -576,7 +574,6 @@ export function Rules({
                   <button
                     type="button"
                     className="ib"
-                    data-slot="3"
                     {...tip('编辑最终路由')}
                     disabled={!c.connected || c.doc.saving}
                     onClick={() => setEditingFinal(true)}
@@ -584,6 +581,7 @@ export function Rules({
                   >
                     <Icon name="edit" size={14} />
                   </button>
+                  <span className="ib" aria-hidden="true" />
                 </div>
                 <span className="row-num num">{countStr(hits.get('final->' + final))}</span>
               </div>
@@ -957,7 +955,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
     <Modal
       className="rule-editor-modal"
       fieldErrors={fieldErrors}
-      title={draft.index === null ? '新增规则' : '编辑规则'}
+      title={draft.index === null ? '添加规则' : '编辑规则'}
       close={close}
       save={() => void save()}
       busy={c.doc.saving || c.busy.has('save')}

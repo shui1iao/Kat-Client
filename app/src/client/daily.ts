@@ -1,6 +1,7 @@
 import type { DocumentFormat, DocumentSource, DesktopSettingsReply, DesktopPreferences, SaveReply, DiagnosticReply, LogEntry } from './types';
 import { replyFormat, type DocumentSession } from './session';
 import { setField } from './document';
+import { eventName } from './eventNames';
 import { findKatTunReservedOverlap, isValidIPv4, isValidIPv6 } from '../lib/netAddr';
 
 export type DNSMode = 'default'|'system'|'custom'|'legacy';
@@ -302,6 +303,6 @@ export function diagnosticEvents(data: DiagnosticReply | null, level: string, se
     .filter(
       (e) =>
         (level === 'all' || e.level === level) &&
-        (!search || [e.event ?? '', e.group ?? '', e.code ?? '', tunDiagnosticText(e)].some((s) => String(s).toLowerCase().includes(search.toLowerCase()))),
+        (!search || [e.event ?? '', eventName(e.event ?? ''), e.group ?? '', e.code ?? '', tunDiagnosticText(e)].some((s) => String(s).toLowerCase().includes(search.toLowerCase()))),
     );
 }

@@ -474,8 +474,17 @@
   display: grid;
   align-items: center;
   gap: 10px;
-  height: 40px;
+  height: 42px;
   font-size: var(--fs-meta);
+}
+
+/* Two 18px lines and 6px of air: four results fit the panel exactly. */
+:is(.unlock-row, .conn-diag-row, .exit-row) .flow-cell { gap: 0; }
+.unlock-row :is(.flow-l1, .flow-l2),
+.conn-diag-row :is(.flow-l1, .flow-l2),
+.exit-row :is(.flow-l1, .flow-l2) {
+  font-size: var(--fs-meta);
+  line-height: 18px;
 }
 
 .unlock-row { grid-template-columns: 104px minmax(0, 1fr) 56px 68px; }
@@ -715,7 +724,6 @@
   height: var(--group-head);
   overflow: clip;
   border-radius: var(--r-card);
-  corner-shape: superellipse(1.6);
 }
 
 .pc-head {
@@ -1015,7 +1023,7 @@
   min-height: 0;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 16px 20px 20px;
+  padding: 16px 12px 20px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1920,7 +1928,7 @@
 
 .cid-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 290px);
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 232px;
   gap: 10px 16px;
   font-size: var(--fs-body);
 }
@@ -1928,6 +1936,10 @@
 .cid-span {
   grid-column: span 2;
 }
+
+/* A row that starts further in takes its details along. */
+.flow-row.is-nested + .pc-reveal > * > .conn-inline-detail { padding-left: 76px; }
+.flow-row.has-time + .pc-reveal > * > .conn-inline-detail { padding-left: 124px; }
 
 .cid-item {
   display: flex;
@@ -1947,10 +1959,8 @@
   min-width: 0;
 }
 
-.cid-item > b.mono {
-  font-family: var(--mono);
-  font-size: var(--fs-body);
-}
+.cid-item .is-up { color: var(--up); }
+.cid-item .is-down { color: var(--down); }
 
 .cid-bottom {
   display: flex;
@@ -1986,6 +1996,7 @@
 .cid-hop b {
   font-weight: 500;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .cid-arrow {
@@ -2362,6 +2373,9 @@
 
 .settings-scroll {
   position: relative;
+  /* On a wide window a label must stay close to its control. */
+  width: 100%;
+  max-width: 960px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3486,17 +3500,11 @@
   font-size: var(--fs-micro);
   font-weight: 500;
   white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t-fast) var(--ease);
-}
-
-.conn-freeze-hint.is-on {
-  opacity: 1;
 }
 
 /* Connection Stage Timing Breakdown (FlowDetail.tsx) */
 .cid-timing {
+  grid-column: 1 / -1;
   gap: 5px;
 }
 

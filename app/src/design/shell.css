@@ -426,10 +426,10 @@
   margin-bottom: 12px;
 }
 
+/* Same key as a navigation item, but a state, not a place: lit glyph and dot, never the page's pane. */
 .rail-btn {
-  height: var(--h-ctl);
-  width: var(--h-ctl);
-  justify-self: center;
+  position: relative;
+  height: 36px;
   border-radius: var(--r-row);
   display: grid;
   place-items: center;
@@ -440,9 +440,19 @@
   background: var(--hover);
 }
 
-.rail-btn.on {
-  background: var(--accent-soft);
-  color: var(--text);
+.rail-btn .ic { color: inherit; }
+
+.rail-btn.on:not(.is-transition, .has-error) { color: var(--ic-blue); }
+
+.rail-btn.on:not(.is-transition, .has-error)::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ok);
 }
 
 .side-status {
@@ -819,7 +829,7 @@
 
 .menu-field {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
+  grid-template-columns: 84px minmax(0, 1fr);
   align-items: center;
   min-height: 38px;
   padding: 0 2px 0 8px;

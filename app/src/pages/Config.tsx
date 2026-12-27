@@ -223,11 +223,11 @@ export function Config({ c }: { c: Client }) {
         { key: 'client', path: isMihomo ? [] : ['client'], label: '系统设置', icon: 'settings' },
         { key: 'outbounds', path: isMihomo ? ['proxies'] : ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
         { key: 'groups', path: isMihomo ? ['proxy-groups'] : ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
-        { key: 'rules', path: isMihomo ? ['rules'] : ['kernel', 'routing', 'rules'], label: '分流规则', count: outlineDoc.kernel.routing?.rules?.length ?? 0, icon: 'rules' },
+        { key: 'rules', path: isMihomo ? ['rules'] : ['kernel', 'routing', 'rules'], label: '分流规则', count: (outlineDoc.kernel.routing?.rules?.length ?? 0) + 1, icon: 'rules' },
         ...(outlineDoc.kernel.rule_sets?.length
-          ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'link' as IconName }]
+          ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'layers' as IconName }]
           : []),
-        { key: 'dns', path: isMihomo ? ['dns'] : ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'route' },
+        { key: 'dns', path: isMihomo ? ['dns'] : ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'dns' },
       ]
     : [];
 
@@ -271,6 +271,7 @@ export function Config({ c }: { c: Client }) {
             }}
           />
         }
+        menuActions
         menu={
           <>
             {v && (

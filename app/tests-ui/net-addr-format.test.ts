@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isValidIPv4, isValidIPv6, splitHostPort, formatHostPort } from '../src/lib/netAddr.ts';
 import { bytesStr, rateStr, clock, latencyTone, probeLabel } from '../src/lib/format.ts';
-import { showBytes, showRate, showUptime, countStr, clockMsStr } from '../src/client/display.ts';
+import { showBytes, showRate, showDuration, countStr, clockMsStr } from '../src/client/display.ts';
 import { nodeRows } from '../src/client/nodeRows.ts';
 import { byteAxis, speedAxis } from '../src/charts/scale.ts';
 import { speedColumns } from '../src/charts/speedColumns.ts';
@@ -51,7 +51,7 @@ test('format & display handle <1024 B, PB tier, NaN/Infinity/negative inputs and
     assert.equal(clock(bad), '00:00:00');
     assert.equal(showBytes(bad), '—');
     assert.equal(showRate(bad), '—');
-    assert.equal(showUptime(bad), '—');
+    assert.equal(showDuration(bad), '—');
     assert.equal(countStr(bad), '—');
     assert.equal(latencyTone(bad), 'off');
     assert.equal(probeLabel(bad), '—');

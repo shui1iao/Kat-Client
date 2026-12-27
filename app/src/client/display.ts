@@ -3,7 +3,8 @@ import { bytesStr, rateStr } from '../lib/format';
 
 export const showRate = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? '—' : rateStr(v));
 export const showBytes = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? '—' : bytesStr(v));
-export const showUptime = (ms: number | null | undefined) =>
+/** h:mm:ss, for every elapsed or remaining time. */
+export const showDuration = (ms: number | null | undefined) =>
   ms == null || !Number.isFinite(ms) || ms < 0
     ? '—'
     : `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
@@ -60,14 +61,6 @@ function toValidDate(v: string | number | Date | null | undefined): Date | null 
 }
 
 export const countStr = (v: number | null | undefined) => (v == null || !Number.isFinite(v) || v < 0 ? '—' : countFmt.format(v));
-
-export const durationStr = (ms: number | null | undefined) => {
-  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
-  return `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`;
-};
 
 /** HH:mm:ss in UTC+8 */
 export const clockStr = (v: string | number | Date | null | undefined) => {

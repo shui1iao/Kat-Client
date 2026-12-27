@@ -192,7 +192,7 @@ export function SubscriptionImport({
   return (
     <Modal
       className="subscription-modal"
-      title={id ? '编辑订阅' : '导入订阅'}
+      title={id ? '编辑订阅' : '添加订阅'}
       close={() => {
         if (review) c.clearSubscriptionReview(key, review);
         close();
@@ -200,7 +200,7 @@ export function SubscriptionImport({
       closeWhileBusy
       save={() => void importNow()}
       saveDisabled={!!review && !candidate}
-      saveLabel={review ? '确认变化并' + (id ? '更新' : '导入') : id ? '保存并更新' : '导入'}
+      saveLabel={review ? '确认变化并' + (id ? '更新' : '添加') : id ? '保存并更新' : '添加'}
       busy={busy}
       footerLeft={
         old && (

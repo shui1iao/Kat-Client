@@ -509,7 +509,7 @@ export function Policies({
             data-action="new-group"
           >
             <Icon name="plus" size={14} />
-            新建
+            添加
           </button>
         }
       />
@@ -791,7 +791,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
     <Modal
       className="policy-editor-v2"
       fieldErrors={{ ...fieldErrors, ...(raw === null ? previewErrors : {}) }}
-      title={previous ? '编辑策略组' : '新建策略组'}
+      title={previous ? '编辑策略组' : '添加策略组'}
       close={close}
       save={() => void save()}
       busy={validating || c.doc.saving || c.busy.has('save')}

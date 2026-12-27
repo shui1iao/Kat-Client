@@ -2,7 +2,7 @@ import { useMemo, type ReactNode } from 'react';
 import type { Client } from '../client/useClient';
 import { parseConnectionRule, ruleColor } from '../client/presentation';
 import { ProcessIcon } from './EntityIcons';
-import { ConnectionTarget, KTag, NetworkTag } from './labels';
+import { KTag, NetworkTag } from './labels';
 import { tip } from './Tooltip';
 
 /* Two-line flow cells shared by 连接 and 连接日志 (user decision 2026-11-27):
@@ -16,18 +16,14 @@ const shortRuleType = (t: string) =>
 export function FlowTargetCell({
   name,
   title,
-  ip,
   rule,
-  sniffed,
   network,
   processName,
   processPath,
 }: {
   name: string;
   title?: string;
-  ip?: string;
   rule: string;
-  sniffed?: boolean;
   network: string;
   /** Omit inside a process group (the group header already names it). */
   processName?: string | null;
@@ -37,7 +33,7 @@ export function FlowTargetCell({
   return (
     <span className="flow-cell flow-target-cell">
       <span className="flow-l1">
-        <ConnectionTarget showIcon={false} name={name} ip={ip} rule={rule} title={title} sniffed={sniffed} />
+        <span className="conn-name" {...tip(title || name, !title || title === name)}>{name || '—'}</span>
       </span>
       <span className="flow-l2">
         {processName !== undefined && (

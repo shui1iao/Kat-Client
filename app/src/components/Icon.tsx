@@ -17,6 +17,8 @@ const P = {
   trash: <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />,
   grip: (<><circle cx="9" cy="6" r=".9" /><circle cx="15" cy="6" r=".9" /><circle cx="9" cy="12" r=".9" /><circle cx="15" cy="12" r=".9" /><circle cx="9" cy="18" r=".9" /><circle cx="15" cy="18" r=".9" /></>),
   filter: <path d="M4 6.5h16M7 12h10M10 17.5h4" />,
+  more: (<><circle cx="5.5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="18.5" cy="12" r="1.2" /></>),
+  keyboard: (<><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" /></>),
   search: (<><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></>),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   bolt: <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />,
@@ -57,11 +59,11 @@ const TINT: Partial<Record<IconName, string>> = {
   undo: 'ic-orange', copy: 'ic-indigo', link: 'ic-cyan', eye: 'ic-teal', eyeOff: 'ic-gray', filter: 'ic-blue', plus: 'ic-green',
   layers: 'ic-purple', target: 'ic-coral', direct: 'ic-green', route: 'ic-cyan', traffic: 'ic-blue',
   download: 'ic-blue', upload: 'ic-orange', folder: 'ic-yellow', doc: 'ic-indigo', clock: 'ic-orange',
-  pin: 'ic-orange', check: 'ic-green', alert: 'ic-red', info: 'ic-blue', power: 'ic-red', window: 'ic-blue',
+  pin: 'ic-orange', check: 'ic-green', alert: 'ic-red', info: 'ic-blue', power: 'ic-red', window: 'ic-blue', more: 'ic-blue', keyboard: 'ic-indigo',
 };
 const SOLID = new Set<IconName>([
   'overview', 'policies', 'nodes', 'dns', 'logs', 'config', 'settings', 'monitor', 'shield', 'bolt', 'trash', 'copy',
-  'layers', 'target', 'folder', 'doc', 'clock', 'pin', 'edit', 'eye', 'window', 'alert', 'info',
+  'layers', 'target', 'folder', 'doc', 'clock', 'pin', 'edit', 'eye', 'window', 'alert', 'info', 'more', 'keyboard',
 ]);
 
 export function Icon({ name, size = 18, stroke = 1.7 }: { name: IconName; size?: number; stroke?: number }) {

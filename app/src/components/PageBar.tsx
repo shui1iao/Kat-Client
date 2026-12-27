@@ -19,6 +19,8 @@ interface PageBarParts {
   resume?: () => void;
   search?: ReactNode;
   menu?: ReactNode;
+  /** The menu holds actions only; it must not look like a filter. */
+  menuActions?: boolean;
   /** Marks the filter button while a non-default filter is in effect. */
   filtered?: boolean;
   action?: ReactNode;
@@ -32,7 +34,7 @@ function Paused({ resume }: { resume?: () => void }) {
   ) : null;
 }
 
-export function PageBar({ tabs, resume, search, menu, filtered = false, action, onSlots }: PageBarParts & {
+export function PageBar({ tabs, resume, search, menu, menuActions, filtered = false, action, onSlots }: PageBarParts & {
   tabs?: ReactNode;
   /** For pages whose tabs are separate components: the bar stays, each tab fills it through PageBarFill. */
   onSlots?: (slots: PageBarSlots) => void;
@@ -50,24 +52,25 @@ export function PageBar({ tabs, resume, search, menu, filtered = false, action, 
     <header className="page-bar" ref={bar}>
       <div className="pb-tabs">{tabs}</div>
       <div className="pb-search"><Paused resume={resume} />{search}</div>
-      <div className="pb-filter">{menu && <FilterMenu filtered={filtered}>{menu}</FilterMenu>}</div>
+      <div className="pb-filter">{menu && <FilterMenu filtered={filtered} actions={menuActions}>{menu}</FilterMenu>}</div>
       <div className="pb-action">{action}</div>
     </header>
   );
 }
 
-export function PageBarFill({ slots, resume, search, menu, filtered = false, action }: PageBarParts & { slots: PageBarSlots | null }) {
+export function PageBarFill({ slots, resume, search, menu, menuActions, filtered = false, action }: PageBarParts & { slots: PageBarSlots | null }) {
   if (!slots?.search || !slots.filter || !slots.action) return null;
   return (
     <>
       {createPortal(<><Paused resume={resume} />{search}</>, slots.search)}
-      {menu && createPortal(<FilterMenu filtered={filtered}>{menu}</FilterMenu>, slots.filter)}
+      {menu && createPortal(<FilterMenu filtered={filtered} actions={menuActions}>{menu}</FilterMenu>, slots.filter)}
       {createPortal(action, slots.action)}
     </>
   );
 }
 
-function FilterMenu({ filtered, children }: { filtered: boolean; children: ReactNode }) {
+function FilterMenu({ filtered, actions = false, children }: { filtered: boolean; actions?: boolean; children: ReactNode }) {
+  const label = actions ? '更多操作' : '筛选与操作';
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ right: number; top: number } | null>(null);
@@ -94,13 +97,13 @@ function FilterMenu({ filtered, children }: { filtered: boolean; children: React
         ref={button}
         type="button"
         className={'pb-square' + (filtered ? ' is-on' : '')}
-        aria-label="筛选与操作"
+        aria-label={label}
         aria-haspopup="dialog"
         aria-expanded={!!pos}
         onClick={toggle}
-        {...tip('筛选与操作')}
+        {...tip(label)}
       >
-        <Icon name="filter" size={16} />
+        <Icon name={actions ? 'more' : 'filter'} size={16} />
       </button>
       {pos &&
         createPortal(
@@ -108,7 +111,7 @@ function FilterMenu({ filtered, children }: { filtered: boolean; children: React
             ref={panel}
             className="filter-pop"
             role="dialog"
-            aria-label="筛选与操作"
+            aria-label={label}
             style={pos}
             onClick={(e) => {
               // Actions finish the visit; switches and selects keep the menu open.

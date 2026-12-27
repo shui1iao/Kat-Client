@@ -1,6 +1,6 @@
 import { formatHostPort } from '../lib/netAddr';
 import { SoftwareUpdateCard, type SoftwareUpdateController } from '../components/SoftwareUpdates';
-import { showBytes, showUptime } from '../client/display';
+import { showBytes, showDuration } from '../client/display';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { PageBar } from '../components/PageBar';
 import { Icon } from '../components/Icon';
@@ -72,7 +72,7 @@ function KernelCard({ c }: { c: Client }) {
         </div>
         <div>
           <dt>运行时长</dt>
-          <dd className="num">{running ? showUptime(s?.runtime.uptime_ms) : '—'}</dd>
+          <dd className="num">{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
         </div>
         <div>
           <dt>内存占用</dt>

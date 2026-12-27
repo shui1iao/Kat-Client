@@ -8,7 +8,7 @@ import { Card, Empty, Segmented, Swap } from '../components/ui';
 import { SpeedChart } from '../charts/SpeedChart';
 import { WeekBars } from '../charts/WeekBars';
 import { DomainRankList, TrafficDistribution } from '../charts/TrafficDistribution';
-import { countStr, trafficClock, showBytes, showRate, showUptime, trafficSlices, SERIES_COLORS } from '../client/display';
+import { countStr, trafficClock, showBytes, showRate, showDuration, trafficSlices, SERIES_COLORS } from '../client/display';
 import { domainRanking, todayTraffic, usageStats, type UsageRange } from '../charts/traffic';
 import type { CoreStatus, Group } from '../client/types';
 import type { Client } from '../client/useClient';
@@ -140,7 +140,7 @@ export function Dashboard({ c, diagnostics, onConnections }: {
           <dt><Icon name="traffic" size={16} stroke={2} />今天</dt>
           <dd className="num">{showBytes(t ? today.total : null)}</dd>
           <dt><Icon name="clock" size={16} stroke={2} />已运行</dt>
-          <dd className="num">{running ? showUptime(s?.runtime.uptime_ms) : '—'}</dd>
+          <dd className="num">{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
         </dl>
       </section>
 

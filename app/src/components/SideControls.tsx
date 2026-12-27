@@ -45,7 +45,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
       <div className="side-rail-controls" role="group" aria-label="入站接管开关">
         <button
           type="button"
-          className={'rail-btn' + (sysShown ? ' on' : '') + (sysError ? ' has-error' : '')}
+          className={'rail-btn' + (sysShown ? ' on' : '') + (netPending?.key === 'sysproxy' ? ' is-transition' : '') + (sysError ? ' has-error' : '')}
           disabled={sysDisabled}
           onClick={() => toggle('sysproxy', !sys?.enabled)}
           aria-pressed={sysShown}
