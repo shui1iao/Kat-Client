@@ -39,7 +39,7 @@ interface DropdownPos {
 /** Shared dropdown/listbox anchor math with automatic upward flip when space below is tight. */
 export function measureDropdown(
   el: HTMLElement,
-  opts: { gap?: number; margin?: number; minBelow?: number; minMaxH?: number; capMaxH?: number } = {},
+  opts: { gap?: number; margin?: number; minBelow?: number; minMaxH?: number; capMaxH?: number; minWidth?: number; beside?: boolean } = {},
 ): DropdownPos | null {
   const r = el.getBoundingClientRect();
   if (!r.width && !r.height) return null;
@@ -48,14 +48,19 @@ export function measureDropdown(
   const minBelow = opts.minBelow ?? 200;
   const minMaxH = opts.minMaxH ?? 120;
   const capMaxH = opts.capMaxH ?? 300;
+  if (opts.beside) {
+    const top = Math.round(r.top);
+    return { left: Math.round(r.right + gap), top, width: opts.minWidth ?? r.width, maxHeight: Math.min(capMaxH, window.innerHeight - top - margin), up: false };
+  }
   const below = window.innerHeight - r.bottom - gap - margin;
   const above = r.top - gap - margin;
   const up = below < minBelow && above > below;
+  const width = Math.max(r.width, opts.minWidth ?? 0);
   const maxHeight = Math.max(minMaxH, Math.min(capMaxH, up ? above : below));
-  const left = Math.max(margin, Math.min(r.left, window.innerWidth - margin - r.width));
+  const left = Math.max(margin, Math.min(r.left, window.innerWidth - margin - width));
   return {
     left,
-    width: r.width,
+    width,
     maxHeight,
     up,
     ...(up ? { bottom: window.innerHeight - r.top + gap } : { top: r.bottom + gap }),

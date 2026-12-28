@@ -739,8 +739,11 @@ func buildWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message, no
 		rem = entry.expires.Sub(now)
 		age = uint32(now.Sub(entry.added) / time.Second)
 	}
+	// The TCP length prefix is 16 bits: an answer already at that limit goes
+	// out without the optional record instead of with a wrapped length.
+	addOPT := hasOPT && len(entry.wire)+len(ednsOPTRRWire) <= maxDNSMessage
 	extra := 0
-	if hasOPT {
+	if addOPT {
 		extra = len(ednsOPTRRWire)
 	}
 	out := make([]byte, len(entry.wire), len(entry.wire)+extra)
@@ -757,7 +760,7 @@ func buildWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message, no
 		return nil, true
 	}
 	r.recordHostWire(out, rem, fromCache, hostScope)
-	if hasOPT {
+	if addOPT {
 		if r.eventSink != nil {
 			*eventWire = bytes.Clone(out)
 		}
@@ -1012,6 +1015,8 @@ func (s *Server) answerDNS(ctx context.Context, wire []byte, tcp bool) ([]byte, 
 var errFakeIP = errors.New("legacy synthetic address refused")
 var fake4 = netip.MustParsePrefix("198.19.0.0/16")
 var fake6 = netip.MustParsePrefix("fd4b:6174:6661::/112")
+var carrierNAT4 = netip.MustParsePrefix("100.64.0.0/10")
+var tunnel4 = netip.MustParsePrefix("198.18.0.0/15") // our virtual interface, and other tunnels
 var proxyFallbackDNSServers = []string{"1.1.1.1:53", "8.8.8.8:53"}
 
 // ClientFakeIP only identifies retired desktop pools for safety rejection.
@@ -1041,6 +1046,12 @@ func localDNSName(name string) bool {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	if !strings.Contains(name, ".") {
 		return true
+	}
+	// Only the local network can name its own addresses. The reverse name of a
+	// public address is an ordinary query and follows the configured DNS.
+	if ip, ok := reverseDNSIP(name); ok {
+		ip = ip.Unmap()
+		return !ip.IsGlobalUnicast() || ip.IsPrivate() || carrierNAT4.Contains(ip) || tunnel4.Contains(ip)
 	}
 	for _, suffix := range []string{"localhost", "local", "lan", "localdomain", "home.arpa", "internal", "in-addr.arpa", "ip6.arpa"} {
 		if name == suffix || strings.HasSuffix(name, "."+suffix) {

@@ -1,9 +1,7 @@
 /* ==========================================================================
    Kat Desktop — design tokens
-   One clear ground, a planet of points, and one light: electric blue running into
-   cyan. The light fills the one main action; the chosen node rests on pale blue;
-   everything else is ink. Lists lie on the ground itself; only policy groups, subscriptions, the
-   overview panels, menus and dialogs are surfaces. Orange is upload.
+   Plain and quiet: one ground for the window, white panels and controls with hairlines.
+   One blue for actions and selection; icons are grey. Orange is upload, green is healthy.
    ========================================================================== */
 
 @font-face {
@@ -24,33 +22,33 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #06080D;
-  --card: rgb(20 27 40 / 66%);
-  --card-solid: #10151F;
+  --canvas: #15161A;
+  --card: rgb(31 33 38 / 90%);
+  --card-solid: #1F2126;
   --card-2: rgb(255 255 255 / 5%);
-  --switch-off: rgb(255 255 255 / 13%);
-  --switch-off-hover: rgb(255 255 255 / 19%);
-  --selected-label: #8FC1FF;
-  --pop: rgb(24 31 45 / 84%);
-  --modal-bg: rgb(18 24 36 / 88%);
-  --pop-solid: #181F2D;
+  --switch-off: rgb(118 118 128 / 40%);
+  --switch-off-hover: rgb(118 118 128 / 52%);
+  --selected-label: #6CB6FF;
+  --pop: rgb(42 44 51 / 94%);
+  --modal-bg: rgb(33 35 41 / 97%);
+  --pop-solid: #2A2C33;
   --hover: rgb(255 255 255 / 6%);
   --press: rgb(255 255 255 / 11%);
-  --accent: #3B7BFF;
-  --accent-hover: #5A90FF;
-  --accent-text: #8FC1FF;
+  --accent: #0077ED;
+  --accent-hover: #2A8FF7;
+  --accent-text: #6CB6FF;
   --accent-soft: rgb(255 255 255 / 11%);
   --accent-soft-hover: rgb(255 255 255 / 16%);
   --bad-solid: #D12F2F;
   --on-accent: #FFFFFF;
-  --line: rgba(255, 255, 255, 0.075);
-  --line-2: rgba(255, 255, 255, 0.12);
+  --line: rgb(255 255 255 / 11%);
+  --line-2: rgb(255 255 255 / 14%);
   --line-3: rgba(255, 255, 255, 0.20);
-  --text: #F2F5FB;
-  --text-body: #E3E9F4;
-  --text-2: #AFBACD;
-  --text-3: #93A0B6;
-  --text-hint: #8794AB;
+  --text: #F5F5F7;
+  --text-body: #E8E8ED;
+  --text-2: #C6C8D0;
+  --text-3: #ABAEB9;
+  --text-hint: #9295A0;
   --down: #5FC4FF;
   --up: #FF9A70;
   --proxy: #4F7BFF;
@@ -63,17 +61,17 @@
   --track: rgb(255 255 255 / 10%);
   --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.46);
   --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.58);
-  --ic-blue: #409CFF;
+  --ic-blue: #A1A1A8;
   --ic-green: #30D158;
-  --ic-orange: #FF9F0A;
-  --ic-purple: #BF5AF2;
-  --ic-teal: #40C8E0;
-  --ic-cyan: #64D2FF;
-  --ic-coral: #FF7A59;
-  --ic-yellow: #FFD60A;
-  --ic-indigo: #7D7AFF;
+  --ic-orange: #A1A1A8;
+  --ic-purple: #A1A1A8;
+  --ic-teal: #A1A1A8;
+  --ic-cyan: #A1A1A8;
+  --ic-coral: #A1A1A8;
+  --ic-yellow: #A1A1A8;
+  --ic-indigo: #A1A1A8;
   --ic-red: #FF6961;
-  --ic-gray: #A2AABD;
+  --ic-gray: #A1A1A8;
   --mask: rgba(2, 5, 12, 0.56);
   --scroll: rgba(255, 255, 255, 0.14);
   --scroll-hover: rgba(255, 255, 255, 0.26);
@@ -85,55 +83,56 @@
   --gutter: #6A7390;
   --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%238A93AA' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   --shadow-card: none;
-  --sticky-bg: #06080D;
-  --chip: rgb(255 255 255 / 9%);
-  --chip-hover: rgb(255 255 255 / 14%);
-  --pick: rgb(255 255 255 / 12%);
-  --seg-thumb: rgb(255 255 255 / 19%);
-  --raise: #10151F;
-  --shadow-low: inset 0 0 0 1px rgb(255 255 255 / 6%);
-  --ground-chip: #1D222B;
+  --sticky-bg: #1F2126;
+  --chip: rgb(118 118 128 / 22%);
+  --chip-hover: rgb(118 118 128 / 36%);
+  --pick: rgb(64 140 255 / 24%);
+  --raise: #1F2126;
+  --shadow-low: inset 0 0 0 1px rgb(255 255 255 / 8%);
   --member: rgb(255 255 255 / 5%);
-  --picked: rgb(59 123 255 / 30%);
-  --shadow-raise: inset 0 0 0 1px rgb(255 255 255 / 6%), 0 18px 38px -18px rgb(0 0 0 / 70%);
-  --seg-on: #F2F5FB;
+  --picked: rgb(10 132 255 / 34%);
+  --shadow-raise: inset 0 0 0 1px rgb(255 255 255 / 9%);
+  --panel: #1F2126;
+  --ctl-hover: #2A2C33;
+  --panel-edge: inset 0 0 0 1px rgb(255 255 255 / 8%);
+  --light: #0077ED;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --canvas: #F5F7FA;
-  --card: rgb(255 255 255 / 80%);
+  --canvas: #EDF0F6;
+  --card: rgb(255 255 255 / 90%);
   --card-solid: #FFFFFF;
   --card-2: rgb(10 16 32 / 4%);
   --shadow-card: none;
-  --switch-off: #DFE4EC;
-  --switch-off-hover: #D3DAE5;
-  --selected-label: #1450E6;
-  --pop: rgb(255 255 255 / 88%);
-  --modal-bg: rgb(255 255 255 / 93%);
+  --switch-off: rgb(118 118 128 / 24%);
+  --switch-off-hover: rgb(118 118 128 / 32%);
+  --selected-label: #0062C4;
+  --pop: rgb(250 250 252 / 95%);
+  --modal-bg: rgb(251 251 253 / 98%);
   --pop-solid: #FFFFFF;
   --hover: rgb(10 16 32 / 4%);
   --press: rgb(10 16 32 / 8%);
-  --accent: #1C5BFF;
-  --accent-hover: #3D73FF;
-  --accent-text: #1450E6;
+  --accent: #006BE0;
+  --accent-hover: #147CE5;
+  --accent-text: #0062C4;
   --accent-soft: rgb(10 16 32 / 5.5%);
   --accent-soft-hover: rgb(10 16 32 / 8%);
   --bad-solid: #C93030;
   --on-accent: #FFFFFF;
-  --line: rgb(10 16 32 / 7%);
-  --line-2: rgb(10 16 32 / 12%);
+  --line: rgb(0 0 0 / 11%);
+  --line-2: rgb(0 0 0 / 16%);
   --line-3: rgb(10 16 32 / 22%);
-  --text: #0A1020;
-  --text-body: #141C30;
-  --text-2: #434E62;
-  --text-3: #5C677A;
-  --text-hint: #667083;
-  --down: #1C5BFF;
-  --up: #C94A1C;
+  --text: #111114;
+  --text-body: #1D1D20;
+  --text-2: #3F4148;
+  --text-3: #54565E;
+  --text-hint: #5F6169;
+  --down: #006BE0;
+  --up: #C93400;
   --proxy: #2A4FD0;
   --direct: #4C8BD9;
-  --ok: #0A7A48;
+  --ok: #1A7F37;
   --warn: #9A5B00;
   --warn-soft: rgba(196, 140, 0, 0.12);
   --bad: #C4322B;
@@ -141,17 +140,17 @@
   --track: rgb(10 16 32 / 8%);
   --shadow-pop: 0 2px 6px rgb(20 48 90 / 8%), 0 14px 36px rgb(20 48 90 / 18%);
   --shadow-modal: 0 4px 12px rgb(20 48 90 / 8%), 0 28px 72px rgb(20 48 90 / 26%);
-  --ic-blue: #0869D9;
+  --ic-blue: #6E6E73;
   --ic-green: #16823E;
-  --ic-orange: #C56500;
-  --ic-purple: #AF52DE;
-  --ic-teal: #0A9DB5;
-  --ic-cyan: #1E9BE0;
-  --ic-coral: #F0603A;
-  --ic-yellow: #D99A00;
-  --ic-indigo: #5856D6;
+  --ic-orange: #6E6E73;
+  --ic-purple: #6E6E73;
+  --ic-teal: #6E6E73;
+  --ic-cyan: #6E6E73;
+  --ic-coral: #6E6E73;
+  --ic-yellow: #6E6E73;
+  --ic-indigo: #6E6E73;
   --ic-red: #E5383B;
-  --ic-gray: #6E7689;
+  --ic-gray: #6E6E73;
   --mask: rgb(24 34 54 / 17%);
   --scroll: rgba(24, 36, 92, 0.16);
   --scroll-hover: rgba(24, 36, 92, 0.28);
@@ -162,25 +161,47 @@
   --code: #0D1326;
   --gutter: #8A92A8;
   --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%235F6884' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --sticky-bg: #F5F7FA;
-  --chip: #E8ECF2;
-  --chip-hover: #DFE4EC;
-  --pick: #E8ECF2;
-  --seg-thumb: #FFFFFF;
+  --sticky-bg: #FFFFFF;
+  --chip: rgb(100 112 140 / 12%);
+  --chip-hover: rgb(100 112 140 / 20%);
+  --pick: #D5E4FD;
   --raise: #FFFFFF;
-  --shadow-low: 0 1px 7px rgb(10 24 56 / 7%);
-  --ground-chip: #E8ECF2;
-  --member: #F3F6FA;
-  --picked: #DFEBFF;
-  --shadow-raise: 0 1px 2px rgb(10 24 56 / 4%), 0 16px 38px -18px rgb(10 24 56 / 20%);
-  --seg-on: #0A1020;
+  --shadow-low: inset 0 0 0 1px rgb(0 0 0 / 8%);
+  --member: #F0F2F6;
+  --picked: #D3E6FF;
+  --shadow-raise: inset 0 0 0 1px rgb(0 0 0 / 8%);
+  --panel: #FFFFFF;
+  --ctl-hover: #F0F2F6;
+  --panel-edge: inset 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 2px rgb(20 30 50 / 5%);
+  --light: #006BE0;
 }
 
+/* The sidebar keeps one colour per place; icons on the page stay grey. */
+:root[data-theme="dark"] .nav-list {
+  --ic-blue: #409CFF;
+  --ic-orange: #FF9F0A;
+  --ic-purple: #BF5AF2;
+  --ic-teal: #40C8E0;
+  --ic-cyan: #64D2FF;
+  --ic-coral: #FF7A59;
+  --ic-indigo: #7D7AFF;
+  --ic-gray: #A2AABD;
+}
+:root[data-theme="light"] .nav-list {
+  --ic-blue: #0869D9;
+  --ic-orange: #C56500;
+  --ic-purple: #AF52DE;
+  --ic-teal: #0A9DB5;
+  --ic-cyan: #1E9BE0;
+  --ic-coral: #F0603A;
+  --ic-indigo: #5856D6;
+  --ic-gray: #6E7689;
+}
+
+/* Read by the native tray menu too: src-tauri/build.rs turns the names it uses into constants. */
 :root {
-  /* The light. White text stays readable over its whole length. */
-  --light: linear-gradient(112deg, #1C5BFF 12%, #0780B9);
+  --ctl-edge: inset 0 0 0 1px var(--line-2);
   --window-key: 44px;
-  --mode-key: 52px;
   --sticky-blur: none;
   /* Frosted secondary surfaces: the popover/menu and dialog panels blur what is
      behind themselves; the dimmed page around a dialog stays sharp. */
@@ -190,7 +211,7 @@
   --font: "Twemoji Country Flags", "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
   /* Distinct page, dialog and section headings above a shared 15px reading size. */
-  --fs-readout: 68px;   /* live hero readings (rates) */
+  --fs-readout: 54px;   /* live hero readings (rates) */
   --fs-kpi: 24px;       /* secondary totals */
   --fs-page: 22px;      /* page title in the title bar */
   --fs-modal: 18px;     /* dialog titles */
@@ -206,7 +227,7 @@
   /* Soft Concentric Corner Radii */
   --r-modal: 20px;
   --r-pop: 16px;
-  --r-card: 22px;
+  --r-card: 20px;
   --r-ctl: 12px;
   --r-inner: 9px;
   --r-chip: 7px;
@@ -219,7 +240,7 @@
   --w-modal: 480px;
   --h-modal: 512px;     /* long forms; short ones step down in components.css */
   /* Soft gradient separators & dynamic scroll-only edge fade masks */
-  --sep-fade: linear-gradient(90deg, transparent 0%, var(--line) 8%, var(--line) 92%, transparent 100%);
+  --sep-fade: linear-gradient(var(--line), var(--line));
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --spring: cubic-bezier(0.22, 1.18, 0.36, 1);
   --t-snap: 210ms;

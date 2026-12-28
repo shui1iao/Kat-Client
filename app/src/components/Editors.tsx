@@ -1,8 +1,6 @@
 import { createPortal } from 'react-dom';
 import { Children, cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { tip } from './Tooltip';
-import { Icon } from './Icon';
-import { CopyButton, Select, StableText } from './ui';
+import { CopyButton, Select, StableText, IconButton } from './ui';
 import { errorText } from '../lib/errors';
 import type { DocumentSession } from '../client/session';
 import { comeFromPress } from '../lib/continuity';
@@ -140,16 +138,7 @@ export function Modal({
             </fieldset>
           )}
           {closable && close && (
-            <button
-              type="button"
-              className="ib"
-              {...tip(nonEditing ? '关闭' : '关闭编辑')}
-              disabled={busy && !closeWhileBusy}
-              onClick={close}
-              aria-label={nonEditing ? '关闭' : '关闭编辑'}
-            >
-              <Icon name="x" size={16} />
-            </button>
+            <IconButton icon="x" label={nonEditing ? '关闭' : '关闭编辑'} disabled={busy && !closeWhileBusy} onClick={close} />
           )}
         </header>
         <FieldErrorsContext.Provider value={fieldErrors}>
@@ -284,20 +273,16 @@ export function Secret({
         )}
         {showActions && (
           <div className="secret-actions">
-            <button
-              type="button"
-              className="ib"
-              {...tip(show ? '隐藏' : '显示')}
-              aria-label={(show ? '隐藏' : '显示') + label}
+            <IconButton
+              icon={show ? 'eyeOff' : 'eye'}
+              label={(show ? '隐藏' : '显示') + label}
+              hint={show ? '隐藏' : '显示'}
               onClick={() => setShow(!show)}
-            >
-              <Icon name={show ? 'eyeOff' : 'eye'} size={14} />
-            </button>
+            />
             <CopyButton
               variant="icon"
               text={value}
               label={'复制' + label}
-              iconSize={14}
               disabled={!value}
               onError={() => {
                 if (onCopyError) onCopyError();

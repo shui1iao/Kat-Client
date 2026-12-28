@@ -76,9 +76,7 @@
   gap: 4px;
 }
 .hero-rate small .ic { color: currentColor; }
-.hero dt .ic-orange { color: var(--up); }
-.hero dt .ic-blue { color: var(--ic-green); }
-.hero dt:last-of-type .ic { color: var(--ic-indigo); }
+.hero dt:first-of-type .ic { color: var(--up); }
 
 .hero dl {
   display: grid;
@@ -736,7 +734,7 @@
 }
 
 /* Every group is the same card, open or closed; opening only makes it taller. */
-.pcard { background: var(--raise); backdrop-filter: none; box-shadow: var(--shadow-low); border-radius: 18px; }
+.pcard { background: var(--raise); backdrop-filter: none; box-shadow: var(--shadow-low); border-radius: var(--r-card); }
 
 /* Clip retained contents inside the rounded card, never its outer shadow. */
 .policy-slot:not(.expanded) > .pcard {
@@ -852,7 +850,7 @@
 }
 
 .pc-health i.hd-ok { background: var(--ic-green); }
-.pc-health i.hd-mid { background: var(--ic-yellow); }
+.pc-health i.hd-mid { background: var(--warn); }
 .pc-health i.hd-bad { background: var(--ic-red); }
 
 .pc-health em {
@@ -1403,14 +1401,15 @@
   flex-direction: column;
 }
 
+.subs-card { flex: none; }
+.subs-card > .card-h { min-height: 0; padding: 0 0 8px 4px; }
+.subscriptions-toggle { display: inline-flex; align-items: center; gap: 7px; height: var(--h-ctl); }
 .subscriptions-reveal { flex: none; margin-inline: -8px; }
-.nodes-page .pb-tabs { min-width: 0; gap: 8px; }
-.nodes-page .pb-tabs .card-note { overflow: hidden; text-overflow: ellipsis; }
 /* Reserve empty tracks too: one subscription is as wide as one in a full row.
    The column count follows workspace width, including when the sidebar folds. */
 .subs-strip {
   --sub-columns: 2;
-  --sub-height: 108px;
+  --sub-height: 124px;
   --sub-gap: 10px;
   display: grid;
   grid-template-columns: repeat(var(--sub-columns), minmax(0, 1fr));
@@ -1435,12 +1434,11 @@
 
 
 .sub-card {
-  background: var(--raise);
+  background: var(--panel);
   backdrop-filter: none;
-  /* The strip scrolls: only a shadow that fits its 8px margin. */
-  box-shadow: var(--shadow-low);
-  border-radius: 18px;
-  padding: 8px 8px 12px 14px;
+  box-shadow: var(--panel-edge);
+  border-radius: var(--r-card);
+  padding: 9px 8px 11px 14px;
   justify-content: space-between;
   scroll-snap-align: start;
 }
@@ -1462,12 +1460,21 @@
 }
 .sub-head > :not(h3) { flex: none; }
 .sub-actions { gap: 1px; }
-.sub-actions .ib { height: 26px; width: 26px; }
-.sub-actions .btn { height: 26px; padding-inline: 7px; }
 .sub-card > :not(.sub-head) { margin-right: 6px; }
+.sub-counts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+}
+.sub-node-count { flex: none; line-height: 32px; }
 .sub-node-count b {
-  color: var(--text-body);
-  font-weight: 500;
+  color: var(--text);
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
 }
 .sub-usage { display: grid; min-width: 0; gap: 5px; }
 .sub-usage-summary > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1632,18 +1639,6 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.rules-page .pb-tabs { min-width: 0; gap: 8px; }
-.rules-page .judge-trigger {
-  padding-inline: 10px;
-  gap: 6px;
-  font-size: var(--fs-meta);
-}
-.rules-page .judge-trigger.is-on { color: var(--down); background: var(--accent-soft); }
-@container kat-workspace (max-width: 800px) {
-  .rules-page .pb-tabs > .seg > button { min-width: 72px; padding-inline: 6px; }
-  .rules-page .judge-trigger .ic { display: none; }
 }
 
 /* Floating Fixed-Geometry Rule Judge Card (unified Kat frosted glass + radius, zero table displacement) */
@@ -1984,8 +1979,7 @@
 }
 
 :is(.conn-entry, .conn-log-entry).is-open {
-  background: var(--raise);
-  box-shadow: var(--shadow-low);
+  background: var(--member);
 }
 
 :is(.conn-entry, .conn-log-entry).is-open > .row {
@@ -3360,6 +3354,20 @@
   padding-left: 32px;
 }
 
+/* One line per row, one fact per column: 节点 and 规则. */
+.flow-row.is-cols { height: 44px; min-height: 0; cursor: default; }
+.is-cols > .row-s { font-size: var(--fs-meta); }
+.is-cols > .ktag { justify-self: start; }
+.is-cols > .lead { font-size: 20px; }
+.is-nodes { grid-template-columns: var(--lead) minmax(0, 1.3fr) 104px minmax(0, 1.35fr) minmax(0, 0.7fr) 148px 62px; }
+.is-rules { grid-template-columns: var(--lead) minmax(0, 1.5fr) 146px minmax(0, 0.9fr) minmax(0, 0.6fr) 62px 56px; }
+.rule-match { display: flex; align-items: center; gap: 8px; min-width: 0; }
+@container kat-workspace (max-width: 800px) {
+  .is-nodes { grid-template-columns: var(--lead) minmax(0, 1fr) 100px minmax(0, 1.1fr) 148px 62px; }
+  .is-rules { grid-template-columns: var(--lead) minmax(0, 1.4fr) 142px minmax(0, 1fr) 62px 48px; }
+  .is-cols > .col-src { display: none; }
+}
+
 .flow-row .row-actions {
   flex-wrap: nowrap;
   justify-content: flex-end;
@@ -3569,41 +3577,12 @@ time.row-s,
   flex-shrink: 0;
 }
 
-.conn-single .pb-tabs { min-width: 0; gap: 8px; }
-.conn-single .proc-group-toggle {
-  padding-inline: 10px;
-  gap: 6px;
-  font-size: var(--fs-meta);
-  color: var(--text-2);
-}
-.proc-group-toggle .ic { color: inherit; }
-.conn-single .proc-group-toggle.is-on { color: var(--down); background: var(--accent-soft); }
 @container kat-workspace (max-width: 800px) {
-  .conn-single .proc-group-toggle { width: var(--h-ctl); padding: 0; }
-  .proc-group-toggle span { display: none; }
-  .conn-single .pb-tabs > .seg > button { min-width: 78px; padding-inline: 8px; }
   .page-bar .pb-tabs > .seg > button { min-width: 74px; padding-inline: 9px; }
   .flow-row.has-time .flow-proc > :not(.ell) { display: none; }
   .flow-row.has-time .flow-proc { max-width: 56%; }
-  /* No free space between tabs and search: the hint waits at the end of the search field. */
-  .page-bar { position: relative; }
-  .page-bar:has(.conn-freeze-hint:not(:empty)) .search,
-  .pb-search:has(.resume-stream) > .search { padding-right: 88px; }
-  .conn-freeze-hint { position: absolute; z-index: 1; right: 160px; top: 6px; padding: 0 6px; background: var(--ground-chip); border-radius: var(--r-chip); }
   .cid-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cid-span { grid-column: auto; }
-}
-
-/* Hover-Freeze Restrained Indicator (Connections.tsx) */
-.conn-freeze-hint {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  white-space: nowrap;
 }
 
 /* Connection Stage Timing Breakdown (FlowDetail.tsx) */
@@ -4042,4 +4021,29 @@ time.row-s,
   .resource-content-list {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* A hairline between rows, starting under the text. It belongs to the row, so
+   virtual lists keep it while they replace their rows. */
+:is(.flow-row, .conn-proc-group-row, .kernel-log-row, .safe-log) { --text-x: 10px; position: relative; }
+.flow-row { --text-x: 54px; }
+.flow-row.is-nested { --text-x: 76px; }
+.flow-row.has-time { --text-x: 124px; }
+:is(.flow-row, .conn-proc-group-row, .kernel-log-row, .safe-log)::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0 var(--text-x);
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+:is(.conn-entry, .conn-log-entry).is-open > .flow-row::after,
+:is(.conn-entry, .conn-log-entry):last-child > .flow-row::after,
+:is(.flow-row, .kernel-log-row, .safe-log):last-child:not(:first-child)::after { opacity: 0; }
+:is(.flow-head:not(.is-nested), .conn-grid-head, .kernel-log-head, .safe-log-head)::after {
+  content: "";
+  position: absolute;
+  inset: auto -6px 0;
+  height: 1px;
+  background: var(--line-2);
 }

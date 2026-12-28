@@ -1038,6 +1038,9 @@ func (r *dnsUpstream) exchangeTLS(ctx context.Context, wire []byte) ([]byte, err
 	return r.exchangeFramed(ctx, tlsConn, "tls", wire)
 }
 
+// A UDP answer may be any size, yet almost all fit in a few hundred bytes.
+var dnsReadPool = sync.Pool{New: func() any { return new([maxDNSMessage + 1]byte) }}
+
 func (r *dnsUpstream) exchange(ctx context.Context, network string, wire []byte) ([]byte, error) {
 	c, e := r.connect(ctx, network)
 	if e != nil {
@@ -1057,11 +1060,12 @@ func (r *dnsUpstream) exchange(ctx context.Context, network string, wire []byte)
 		r.resolver.observeError(ctx, "dns_write", network, e, time.Time{})
 		return nil, errDNS
 	}
-	b := make([]byte, maxDNSMessage+1)
-	n, e := c.Read(b)
+	b := dnsReadPool.Get().(*[maxDNSMessage + 1]byte)
+	defer dnsReadPool.Put(b)
+	n, e := c.Read(b[:])
 	if e != nil || n > maxDNSMessage {
 		r.resolver.observeError(ctx, "dns_read", network, e, time.Time{})
 		return nil, errDNS
 	}
-	return b[:n], nil
+	return bytes.Clone(b[:n]), nil
 }

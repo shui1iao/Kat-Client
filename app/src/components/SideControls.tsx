@@ -1,9 +1,7 @@
-import { memo, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { memo, useState } from 'react';
 import { tip } from './Tooltip';
 import { Icon } from './Icon';
-import { Segmented, Switch } from './ui';
-import { measureDropdown, useDismissablePopup } from '../lib/floating';
+import { Segmented, Select, Switch } from './ui';
 import { MODE_LABEL, type Mode } from '../client/types';
 import { resolveGroupPath } from '../client/groupDisplay';
 import { tunControl, tunPhase } from '../client/tray';
@@ -128,25 +126,15 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   );
 });
 
-/** Proxy mode, always at the same place in the title bar; global mode adds its exit group to the left. */
-export const ModeControl = memo(function ModeControl({ c, onOpenGlobalGroup }: { c: Client; onOpenGlobalGroup?: (groupName?: string) => void }) {
+/** Proxy mode at the top of the sidebar; global mode adds its exit group below. */
+export const ModeControl = memo(function ModeControl({ c, collapsed = false, onOpenGlobalGroup }: { c: Client; collapsed?: boolean; onOpenGlobalGroup?: (groupName?: string) => void }) {
   const mode = c.status?.mode ?? c.source?.client.mode;
-  const running = c.status?.runtime.state === 'running';
-  const modes: Mode[] = ['rule', 'global', 'direct'];
   const [pending, setPending] = useState<Mode | null>(null);
-  const [menuPos, setMenuPos] = useState<ReturnType<typeof measureDropdown>>(null);
-  const pillRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-
   const shown = pending ?? mode;
   const saving = !!pending || c.doc.saving || c.busy.has('save');
   const locked = !c.connected || saving || c.doc.installing || c.doc.uncertain || c.appRestarting;
-  useEffect(() => {
-    if (locked || shown !== 'global') setMenuPos(null);
-  }, [locked, shown]);
   const pick = (m: Mode) => {
     if (mode === m || locked) return;
-    setMenuPos(null);
     setPending(m);
     void c.edit((d) => {
       d.client.mode = m;
@@ -159,87 +147,31 @@ export const ModeControl = memo(function ModeControl({ c, onOpenGlobalGroup }: {
     }, c.reportOperationError).finally(() => setPending(null));
   };
 
-  const groups = c.source?.kernel.groups ?? [];
-  const globalGroup = c.source?.client.global_group || groups[0]?.name;
-  const runningGroups = running ? c.status?.groups ?? [] : [];
-  const runtimeNodeNames = (c.status?.nodes ?? []).map((n) => n.name);
-  const groupNames = groups.map((g) => g.name);
-  const resolvedGlobalNode = globalGroup
-    ? resolveGroupPath(globalGroup, runningGroups, runtimeNodeNames, groupNames).node
-    : null;
-
-  useDismissablePopup(!!menuPos, pillRef, popRef, () => setMenuPos(null));
-
-  // Keyboard model of a listbox popup: focus enters the current option, arrows
-  // move, Home/End jump, Enter/Space choose (native button), Tab/Escape close.
-  useEffect(() => {
-    if (!menuPos) return;
-    const pop = popRef.current;
-    const target = pop?.querySelector<HTMLElement>('.kat-opt[aria-selected="true"]') ?? pop?.querySelector<HTMLElement>('.kat-opt');
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: 'nearest' });
-  }, [!!menuPos]);
-  const onPopKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = [...(popRef.current?.querySelectorAll<HTMLElement>('.kat-opt:not(:disabled)') ?? [])];
-    if (!items.length) return;
-    const i = items.indexOf(document.activeElement as HTMLElement);
-    const go = (n: number) => { e.preventDefault(); items[(n + items.length) % items.length].focus(); };
-    if (e.key === 'ArrowDown') go(i + 1);
-    else if (e.key === 'ArrowUp') go(i < 0 ? items.length - 1 : i - 1);
-    else if (e.key === 'Home') go(0);
-    else if (e.key === 'End') go(items.length - 1);
-    else if (e.key === 'Tab' || e.key === 'Escape') { e.preventDefault(); setMenuPos(null); pillRef.current?.focus({ preventScroll: true }); }
-  };
-
-  const toggleGlobalMenu = () => {
-    if (locked || menuPos || !pillRef.current) {
-      setMenuPos(null);
-      return;
-    }
-    setMenuPos(measureDropdown(pillRef.current, { gap: 6, margin: 10, minBelow: 220, minMaxH: 120, capMaxH: 300 }));
-  };
-
-  const selectGlobalGroup = (name: string) => {
-    if (locked || c.doc.saving) return;
-    setMenuPos(null);
-    pillRef.current?.focus({ preventScroll: true });
-    if (name === c.source?.client.global_group) return;
-    void c.edit((d) => {
-      d.client.global_group = name;
-    }, c.reportOperationError);
-  };
+  if (collapsed) {
+    const label = '代理模式：' + (shown ? MODE_LABEL[shown] : '未连接');
+    return (
+      <div className="side-rail-controls rail-mode">
+        <Select
+          className="rail-btn"
+          trigger={shown ? MODE_LABEL[shown].slice(0, 1) : '—'}
+          ariaLabel={label}
+          tipText={label}
+          beside
+          live={false}
+          disabled={locked}
+          value={shown ?? 'rule'}
+          onChange={pick}
+          options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m] }))}
+        />
+        {shown === 'global' && <GlobalGroup c={c} locked={locked} onOpen={onOpenGlobalGroup} collapsed />}
+      </div>
+    );
+  }
 
   return (
     <div className="mode-control">
-      {shown === 'global' && (
-        <button
-          ref={pillRef}
-          type="button"
-          className={'global-group-pill' + (menuPos ? ' is-open' : '')}
-          aria-haspopup="listbox"
-          aria-expanded={!!menuPos}
-          disabled={locked}
-          onClick={toggleGlobalMenu}
-          onKeyDown={(e) => {
-            if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !menuPos) {
-              e.preventDefault();
-              toggleGlobalMenu();
-            }
-          }}
-          {...tip(
-            globalGroup
-              ? `全局出口：${c.label(globalGroup)}${resolvedGlobalNode ? ' → ' + c.label(resolvedGlobalNode) : ''}`
-              : '选择全局策略组',
-          )}
-        >
-          <span className="global-pill-label">
-            {globalGroup ? c.label(globalGroup) : '选择策略组'}
-            {resolvedGlobalNode && resolvedGlobalNode !== globalGroup ? ` · ${c.label(resolvedGlobalNode)}` : ''}
-          </span>
-          <Icon name="chevDown" size={12} />
-        </button>
-      )}
       <Segmented
+        block
         role="radiogroup"
         ariaLabel="代理模式"
         className="mode-seg"
@@ -247,63 +179,48 @@ export const ModeControl = memo(function ModeControl({ c, onOpenGlobalGroup }: {
         disabled={locked}
         value={shown}
         onChange={pick}
-        options={modes.map((m) => ({
+        options={MODES.map((m) => ({
           value: m,
           label: MODE_LABEL[m],
           checked: mode === m,
           itemProps: { 'data-mode': m },
         }))}
       />
-      {shown === 'global' && !locked &&
-        menuPos &&
-        createPortal(
-          <div
-            ref={popRef}
-            className={'kat-pop global-pop' + (menuPos.up ? ' up' : '')}
-            role="listbox"
-            aria-label="全局策略组"
-            onKeyDown={onPopKey}
-            style={{ left: menuPos.left, top: menuPos.top, bottom: menuPos.bottom, width: menuPos.width, minWidth: menuPos.width, maxHeight: menuPos.maxHeight }}
-          >
-            {groups.map((g) => {
-              const cur = g.name === globalGroup;
-              const leaf = resolveGroupPath(g.name, runningGroups, runtimeNodeNames, groupNames).node;
-              return (
-                <button
-                  key={g.name}
-                  type="button"
-                  role="option"
-                  aria-selected={cur}
-                  className={'kat-opt' + (cur ? ' cur' : '')}
-                  onClick={() => selectGlobalGroup(g.name)}
-                  {...tip(c.label(g.name) + (leaf ? ' → ' + c.label(leaf) : ''), true)}
-                >
-                  <span className="global-opt-copy">
-                    <b>{c.label(g.name)}</b>
-                    {leaf && <em>{c.label(leaf)}</em>}
-                  </span>
-                </button>
-              );
-            })}
-            {onOpenGlobalGroup && (
-              <>
-                <div className="kat-pop-sep" />
-                <button
-                  type="button"
-                  className="kat-opt global-opt-more"
-                  onClick={() => {
-                    setMenuPos(null);
-                    onOpenGlobalGroup(globalGroup);
-                  }}
-                >
-                  <span>在策略组中切换节点…</span>
-                  <Icon name="chevRight" size={13} />
-                </button>
-              </>
-            )}
-          </div>,
-          document.body,
-        )}
+      {shown === 'global' && <GlobalGroup c={c} locked={locked} onOpen={onOpenGlobalGroup} />}
     </div>
   );
 });
+
+const MODES: Mode[] = ['rule', 'global', 'direct'];
+
+function GlobalGroup({ c, locked, onOpen, collapsed = false }: { c: Client; locked: boolean; onOpen?: (groupName?: string) => void; collapsed?: boolean }) {
+  const groups = c.source?.kernel.groups ?? [];
+  const current = c.source?.client.global_group || groups[0]?.name;
+  const running = c.status?.runtime.state === 'running' ? c.status.groups ?? [] : [];
+  const nodeNames = (c.status?.nodes ?? []).map((n) => n.name);
+  const groupNames = groups.map((g) => g.name);
+  const leaf = (name: string) => {
+    const node = resolveGroupPath(name, running, nodeNames, groupNames).node;
+    return node && node !== name ? c.label(node) : null;
+  };
+  return (
+    <Select
+      {...(collapsed && { className: 'rail-btn', trigger: <Icon name="policies" size={17} />, tipText: `全局策略组：${current ? c.label(current) : '未选择'}`, beside: true })}
+      ariaLabel="全局策略组"
+      placeholder="选择策略组"
+      live={false}
+      disabled={locked}
+      value={current ?? ''}
+      onChange={(name) => {
+        if (locked || name === c.source?.client.global_group) return;
+        void c.edit((d) => {
+          d.client.global_group = name;
+        }, c.reportOperationError);
+      }}
+      options={[
+        ...groups.map((g) => ({ value: g.name, label: c.label(g.name), hint: () => leaf(g.name) })),
+        ...(onOpen ? [{ value: '\0open', label: '在策略组中切换节点…', action: () => onOpen(current) }] : []),
+      ]}
+    />
+  );
+}

@@ -10,7 +10,6 @@ import (
 	"net"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -43,7 +42,7 @@ func (g *autoGroup) hedgeAfterLocked(i int, now time.Time) time.Duration {
 	return msDur(min(1500, max(300, max(1.5*mean, mean+2*dev))))
 }
 func ignoredFailure(ctx context.Context, err error) bool {
-	return errors.Is(err, errProbeDependencyUnready) || errors.Is(err, outbound.ErrRejected) || errors.Is(err, direct.ErrBlocked) || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.EHOSTUNREACH)
+	return errors.Is(err, errProbeDependencyUnready) || errors.Is(err, outbound.ErrRejected) || errors.Is(err, direct.ErrBlocked) || ctx.Err() != nil || errors.Is(err, context.Canceled) || isNetUnavailable(err)
 }
 func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, error) {
 	if e := ctx.Err(); e != nil {

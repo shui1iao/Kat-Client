@@ -1,7 +1,7 @@
+import { IconButton } from './ui';
 import { metric } from './metric';
 import { useState } from 'react';
 import { tip } from './Tooltip';
-import { Icon } from './Icon';
 import { KState } from './labels';
 import { Modal } from './Editors';
 import { intervalLabel, routeLabel, subscriptionUsage } from '../client/subscription';
@@ -57,7 +57,7 @@ export function SubscriptionCard({
           {!active && (
             <button
               type="button"
-              className="btn sm"
+              className="btn xs"
               disabled={!editable || busy}
               onClick={() => void c.selectSubscription(s.id)}
             >
@@ -65,82 +65,13 @@ export function SubscriptionCard({
             </button>
           )}
           {view && (
-            <button
-              type="button"
-              className="ib"
-              {...tip('查看订阅文件')}
-              aria-label="查看订阅文件"
-              disabled={!c.connected}
-              onClick={view}
-            >
-              <Icon name="doc" size={14} />
-            </button>
+            <IconButton icon="doc" label="查看订阅文件" disabled={!c.connected} onClick={view} />
           )}
-          <button
-            type="button"
-            className={'ib' + (busy ? ' spin' : '')}
-            {...tip('更新订阅')}
-            aria-label="更新订阅"
-            disabled={!editable || busy}
-            onClick={update}
-          >
-            <Icon name="refresh" size={14} />
-          </button>
-          <button
-            type="button"
-            className="ib"
-            {...tip('编辑订阅')}
-            aria-label="编辑订阅"
-            disabled={!editable || busy}
-            onClick={edit}
-          >
-            <Icon name="edit" size={14} />
-          </button>
+          <IconButton icon="refresh" label="更新订阅" spin={busy} disabled={!editable || busy} onClick={update} />
+          <IconButton icon="edit" label="编辑订阅" disabled={!editable || busy} onClick={edit} />
         </div>
       </header>
-      {usage ? (
-        <div className="sub-usage">
-          <div
-            className="sub-usage-summary num"
-            {...tip(
-              `已用 ${showBytes(usage.used)}${usage.total ? ' / ' + showBytes(usage.total) : ''}${
-                s.userinfo?.expire ? ' · 到期 ' + dateStr(s.userinfo.expire * 1000) : ''
-              }`,
-              true,
-            )}
-          >
-            <span>
-              {usageValue(usage.used)}
-              {usage.total ? <> / {usageValue(usage.total)}</> : ''}
-            </span>
-            {expiry}
-          </div>
-          {usage.percent !== undefined && (
-            <div
-              className="sub-usage-track"
-              role="progressbar"
-              aria-label="订阅流量用量"
-              aria-valuenow={Math.min(100, Math.round(usage.percent))}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <i
-                className={usage.tone === 'bad' ? 'usage-bad' : usage.tone === 'warn' ? 'usage-warn' : 'usage-normal'}
-                style={{ width: Math.min(100, usage.percent) + '%' }}
-              />
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="sub-usage">
-          <div className="sub-usage-summary">
-            <span>{s.url ? (s.auto_update === false ? '手动同步' : intervalLabel(s.interval)) : '本地导入快照'}</span>
-            <span>{routeLabel(s.last_route)}</span>
-          </div>
-        </div>
-      )}
-
-      <footer className="sub-card-footer">
+      <div className="sub-counts">
         <span className="sub-node-count num" role="group" aria-label={`${nodes} 个节点，${groups} 组，${rules} 规则`} {...tip(`${groups} 组 · ${rules} 规则`)}><b>{nodes}</b> 个节点</span>
         <div
           className="sub-status"
@@ -169,7 +100,48 @@ export function SubscriptionCard({
             {invalids.length} 条覆盖失效
           </button>
         ) : null}
-      </footer>
+      </div>
+      {usage ? (
+        <div className="sub-usage">
+          {usage.percent !== undefined && (
+            <div
+              className="sub-usage-track"
+              role="progressbar"
+              aria-label="订阅流量用量"
+              aria-valuenow={Math.min(100, Math.round(usage.percent))}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <i
+                className={usage.tone === 'bad' ? 'usage-bad' : usage.tone === 'warn' ? 'usage-warn' : 'usage-normal'}
+                style={{ width: Math.min(100, usage.percent) + '%' }}
+              />
+            </div>
+          )}
+          <div
+            className="sub-usage-summary num"
+            {...tip(
+              `已用 ${showBytes(usage.used)}${usage.total ? ' / ' + showBytes(usage.total) : ''}${
+                s.userinfo?.expire ? ' · 到期 ' + dateStr(s.userinfo.expire * 1000) : ''
+              }`,
+              true,
+            )}
+          >
+            <span>
+              {usageValue(usage.used)}
+              {usage.total ? <> / {usageValue(usage.total)}</> : ''}
+            </span>
+            {expiry}
+          </div>
+        </div>
+      ) : (
+        <div className="sub-usage">
+          <div className="sub-usage-summary">
+            <span>{s.url ? (s.auto_update === false ? '手动同步' : intervalLabel(s.interval)) : '本地导入快照'}</span>
+            <span>{routeLabel(s.last_route)}</span>
+          </div>
+        </div>
+      )}
 
       {invalid && (
         <Modal className="overlay-list-modal" title="失效的本地修改" close={() => setInvalid(false)}>

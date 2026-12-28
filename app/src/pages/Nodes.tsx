@@ -3,14 +3,14 @@ import { useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { bareName, isoToFlag, regionOf } from '../lib/region';
-import { protocolInfo } from '../components/ProtocolTag';
+import { protocolInfo, ProtocolTag } from '../components/ProtocolTag';
 import { tip } from '../components/Tooltip';
 import { copyNodeName, nodeRows } from '../client/nodeRows';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, SettingSwitch, StableText } from '../components/ui';
-import { MenuField, PageBar } from '../components/PageBar';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, StableText, IconButton } from '../components/ui';
+import { BarTool, PageBar, filterClass } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle, Secret } from '../components/Editors';
@@ -105,7 +105,7 @@ export function Nodes({ c }: { c: Client }) {
       (n) => runtimeByName.get(n.name)?.probe_ms,
     );
   }, [rows, hideUnavailable, runtimeByName, protectedNames, needle, label, sort]);
-  const vNodes = useVirtualRows(nodeScrollRef, nodes.length, 52);
+  const vNodes = useVirtualRows(nodeScrollRef, nodes.length, 44);
   const makeCopyName = (orig: string) => copyNodeName(orig, existingNames);
   const editable = c.connected && !c.doc.saving;
   const canImport = editable && !c.busy.has('subscription:new');
@@ -124,72 +124,26 @@ export function Nodes({ c }: { c: Client }) {
 
   return (
     <div className="nodes-page">
-      <PageBar
-        tabs={
-          <>
-            <button type="button" className="btn subscriptions-toggle" aria-expanded={expanded && subscriptionCount > 0}
-              disabled={!subscriptionCount} aria-controls="subscriptions" onClick={() => setExpanded(v => !v)}>
-              订阅 {subscriptionCount}
-              <Icon name="chevDown" size={15} />
-            </button>
-            <button type="button" className="btn" aria-haspopup="dialog" disabled={!canImport} onClick={addSubscription}>
-              <Icon name="plus" size={14} />
-              添加订阅
-            </button>
-            <span className="card-note num">节点 {rows.length}</span>
-          </>
-        }
-        search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" />}
-        filtered={hideUnavailable || sort !== 'config'}
-        menu={
-          <>
-            <MenuField label="排序">
-              <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="节点显示排序" />
-            </MenuField>
-            <MenuField label="隐藏不可用">
-              <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
-            </MenuField>
-            <button
-              type="button"
-              className={'btn' + (c.probeAllProgress ? ' spin' : '')}
-              aria-label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : undefined}
-              disabled={
-                c.status?.runtime.state !== 'running' ||
-                !!c.probeAllProgress ||
-                [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
-              }
-              onClick={() => void c.probeAll()}
-            >
-              <Icon name={c.probeAllProgress ? 'refresh' : 'bolt'} size={16} />
-              <StableText
-                current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
-                items={['全部测速', '999/999']}
-              />
-            </button>
-            <button
-              type="button"
-              className="btn"
+      <section className="subs-card" aria-label="订阅">
+        <header className="card-h">
+          <button type="button" className="subscriptions-toggle" aria-expanded={expanded && subscriptionCount > 0}
+            disabled={!subscriptionCount} aria-controls="subscriptions" onClick={() => setExpanded(v => !v)}>
+            <h3>订阅</h3>
+            <span className="card-note num">{subscriptionCount}</span>
+            <Icon name="chevDown" size={15} />
+          </button>
+          <div className="card-x pb-group">
+            <BarTool
+              icon="refresh"
+              label="更新全部订阅"
+              text="全部更新"
               disabled={!editable || !subs.length || [...c.busy].some((k) => k.startsWith('subscription:'))}
               onClick={() => void c.updateAllSubscriptions()}
-            >
-              <Icon name="refresh" size={14} />
-              更新全部订阅
-            </button>
-          </>
-        }
-        action={
-          <button
-            type="button"
-            className="btn primary"
-            disabled={!editable}
-            onClick={() => setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })}
-          >
-            <Icon name="plus" size={14} />
-            添加节点
-          </button>
-        }
-      />
-      <section aria-label="订阅" className={'pc-reveal subscriptions-reveal' + (expanded ? ' open' : '')} id="subscriptions" inert={!expanded}>
+            />
+            <BarTool icon="plus" label="添加订阅" text="添加订阅" aria-haspopup="dialog" disabled={!canImport} onClick={addSubscription} />
+          </div>
+        </header>
+        <div className={'pc-reveal subscriptions-reveal' + (expanded ? ' open' : '')} id="subscriptions" inert={!expanded}>
         <div className="pc-reveal-inner">
           <div className="subs-strip">
             {subs.map((s) => (
@@ -227,27 +181,65 @@ export function Nodes({ c }: { c: Client }) {
                   >
                     重试转换
                   </button>
-                  <button
-                    type="button"
-                    className="ib danger"
-                    {...tip('删除待转换订阅')}
-                    aria-label="删除待转换订阅"
+                  <IconButton
+                    icon="trash"
+                    label="删除待转换订阅"
+                    danger
                     disabled={!editable}
                     onClick={() => setDeleting({ kind: 'providers', name: p.name })}
-                  >
-                    <Icon name="trash" size={14} />
-                  </button>
+                  />
                 </div>
               </section>
             ))}
           </div>
         </div>
+        </div>
       </section>
       <section className="card table-card nodes-panel" aria-label="节点列表">
+        <PageBar
+          tabs={<h3 className="pb-title">节点 <span className="num">{rows.length}</span></h3>}
+          search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索节点" />}
+          filters={
+            <>
+              <DisplaySortSelect className={filterClass(sort !== 'config')} value={sort} onChange={setSort} ariaLabel="节点显示排序" />
+              <BarTool icon="eyeOff" label="隐藏不可用" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
+              <BarTool
+                icon={c.probeAllProgress ? 'refresh' : 'bolt'}
+                spin={!!c.probeAllProgress}
+                label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
+                text={
+                  <StableText
+                    current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '测速'}
+                    items={['测速', '99/99']}
+                  />
+                }
+                disabled={
+                  c.status?.runtime.state !== 'running' ||
+                  !!c.probeAllProgress ||
+                  [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
+                }
+                onClick={() => void c.probeAll()}
+              />
+            </>
+          }
+          action={
+            <button
+              type="button"
+              className="btn primary"
+              disabled={!editable}
+              onClick={() => setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })}
+            >
+              <Icon name="plus" size={14} />
+              添加节点
+            </button>
+          }
+        />
         <div className="node-table-scroll" ref={nodeScrollRef}>
-          <div className="flow-head has-acts">
-            <span className="flow-subject">名称 · 协议</span>
-            <span>地址 · 来源</span>
+          <div className="flow-head is-cols is-nodes">
+            <span className="flow-subject">名称</span>
+            <span>协议</span>
+            <span>地址</span>
+            <span className="col-src">来源</span>
             <span />
             <span className="r">延迟</span>
           </div>
@@ -261,7 +253,7 @@ export function Nodes({ c }: { c: Client }) {
             const interruption = c.nodeProbeFeedback?.(n.name, runtime?.probe_at);
             const busy = c.nodeProbing(n.name);
             return (
-              <div key={n.name} className="row flow-row has-acts" data-node={n.name}>
+              <div key={n.name} className="row flow-row is-cols is-nodes" data-node={n.name}>
                 {region ? (
                   <span className="lead is-flag">{isoToFlag(region.iso)}</span>
                 ) : (
@@ -269,38 +261,22 @@ export function Nodes({ c }: { c: Client }) {
                     <Icon name="nodes" size={17} />
                   </span>
                 )}
-                <span className="row-text">
-                  <span className="row-t" {...tip(c.label(n.name), true)}>{region ? bareName(c.label(n.name)) : c.label(n.name)}</span>
-                  <span className="row-s">{protocolInfo(n.type).label}</span>
-                </span>
-                <span className="row-text">
-                  <span className="row-t num" {...tip(n.address ?? '—', true)}>{n.address ?? '—'}</span>
-                  <span className="row-s">{n.source ?? '—'}</span>
-                </span>
+                <span className="row-t" {...tip(c.label(n.name), true)}>{region ? bareName(c.label(n.name)) : c.label(n.name)}</span>
+                <ProtocolTag type={n.type} />
+                <span className="row-s num" {...tip(n.address ?? '—', true)}>{n.address ?? '—'}</span>
+                <span className="row-s col-src" {...tip(n.source ?? '—', true)}>{n.source ?? '—'}</span>
                 <div className="row-actions">
                   {manual && (
-                    <button
-                      type="button"
-                      className="ib"
-                      {...tip('编辑节点')}
-                      disabled={!editable}
-                      onClick={() => setNode({ value: manual, previous: n.name })}
-                      aria-label="编辑节点"
-                    >
-                      <Icon name="edit" size={14} />
-                    </button>
+                    <IconButton icon="edit" label="编辑节点" disabled={!editable} onClick={() => setNode({ value: manual, previous: n.name })} />
                   )}
                   {manual && (
-                    <button
-                      type="button"
-                      className="ib danger"
-                      {...tip('删除节点')}
+                    <IconButton
+                      icon="trash"
+                      label="删除节点"
+                      danger
                       disabled={!editable}
                       onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
-                      aria-label="删除节点"
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
+                    />
                   )}
                   {/* Every node keeps the same columns, shareable or not. */}
                   {shareUri ? (
@@ -315,27 +291,21 @@ export function Nodes({ c }: { c: Client }) {
                     <span className="ib" aria-hidden="true" />
                   )}
                   {copy && (
-                    <button
-                      type="button"
-                      className="ib"
-                      {...tip('复制为手动节点')}
+                    <IconButton
+                      icon="copy"
+                      label="复制节点"
+                      hint="复制为手动节点"
                       disabled={!editable}
                       onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
-                      aria-label="复制节点"
-                    >
-                      <Icon name="copy" size={14} />
-                    </button>
+                    />
                   )}
-                  <button
-                    type="button"
-                    className={'ib' + (busy ? ' spin' : '')}
-                    {...tip('节点测速')}
+                  <IconButton
+                    icon="bolt"
+                    label="节点测速"
+                    spin={busy}
                     disabled={c.status?.runtime.state !== 'running' || busy || !!c.probeAllProgress}
                     onClick={() => void c.probe('node', n.name)}
-                    aria-label="节点测速"
-                  >
-                    <Icon name="bolt" size={14} />
-                  </button>
+                  />
                 </div>
                 <span
                   {...tip(interruption ? interruption + (runtime?.probe_at ? ' · 上次 ' + probeLabel(runtime.probe_ms, runtime.probe_error) + ' · ' + probeTime(runtime.probe_at) : '') : runtime?.probe_at ? '最近测速 ' + probeTime(runtime.probe_at) : '最近测速 —')}

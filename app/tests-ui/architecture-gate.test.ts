@@ -106,7 +106,7 @@ test('CSS tokens, selectors, classes and !important stay 100% deduplicated and w
   assert.deepEqual(dupSelectors, [], 'duplicate top-level CSS selectors');
 
   // 3. Every .class in CSS (including @media / @container) matches TSX or approved dynamic prefix
-  const dynamicAllowed = new Set(['lat-ok', 'lat-mid', 'lat-off', 'seg-sm', 'si-openai', 'si-gemini', 'si-netflix']);
+  const dynamicAllowed = new Set(['lat-ok', 'lat-mid', 'lat-off', 'seg-sm', 'si-openai', 'si-gemini', 'si-netflix', 'page-settings']);
   const orphanCssClasses: string[] = [];
   for (const cp of cssFiles) {
     let txt = stripComments(readFileSync(cp, 'utf8'));
@@ -132,6 +132,7 @@ test('single-primitive UI invariants: zero native title=, explicit button type=,
   const nativeTitles: string[] = [];
   const untypedButtons: string[] = [];
   const handRolledModals: string[] = [];
+  const handRolledControls: string[] = [];
   const handRolledSearches: string[] = [];
 
   for (const p of tsxFiles) {
@@ -142,11 +143,15 @@ test('single-primitive UI invariants: zero native title=, explicit button type=,
       if (!m[1].includes('type=')) untypedButtons.push(rel);
     }
     if (rel !== 'components/Editors.tsx' && txt.includes('modal-mask')) handRolledModals.push(rel);
+    // Icon buttons, toolbar tools and option lists exist once.
+    if (rel !== 'components/ui.tsx' && /<button(?:(?!<\/button>)[\s\S])*?className=\{?["'`]ib\b|\srole="listbox"/.test(txt)) handRolledControls.push(rel);
+    if (rel !== 'components/PageBar.tsx' && /className=\{?["'`]btn pb-tool/.test(txt)) handRolledControls.push(rel);
     if (rel !== 'components/ui.tsx' && /<label[^>]*className=.*?\bsearch\b/.test(txt)) handRolledSearches.push(rel);
   }
 
   assert.deepEqual(nativeTitles, [], 'native DOM title= attributes');
   assert.deepEqual(untypedButtons, [], 'buttons missing explicit type=');
+  assert.deepEqual(handRolledControls, [], 'hand-rolled icon buttons, tools or lists');
   assert.deepEqual(handRolledModals, [], 'hand-rolled .modal-mask outside Editors.tsx');
   assert.deepEqual(handRolledSearches, [], 'hand-rolled .search outside ui.tsx');
 

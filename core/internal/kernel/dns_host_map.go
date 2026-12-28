@@ -317,11 +317,14 @@ func (m *dnsHostMap) lookupScoped(ip netip.Addr, expectedGen, expectedNetEpoch u
 		return "", false
 	}
 	expected := dnsHostScope{genID: expectedGen, netEpoch: expectedNetEpoch, rev: rev}
-	if e.scope != expected || !e.expires.After(now) {
+	// A reader from a retired generation or network must not remove the
+	// mapping its successor just recorded. Only expiry makes it garbage.
+	if e.scope != expected && e.expires.After(now) {
+		return "", false
+	}
+	if !e.expires.After(now) {
 		m.mu.Lock()
-		curRev := m.rev
-		curExpected := dnsHostScope{genID: expectedGen, netEpoch: expectedNetEpoch, rev: curRev}
-		if cur, exists := m.entries[ip]; exists && (cur.scope != curExpected || !cur.expires.After(now)) {
+		if cur, exists := m.entries[ip]; exists && !cur.expires.After(now) {
 			delete(m.entries, ip)
 		}
 		m.mu.Unlock()

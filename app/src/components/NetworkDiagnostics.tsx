@@ -1,9 +1,8 @@
 import { metric } from './metric';
 import { useEffect, useRef, useState } from 'react';
 import { ServiceIcon } from './ServiceIcon';
-import { Empty, Segmented, Swap } from './ui';
+import { Empty, Segmented, Swap, IconButton } from './ui';
 import { createPortal } from 'react-dom';
-import { Icon } from './Icon';
 import { KState } from './labels';
 import { FlowExitCell } from './FlowCells';
 import { latencyTone } from '../lib/format';
@@ -138,27 +137,16 @@ export function NetworkDiagnostics({ c, tools, state }: {
         createPortal(
             <div className="diag-tools">
               {kind === 'connectivity' && (
-                <button
-                  type="button"
-                  className="ib"
-                  aria-label="添加网址"
-                  disabled={urls.length >= 16 || c.busy.has('preferences')}
-                  onClick={() => setAdding(true)}
-                  {...tip('添加网址')}
-                >
-                  <Icon name="plus" size={14} />
-                </button>
+                <IconButton icon="plus" label="添加网址" disabled={urls.length >= 16 || c.busy.has('preferences')} onClick={() => setAdding(true)} />
               )}
-              <button
-                type="button"
-                className={'ib' + (busy === kind ? ' spin' : '')}
-                aria-label="检测"
+              <IconButton
+                icon="refresh"
+                label="检测"
+                hint={`开始检测 · ${lastAt}`}
+                spin={busy === kind}
                 disabled={!running || !!busy || c.busy.has('diagnostics')}
                 onClick={() => void detect(kind)}
-                {...tip(`开始检测 · ${lastAt}`)}
-              >
-                <Icon name="refresh" size={14} />
-              </button>
+              />
               <Segmented
                 size="sm"
                 ariaLabel="检测项目"
@@ -213,14 +201,13 @@ export function NetworkDiagnostics({ c, tools, state }: {
                     <div className="diagnostic-target">
                       <span>{x.name}</span>
                       {x.name === x.url && urls.includes(x.url ?? '') && (
-                        <button
-                          type="button"
-                          className="ib ib-xs danger"
-                          aria-label={'移除网址 ' + x.name}
+                        <IconButton
+                          icon="x"
+                          label={'移除网址 ' + x.name}
+                          xs
+                          danger
                           onClick={() => void c.setPreferences({ diagnostic_urls: urls.filter((v) => v !== x.url) })}
-                        >
-                          <Icon name="x" size={12} />
-                        </button>
+                        />
                       )}
                     </div>
                     <FlowExitCell chain={(x.chain ?? []).map(c.label)} />

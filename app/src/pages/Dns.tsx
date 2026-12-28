@@ -7,10 +7,10 @@ import { canClearDnsCache, useClearDnsCache } from '../client/dnsCacheAction';
 import { useSeqLogStream } from '../client/seqLogStream';
 import { useClipboardCopy } from '../lib/clipboard';
 import { useVirtualRows } from '../lib/virtualRows';
-import { MenuField, PageBar } from '../components/PageBar';
+import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
 import { NetworkSettings } from '../components/NetworkSettings';
 import { Icon } from '../components/Icon';
-import { CopyButton, Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
+import { CopyButton, Empty, SearchInput, Segmented, Select, StableText, Swap } from '../components/ui';
 import { KState, KTag } from '../components/labels';
 import { tip } from '../components/Tooltip';
 import { core } from '../client/ipc';
@@ -27,7 +27,7 @@ const KEEP = 2000;
 export type DnsTab = 'recent' | 'cache' | 'settings';
 
 const RECENT_PILLS: { value: string; label: string }[] = [
-  { value: 'all', label: '全部' },
+  { value: 'all', label: '全部结果' },
   { value: 'cached', label: '缓存' },
   { value: 'upstream', label: '上游' },
   { value: 'failed', label: '失败' },
@@ -213,69 +213,60 @@ export function Dns({
 
   return (
     <div className="dns-page">
-      <PageBar
-        tabs={
-          <Segmented
-            value={activeTab}
-            onChange={switchTab}
-            options={[
-              { value: 'recent', label: '最近解析' },
-              { value: 'cache', label: '解析缓存' },
-              { value: 'settings', label: 'DNS 设置' },
-            ]}
-          />
-        }
-        search={
-          activeTab === 'recent' ? (
-            <SearchInput value={recentQ} onChange={setRecentQ} ariaLabel="搜索最近解析" />
-          ) : activeTab === 'cache' ? (
-            <SearchInput value={cacheQ} onChange={setCacheQ} ariaLabel="搜索解析缓存" />
-          ) : undefined
-        }
-        resume={activeTab === 'recent' && paused ? toggleRecentPause : undefined}
-        filtered={activeTab === 'recent' && filter !== 'all'}
-        menu={
-          activeTab === 'recent' ? (
-            <>
-              <MenuField label="结果">
-                <Select ariaLabel="解析筛选" value={filter} onChange={setFilter} options={RECENT_PILLS} />
-              </MenuField>
-              <MenuField label="暂停刷新">
-                <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={toggleRecentPause} />
-              </MenuField>
-              <button type="button" className="btn" disabled={!entries.length} onClick={clearRecent}>
-                <Icon name="trash" size={16} />
-                清空记录
-              </button>
-            </>
-          ) : undefined
-        }
-        action={
-          activeTab === 'recent' ? (
-            <button
-              ref={queryBtnRef}
-              type="button"
-              className="btn primary"
-              disabled={!running}
-              aria-pressed={queryOpen}
-              onClick={() => setQueryOpen((v) => !v)}
-            >
-              <Icon name="bolt" size={14} />
-              解析
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn"
-              disabled={!canClearDnsCache(running, c.busy)}
-              onClick={() => void clearAllCache()}
-            >
-              {cleared !== null ? `已清除 ${cleared}` : '清除缓存'}
-            </button>
-          )
-        }
-      />
       <section ref={dnsCardRef} className="card table-card dns-table-card">
+        <PageBar
+          tabs={
+            <Segmented
+              value={activeTab}
+              onChange={switchTab}
+              options={[
+                { value: 'recent', label: '最近解析' },
+                { value: 'cache', label: '解析缓存' },
+                { value: 'settings', label: 'DNS 设置' },
+              ]}
+            />
+          }
+          search={
+            activeTab === 'recent' ? (
+              <SearchInput value={recentQ} onChange={setRecentQ} ariaLabel="搜索最近解析" />
+            ) : activeTab === 'cache' ? (
+              <SearchInput value={cacheQ} onChange={setCacheQ} ariaLabel="搜索解析缓存" />
+            ) : undefined
+          }
+          filters={
+            activeTab === 'recent' ? (
+              <>
+                <Select ariaLabel="解析筛选" className={filterClass(filter !== 'all')} value={filter} onChange={setFilter} options={RECENT_PILLS} />
+                <PauseTool paused={paused} onToggle={toggleRecentPause} />
+                <BarTool icon="trash" label="清空记录" disabled={!entries.length} onClick={clearRecent} />
+              </>
+            ) : undefined
+          }
+          action={
+            activeTab === 'recent' ? (
+              <button
+                ref={queryBtnRef}
+                type="button"
+                className="btn primary"
+                disabled={!running}
+                aria-pressed={queryOpen}
+                onClick={() => setQueryOpen((v) => !v)}
+              >
+                <Icon name="bolt" size={14} />
+                解析
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                disabled={!canClearDnsCache(running, c.busy)}
+                onClick={() => void clearAllCache()}
+              >
+                {cleared !== null ? `已清除 ${cleared}` : '清除缓存'}
+              </button>
+            )
+          }
+        />
         <Swap id={activeTab} order={['recent', 'cache', 'settings'].indexOf(activeTab)}>
         {activeTab === 'settings' && (
           <header className="card-h">

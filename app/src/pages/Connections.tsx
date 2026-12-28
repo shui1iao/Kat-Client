@@ -10,8 +10,8 @@ import { PolicyReveal } from '../components/PolicyReveal';
 import { Icon } from '../components/Icon';
 import { DomainIcon, ProcessIcon } from '../components/EntityIcons';
 import { LocalError, Modal } from '../components/Editors';
-import { MenuField, PageBar } from '../components/PageBar';
-import { Empty, SearchInput, Segmented, Select, SettingSwitch, StableText, Swap } from '../components/ui';
+import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
+import { Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton } from '../components/ui';
 import { captureCloseTargets } from '../client/normalize';
 import { confirmedClosures } from '../client/presentation';
 import { errorText } from '../lib/errors';
@@ -382,63 +382,43 @@ export function Connections({
 
   return (
     <div className="conn-single">
-      <PageBar
-        resume={paused ? () => setPaused(false) : undefined}
-        tabs={
-          <>
-            <Segmented
-              value={tab}
-              onChange={onTab}
-              options={[
-                {
-                  value: 'active',
-                  label: <StableText current={`活跃 ${data ? active.length : '—'}`}  items={['活跃 999']} />,
-                },
-                {
-                  value: 'closed',
-                  label: <StableText current={`已关闭 ${loadingClosed ? '—' : closed.length}`} items={['已关闭 999']} />,
-                },
-              ]}
-            />
-            <button
-              type="button"
-              className={'btn proc-group-toggle' + (groupByProc ? ' is-on' : '')}
-              role="switch"
-              aria-label="按进程分组"
-              aria-checked={groupByProc}
-              {...tip(groupByProc ? '取消按进程分组' : '按进程分组')}
-              onClick={() => {
-                if (!groupByProc) setProcess('*');
-                setGroupByProc(!groupByProc);
-              }}
-            >
-              <Icon name={groupByProc ? 'check' : 'layers'} size={16} />
-              <span>按进程分组</span>
-            </button>
-            {!paused && (
-              <span className="conn-freeze-hint" aria-live="polite">{hoverFrozen && '已暂停刷新'}</span>
-            )}
-          </>
-        }
-        search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />}
-        filtered={process !== '*' || paused}
-        menu={
-          <>
-            <MenuField label="进程">
+      <section className="card table-card conn-card">
+        <PageBar
+          tabs={
+            <>
+              <Segmented
+                value={tab}
+                onChange={onTab}
+                options={[
+                  {
+                    value: 'active',
+                    label: <StableText current={`活跃 ${data ? active.length : '—'}`}  items={['活跃 999']} />,
+                  },
+                  {
+                    value: 'closed',
+                    label: <StableText current={`已关闭 ${loadingClosed ? '—' : closed.length}`} items={['已关闭 999']} />,
+                  },
+                ]}
+              />
+            </>
+          }
+          search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />}
+          filters={
+            <>
               <Select
                 ariaLabel="进程筛选"
+                className={filterClass(!groupByProc && process !== '*')}
                 value={groupByProc ? '*' : process}
                 disabled={groupByProc}
                 onChange={(v) => setProcess(v)}
                 options={[
                   { value: '*', label: '全部进程' },
-                  ...processCounts(list).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
+                  ...(groupByProc ? [] : processCounts(list)).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
                 ]}
               />
-            </MenuField>
-            <MenuField label="排序">
               <Select
                 ariaLabel="连接排序"
+                className={filterClass(false)}
                 value={sortBy}
                 onChange={(v) => setSortBy(v as ConnSort)}
                 options={[
@@ -447,32 +427,40 @@ export function Connections({
                   { value: 'traffic', label: '按流量' },
                 ]}
               />
-            </MenuField>
-            <MenuField label="暂停刷新">
-              <SettingSwitch ariaLabel="暂停刷新" on={paused} locked={!data} onToggle={setPaused} />
-            </MenuField>
-          </>
-        }
-        action={
-          <button
-            type="button"
-            className="btn"
-            disabled={tab !== 'active' || !running || closing || !captureCloseTargets(closeReply, sorted)}
-            onClick={() => {
-              const captured = captureCloseTargets(closeReply, sorted);
-              if (!captured) return;
-              setConfirmation({
-                ...captured,
-                rowCount: sorted.length,
-                matched: !!needle || process !== '*',
-              });
-            }}
-          >
-            {tab === 'active' && (needle || process !== '*') ? `关闭 ${sorted.length} 个` : '关闭全部'}
-          </button>
-        }
-      />
-      <section className="card table-card conn-card">
+              <BarTool
+                icon="layers"
+                label="按进程分组"
+                hint={groupByProc ? '取消按进程分组' : '按进程分组'}
+                text="分组"
+                on={groupByProc}
+                className="proc-group-toggle"
+                onClick={() => {
+                  if (!groupByProc) setProcess('*');
+                  setGroupByProc(!groupByProc);
+                }}
+              />
+              <PauseTool paused={paused} held={hoverFrozen} disabled={!data} onToggle={() => setPaused(!paused)} />
+            </>
+          }
+          action={
+            <button
+              type="button"
+              className="btn"
+              disabled={tab !== 'active' || !running || closing || !captureCloseTargets(closeReply, sorted)}
+              onClick={() => {
+                const captured = captureCloseTargets(closeReply, sorted);
+                if (!captured) return;
+                setConfirmation({
+                  ...captured,
+                  rowCount: sorted.length,
+                  matched: !!needle || process !== '*',
+                });
+              }}
+            >
+              {tab === 'active' && (needle || process !== '*') ? `关闭 ${sorted.length} 个` : '关闭全部'}
+            </button>
+          }
+        />
         <Swap id={tab} order={tab === 'active' ? 0 : 1}>
 
         <LocalError text={error} inset raw />
@@ -542,12 +530,14 @@ export function Connections({
                       <span className="r num">{metric(showBytes(b.totalBytes))}</span>
                       {tab === 'active' && (
                         <span className="conn-proc-right">
-                          <button
-                            type="button"
-                            className="ib ib-xs danger row-more"
-                            aria-label={`断开 ${b.name} 的全部连接`}
+                          <IconButton
+                            icon="x"
+                            label={`断开 ${b.name} 的全部连接`}
+                            hint={`断开 ${b.name} (${b.items.length})`}
+                            xs
+                            danger
+                            className="row-more"
                             disabled={closing || !captureCloseTargets(closeReply, b.items)}
-                            {...tip(`断开 ${b.name} (${b.items.length})`)}
                             onClick={(ev) => {
                               ev.stopPropagation();
                               const captured = captureCloseTargets(closeReply, b.items);
@@ -559,9 +549,7 @@ export function Connections({
                                 matched: true,
                               });
                             }}
-                          >
-                            <Icon name="x" size={13} />
-                          </button>
+                          />
                         </span>
                       )}
                     </div>

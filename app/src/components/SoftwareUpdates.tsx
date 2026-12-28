@@ -7,7 +7,7 @@ import { host } from '../client/ipc';
 import { normalizeUpdateState } from '../client/normalize';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
-import { Card, SettingRow, Empty, SettingSwitch, StableText } from './ui';
+import { Card, SettingRow, Empty, SettingSwitch, StableText, IconButton } from './ui';
 import { Modal, LocalError } from './Editors';
 import { Icon } from './Icon';
 import { fullDateTimeStr, showBytes } from '../client/display';
@@ -514,19 +514,15 @@ export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController
           >
             查看更新内容
           </button>
-          <button type="button"
-            className="ib"
-            aria-label="前往软件更新设置"
+          <IconButton
+            icon="settings"
+            label="前往软件更新设置"
             onClick={() => {
               onOpen();
               void u.action('update_dismiss');
             }}
-          >
-            <Icon name="settings" size={13} />
-          </button>
-          <button type="button" className="ib" aria-label="关闭更新通知" onClick={() => void u.action('update_dismiss')}>
-            <Icon name="x" size={14} />
-          </button>
+          />
+          <IconButton icon="x" label="关闭更新通知" onClick={() => void u.action('update_dismiss')} />
         </div>,
         document.body,
       )}

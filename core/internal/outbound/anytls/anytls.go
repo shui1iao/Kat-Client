@@ -534,6 +534,7 @@ func (o *Outbound) release(s *session) {
 			gen := s.idleGen
 			s.idleTimer = time.AfterFunc(o.idleTimeout, func() { o.expire(s, gen) })
 			closing = o.trimIdleLocked()
+			o.notifyWarmLocked() // a returned session serves a waiter as well as a new one
 		}
 	}
 	o.mu.Unlock()

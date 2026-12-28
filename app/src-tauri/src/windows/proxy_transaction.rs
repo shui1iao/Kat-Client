@@ -195,7 +195,10 @@ fn restore_journal_locked(path:PathBuf,mut j:ProxyJournal)->Result<()>{
             continue;
         }
         j.changes[i].restored = true;
-        ownership::save(&path, &j)?;
+        // The checkpoint only saves work: restoring a connection twice is
+        // harmless, leaving the next one redirected is not. The journal goes
+        // away below once every connection is back.
+        let _ = ownership::save(&path, &j);
     }
     if let Some(e) = failure { return Err(e); }
     std::fs::remove_file(path).map_err(|e| Error::io("JOURNAL_REMOVE", &e))

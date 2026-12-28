@@ -152,7 +152,7 @@ try {
         ['overview-diag-conn', async () => { await p.getByRole('tab', { name: '检测', exact: true }).click(); await p.getByRole('tab', { name: '连通性', exact: true }).click(); }],
         ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP', exact: true }).click()],
         ['connections-active', async () => p.click('[data-page="connections"]')],
-        ['connections-grouped', async () => { await p.locator('.pb-tabs').getByRole('switch', { name: '按进程分组' }).click(); }],
+        ['connections-grouped', async () => { await p.locator('.pb-filter').getByRole('button', { name: '按进程分组' }).click(); }],
         ['connections-closed', async () => p.getByRole('tab', { name: /已关闭/ }).click()],
         ['dns-recent', async () => { await p.click('[data-page="dns"]'); await p.getByRole('tab', { name: '最近解析' }).click(); }],
         ['dns-cache', async () => p.getByRole('tab', { name: '解析缓存' }).click()],
@@ -185,23 +185,23 @@ try {
           }
           // 2. Window and mode keys share one height and the control radius.
           const keyRadius = '12px';
-          for (const b of document.querySelectorAll('.winbtns button, .mode-seg > button')) {
+          for (const b of document.querySelectorAll('.winbtns button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
-            const expectedWidth = b.closest('.mode-seg') ? 52 : 44;
+            const expectedWidth = 44;
             if (Math.round(r.width) !== expectedWidth || Math.round(r.height) !== 34 || rad !== keyRadius) {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }
           }
           // 3. One frame: every page bar slot keeps its place and size on every page
-          const slots = [...document.querySelectorAll('.page-bar, .pb-search, .pb-filter, .pb-action, .mode-seg')]
+          const slots = [...document.querySelectorAll('.winbtns, .mode-seg')]
             .map((el) => { const r = el.getBoundingClientRect(); return [el.classList[0] === 'seg' ? 'mode' : el.classList[0], [r.x, r.y, r.width, r.height].map(Math.round).join(',')]; });
           window.__slots ??= {};
           for (const [name, at] of slots) {
             window.__slots[name] ??= at;
             if (window.__slots[name] !== at) out.push(`${tag}: ${name} moved ${window.__slots[name]} -> ${at}`);
           }
-          for (const c of document.querySelectorAll('.page-bar .seg, .page-bar .search, .pb-square, .pb-action > .btn')) {
+          for (const c of document.querySelectorAll('.page-bar .seg, .page-bar .search, .pb-group > *, .pb-action > .btn')) {
             const h = Math.round(c.getBoundingClientRect().height);
             if (h !== 34) out.push(`${tag}: page bar ${c.className} height=${h}px != 34px`);
           }
@@ -220,16 +220,16 @@ try {
             const r = c.getBoundingClientRect();
             if (r.bottom > innerHeight - 11 || r.right > innerWidth - 11) out.push(`${tag}: panel ${c.className} ends at ${Math.round(r.right)},${Math.round(r.bottom)}`);
           }
-          // 5. Every list row is 52px
+          // 5. Two-line rows are 52px, one-line rows 44px
           for (const c of document.querySelectorAll('.content .row, .ac-row')) {
             const h = Math.round(c.getBoundingClientRect().height);
-            if (h !== 52) { out.push(`${tag}: row ${c.className} height=${h}px`); break; }
+            if (h !== (c.classList.contains('is-cols') ? 44 : 52)) { out.push(`${tag}: row ${c.className} height=${h}px`); break; }
           }
           return out;
         }, `${vp.name}/${th}/${stepName}`);
         failures.push(...stepIssues);
         if (stepName === 'connections-grouped') {
-          assert.equal(await p.locator('.proc-group-toggle').getAttribute('aria-checked'), 'true');
+          assert.equal(await p.locator('.proc-group-toggle').getAttribute('aria-pressed'), 'true');
           await p.waitForSelector('.conn-proc-group-grid');
           // Restore the initial state so the second theme exercises grouping too.
           await p.locator('.proc-group-toggle').click();

@@ -15,7 +15,7 @@ export function KTag({
   tipText?: string;
   className?: string;
 }) {
-  const cls = ['ktag', size ? 'ktag-' + size : '', color === 'var(--text-3)' && size === 'xs' ? 'is-neutral' : '', className]
+  const cls = ['ktag', size === 'xs' ? '' : 'is-boxed', color === 'var(--text-3)' && size === 'xs' ? 'is-neutral' : '', className]
     .filter(Boolean)
     .join(' ');
   return (

@@ -53,7 +53,7 @@ type tunNATSession struct {
 	metaShared  bool
 	metaPeer    netip.AddrPort
 	metaUnvis   bool
-	last        udpActivity
+	last        activityClock
 	closed      atomic.Bool
 	closeOnce   sync.Once
 	replyMu     sync.Mutex // serializes revocation with one non-waiting device submission

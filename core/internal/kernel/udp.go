@@ -60,7 +60,7 @@ type udpAssociation struct {
 	outbound4, outbound6, native *net.UDPConn
 	rawNative                    syscall.RawConn
 	v6Native                     bool
-	activity                     udpActivity
+	activity                     activityClock
 	receivedDatagram             atomic.Bool
 	queuedBytes                  atomic.Int64
 	outputMu                     sync.Mutex
@@ -757,14 +757,14 @@ func (a *udpAssociation) acceptReturn(src netip.AddrPort, n int, now time.Time, 
 
 // Keep only elapsed nanoseconds, never Unix time. Send and return workers
 // can finish out of order; neither may move the last activity backwards.
-var udpClockStart = time.Now()
+var activityStart = time.Now()
 
-type udpActivity struct{ ticks atomic.Int64 }
+type activityClock struct{ ticks atomic.Int64 }
 
 func (a *udpAssociation) touchActivity(now time.Time) { a.activity.touch(now) }
 
-func (a *udpActivity) touch(now time.Time) {
-	n := int64(now.Sub(udpClockStart))
+func (a *activityClock) touch(now time.Time) {
+	n := int64(now.Sub(activityStart))
 	for old := a.ticks.Load(); old == 0 || n > old; old = a.ticks.Load() {
 		if a.ticks.CompareAndSwap(old, n) {
 			return
@@ -772,14 +772,14 @@ func (a *udpActivity) touch(now time.Time) {
 	}
 }
 
-func (a *udpActivity) active(idle time.Duration) bool {
-	return time.Since(udpClockStart)-time.Duration(a.ticks.Load()) < idle
+func (a *activityClock) active(idle time.Duration) bool {
+	return time.Since(activityStart)-time.Duration(a.ticks.Load()) < idle
 }
 
-func (a *udpActivity) deadline(idle time.Duration) time.Time {
+func (a *activityClock) deadline(idle time.Duration) time.Time {
 	last := time.Duration(a.ticks.Load())
 	now := time.Now()
-	return now.Add(idle - (now.Sub(udpClockStart) - last))
+	return now.Add(idle - (now.Sub(activityStart) - last))
 }
 
 func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, payloads [][]byte, idle time.Duration, routes ...*udpRoute) error {

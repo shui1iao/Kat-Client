@@ -3,12 +3,12 @@ import { moveItem } from '../client/presentation';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { weightedProbe, smartProbe, groupSummary, groupTypeLabel, resolveGroupPath } from '../client/groupDisplay';
 import { subscriptionGroup } from '../client/subscription';
-import { Checkbox, GlideThumb, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, SettingSwitch, StableText } from '../components/ui';
+import { Checkbox, GlideThumb, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, StableText, IconButton } from '../components/ui';
 import { durationNumber, smartHeaderMember } from '../client/groupSelection';
 import { protocolInfo } from '../components/ProtocolTag';
 import { Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { GroupIcon } from '../components/GroupIcon';
-import { MenuField, PageBar } from '../components/PageBar';
+import { BarTool, PageBar, filterClass } from '../components/PageBar';
 import { bareName, isoToFlag, regionOf } from '../lib/region';
 import { core } from '../client/ipc';
 import { matchingMembers } from '../client/policyIndex';
@@ -439,38 +439,23 @@ export function Policies({
               {metric(hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—')}
             </span>
             <div className="pc-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className={'ib' + (busy ? ' spin' : '')}
-                {...tip('策略组测速')}
+              <IconButton
+                icon={busy ? 'refresh' : 'bolt'}
+                label={`策略组测速 ${c.label(g.name)}`}
+                hint="策略组测速"
+                spin={busy}
                 disabled={c.probeLocked || busy || !health.length}
                 onClick={() => void c.probe('group', g.name)}
                 data-action="test-group"
-                aria-label={`策略组测速 ${c.label(g.name)}`}
-              >
-                <Icon name={busy ? 'refresh' : 'bolt'} size={15} />
-              </button>
-              <button
-                type="button"
-                className="ib"
-                {...tip('编辑策略组')}
+              />
+              <IconButton
+                icon="edit"
+                label="编辑策略组"
                 disabled={c.doc.saving}
                 onClick={() => setDraft({ value: g, previous: g.name })}
                 data-action="edit-group"
-                aria-label="编辑策略组"
-              >
-                <Icon name="edit" size={15} />
-              </button>
-              <button
-                type="button"
-                className="ib danger"
-                {...tip('删除策略组')}
-                disabled={c.doc.saving}
-                onClick={() => setDeleting(g.name)}
-                aria-label="删除策略组"
-              >
-                <Icon name="trash" size={15} />
-              </button>
+              />
+              <IconButton icon="trash" label="删除策略组" danger disabled={c.doc.saving} onClick={() => setDeleting(g.name)} />
             </div>
             <span className="pc-chev" aria-hidden="true">
               <Icon name="chevDown" size={14} stroke={2} />
@@ -485,29 +470,21 @@ export function Policies({
   return (
     <>
       <PageBar
-        tabs={
-          <button
-            type="button"
-            className="btn"
-            disabled={!visibleGroups.length || !!needle}
-            onClick={() => {
-              motion.capture();
-              setOpenSet(allOpen ? new Set() : new Set(visibleGroups.map(({ g }) => g.name)));
-            }}
-          >
-            <StableText current={allOpen ? '全部收起' : '全部展开'} items={['全部展开', '全部收起']} />
-          </button>
-        }
         search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" placeholder="搜索" />}
-        filtered={hideUnavailable || sort !== 'config'}
-        menu={
+        filters={
           <>
-            <MenuField label="成员排序">
-              <DisplaySortSelect value={sort} onChange={setSort} ariaLabel="成员显示排序" />
-            </MenuField>
-            <MenuField label="隐藏不可用">
-              <SettingSwitch ariaLabel="隐藏不可用" on={hideUnavailable} onToggle={setHideUnavailable} />
-            </MenuField>
+            <DisplaySortSelect className={filterClass(sort !== 'config')} value={sort} onChange={setSort} ariaLabel="成员显示排序" />
+            <BarTool icon="eyeOff" label="隐藏不可用" text="隐藏不可用" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
+            <BarTool
+              icon={allOpen ? 'chevUp' : 'chevDown'}
+              label={allOpen ? '全部收起' : '全部展开'}
+              text={<StableText current={allOpen ? '全部收起' : '全部展开'} items={['全部展开', '全部收起']} />}
+              disabled={!visibleGroups.length || !!needle}
+              onClick={() => {
+                motion.capture();
+                setOpenSet(allOpen ? new Set() : new Set(visibleGroups.map(({ g }) => g.name)));
+              }}
+            />
           </>
         }
         action={
@@ -956,15 +933,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                         {manual ? (
                           <>
                             <MoveButtons subject="成员" index={i} count={written.length} onMove={(dir) => move(i, dir)} />
-                            <button
-                              type="button"
-                              className="ib danger"
-                              {...tip('移除成员')}
-                              onClick={() => flip(n)}
-                              aria-label="移除成员"
-                            >
-                              <Icon name="x" size={14} />
-                            </button>
+                            <IconButton icon="x" label="移除成员" danger onClick={() => flip(n)} />
                           </>
                         ) : (
                           <span>自动同步</span>

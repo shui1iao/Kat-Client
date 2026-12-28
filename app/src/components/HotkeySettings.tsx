@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, Empty, StableText } from './ui';
-import { Icon } from './Icon';
-import { tip } from './Tooltip';
+import { Card, Empty, StableText, IconButton } from './ui';
 import { LocalError } from './Editors';
 import { formatKeyboardEvent, HOTKEY_ACTIONS, normalizeHotkeys, validateHotkeys } from '../client/hotkeys';
 import { errorText } from '../lib/errors';
@@ -95,19 +93,16 @@ function HotkeyForm({ c }: { c: Client }) {
                   }
                 }}
               />
-              <button
-                type="button"
-                className="ib"
-                aria-label={'清除 ' + action.label}
+              <IconButton
+                icon="x"
+                label={'清除 ' + action.label}
+                hint="清除快捷键"
                 disabled={!val || busy}
-                {...tip('清除快捷键')}
                 onClick={() => {
                   set(action.key, '');
                   if (recording === action.key) setRecording(null);
                 }}
-              >
-                <Icon name="x" size={14} />
-              </button>
+              />
             </div>
           </div>
         );

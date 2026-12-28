@@ -134,19 +134,24 @@ export default function App() {
             onDrag={drag}
             configDirty={c.doc.dirty}
             hasUpdate={(updates.data?.rows ?? []).some((r) => Boolean(r && r.offer && r.latest && r.latest !== r.current))}
-            controls={<NetToggles c={c} collapsed={sidebar.collapsed} />}
+            connections={running ? c.status?.connections.active : undefined}
+            controls={
+              <>
+                <ModeControl
+                  c={c}
+                  collapsed={sidebar.collapsed}
+                  onOpenGlobalGroup={(groupName) => {
+                    if (groupName) setSelectedGroupName(groupName);
+                    go('policies');
+                  }}
+                />
+                <NetToggles c={c} collapsed={sidebar.collapsed} />
+              </>
+            }
             footer={<SideStatus c={c} />}
           />
           <div className="workspace">
-            <TitleBar c={c} title={PAGE_LABEL[page]}>
-              <ModeControl
-                c={c}
-                onOpenGlobalGroup={(groupName) => {
-                  if (groupName) setSelectedGroupName(groupName);
-                  go('policies');
-                }}
-              />
-            </TitleBar>
+            <TitleBar c={c} title={PAGE_LABEL[page]} />
             <main className={page === 'overview' ? 'main is-home' : 'main'}>
               <div className={'content page-' + page}>
                 <CoreFaultBanner c={c} />

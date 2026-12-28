@@ -5,12 +5,12 @@ import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
 import { flowRuleValues, type FlowRuleSource } from '../client/flowRule';
-import { Checkbox, Empty, SearchInput, Segmented, Select, StableText, Swap } from '../components/ui';
+import { Checkbox, Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton } from '../components/ui';
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
 import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
 import { KState, PolicyPill, RuleTag } from '../components/labels';
-import { MenuField, PageBar } from '../components/PageBar';
+import { BarTool, PageBar, filterClass } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { tip } from '../components/Tooltip';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
@@ -273,7 +273,7 @@ export function Rules({
       if (id !== judgeReq.current || !sc) return;
       const hit = sc.querySelector<HTMLElement>(selector);
       if (hit) { hit.scrollIntoView({ block: 'center' }); return; }
-      if (!attempt) sc.scrollTop = final ? sc.scrollHeight : Math.max(0, row * 52 - (sc.clientHeight - 52) / 2);
+      if (!attempt) sc.scrollTop = final ? sc.scrollHeight : Math.max(0, row * 44 - (sc.clientHeight - 44) / 2);
       if (attempt < 2) requestAnimationFrame(() => reveal(attempt + 1));
     };
     requestAnimationFrame(() => reveal(0));
@@ -333,12 +333,12 @@ export function Rules({
   );
   visibleRef.current = visible;
   indexedRulesRef.current = indexedRules;
-  const vRules = useVirtualRows(ruleScrollRef, visible.length, 52);
+  const vRules = useVirtualRows(ruleScrollRef, visible.length, 44);
   const dragVisIdx = dragging !== null ? visible.findIndex((item) => item.i === dragging) : -1;
   const pinnedBefore = vRules.virtual && dragVisIdx >= 0 && dragVisIdx < vRules.start ? visible[dragVisIdx] : null;
   const pinnedAfter = vRules.virtual && dragVisIdx >= vRules.end ? visible[dragVisIdx] : null;
-  const effectiveTopPad = pinnedBefore ? Math.max(0, (vRules.start - 1) * 52) : vRules.topPad;
-  const effectiveBottomPad = pinnedAfter ? Math.max(0, (visible.length - vRules.end - 1) * 52) : vRules.bottomPad;
+  const effectiveTopPad = pinnedBefore ? Math.max(0, (vRules.start - 1) * 44) : vRules.topPad;
+  const effectiveBottomPad = pinnedAfter ? Math.max(0, (visible.length - vRules.end - 1) * 44) : vRules.bottomPad;
   const isRuleDrag = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('application/x-kat-rule');
 
   const policy = (target: string) => (
@@ -356,82 +356,80 @@ export function Rules({
 
   return (
     <div className="rules-page">
-      <PageBar
-        tabs={
-          <>
-            <Segmented
-              value={activeView}
-              onChange={switchView}
-              options={[
-                { value: 'rules', label: `规则 ${rules.length + 1}` },
-                { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
-              ]}
-            />
-            {activeView === 'rules' && (
-              <button
-                ref={judgeBtnRef}
-                type="button"
-                className={'btn judge-trigger' + (judgeOpen ? ' is-on' : '')}
-                aria-label="规则判定"
-                aria-expanded={judgeOpen}
-                disabled={!c.connected}
-                onClick={() => judgeOpen ? closeJudge() : setJudgeOpen(true)}
-                {...tip('判定网址走哪条规则')}
-              >
-                <Icon name="target" size={16} />
-                <span>规则判定</span>
-              </button>
-            )}
-          </>
-        }
-        search={activeView === 'rules' ? <SearchInput value={q} onChange={value => { if (judgeOpen) closeJudge(); setQ(value); }} ariaLabel="搜索规则" /> : undefined}
-        filtered={activeView === 'rules' && ft !== '全部'}
-        menu={
-          activeView === 'rules' ? (
+      <section className="card table-card rules-card">
+        <PageBar
+          tabs={
             <>
-              <MenuField label="类型">
+              <Segmented
+                value={activeView}
+                onChange={switchView}
+                options={[
+                  { value: 'rules', label: `规则 ${rules.length + 1}` },
+                  { value: 'resources', label: `规则集 ${resItems ? resItems.length : 0}` },
+                ]}
+              />
+            </>
+          }
+          search={activeView === 'rules' ? <SearchInput value={q} onChange={value => { if (judgeOpen) closeJudge(); setQ(value); }} ariaLabel="搜索规则" /> : undefined}
+          filters={
+            activeView === 'rules' ? (
+              <>
+                {overlayOwner && (
+                  <BarTool
+                    icon="edit"
+                    label={`本地修改 ${overlayOwner.overlay?.rules?.length}`}
+                    text={`本地修改 ${overlayOwner.overlay?.rules?.length}`}
+                    onClick={() => setShowOverlay(true)}
+                  />
+                )}
                 <Select
                   ariaLabel="规则类型筛选"
+                  className={filterClass(ft !== '全部')}
                   value={ft}
                   onChange={v => { if (judgeOpen) closeJudge(); setFt(v); }}
                   options={[{ value: '全部', label: '全部类型' }, ...types.map((t) => ({ value: t, label: t }))]}
                 />
-              </MenuField>
-              {overlayOwner && (
-                <button type="button" className="btn" onClick={() => setShowOverlay(true)}>
-                  <Icon name="edit" size={16} />
-                  本地修改 {overlayOwner.overlay?.rules?.length}
-                </button>
-              )}
-            </>
-          ) : undefined
-        }
-        action={
-          activeView === 'rules' ? (
-            <button
-              type="button"
-              className="btn primary"
-              disabled={!c.connected || c.doc.saving}
-              onClick={() => setDraft({ index: null, value: { domain_suffix: '', action: 'direct' } })}
-              data-action="add-rule"
-            >
-              <Icon name="plus" size={14} />
-              添加
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={'btn' + (resUpdating ? ' spin' : '')}
-              disabled={resUnavailable || resBusy || !resItems?.length}
-              onClick={() => void refreshResources(resItems ?? [])}
-            >
-              <Icon name="refresh" size={14} />
-              {resUpdating ? '更新中…' : '全部更新'}
-            </button>
-          )
-        }
-      />
-      <section className="card table-card rules-card">
+                <BarTool
+                  ref={judgeBtnRef}
+                  icon="target"
+                  label="规则判定"
+                  hint="判定网址走哪条规则"
+                  text="规则判定"
+                  on={judgeOpen}
+                  className="judge-trigger"
+                  aria-haspopup="dialog"
+                  aria-expanded={judgeOpen}
+                  disabled={!c.connected}
+                  onClick={() => judgeOpen ? closeJudge() : setJudgeOpen(true)}
+                />
+              </>
+            ) : undefined
+          }
+          action={
+            activeView === 'rules' ? (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={!c.connected || c.doc.saving}
+                onClick={() => setDraft({ index: null, value: { domain_suffix: '', action: 'direct' } })}
+                data-action="add-rule"
+              >
+                <Icon name="plus" size={14} />
+                添加
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={'btn' + (resUpdating ? ' spin' : '')}
+                disabled={resUnavailable || resBusy || !resItems?.length}
+                onClick={() => void refreshResources(resItems ?? [])}
+              >
+                <Icon name="refresh" size={14} />
+                {resUpdating ? '更新中…' : '全部更新'}
+              </button>
+            )
+          }
+        />
         <Swap id={activeView} order={activeView === 'rules' ? 0 : 1}>
 
         {activeView === 'rules' ? (
@@ -439,9 +437,11 @@ export function Rules({
 
 
             <div className="rule-table-scroll" ref={ruleScrollRef}>
-              <div className="flow-head has-acts">
-                <span className="flow-subject">匹配内容 · 类型</span>
-                <span>策略 · 来源</span>
+              <div className="flow-head is-cols is-rules">
+                <span className="flow-subject">匹配内容</span>
+                <span>类型</span>
+                <span>策略</span>
+                <span className="col-src">来源</span>
                 <span />
                 <span className="r">命中</span>
               </div>
@@ -454,7 +454,7 @@ export function Rules({
                     const srcLabel = subOwn ? (subOwn.patch >= 0 ? '本地修改' : subOwn.owner.name) : '手动';
                     return (
                       <div
-                        className={'row flow-row has-acts' + (isHit ? ' on' : '')}
+                        className={'row flow-row is-cols is-rules' + (isHit ? ' on' : '')}
                         key={i}
                         data-rule={i}
                         onDragOver={(e) => {
@@ -503,44 +503,28 @@ export function Rules({
                           </span>
                           <span className="muted num">{i + 1}</span>
                         </span>
-                        <span className="row-text">
+                        <span className="rule-match">
                           <span className="row-t" {...tip(match ? String(r[match]) : JSON.stringify(r), !!match)}>
                             {match ? r[match] : '复杂条件'}
                           </span>
-                          <span className="row-s">
-                            {ruleType(r)}
-                            {r.no_resolve ? ' · no-resolve' : ''}
-                          </span>
+                          {r.no_resolve && <span className="ktag is-boxed">no-resolve</span>}
                         </span>
-                        <span className="row-text">
-                          <span className="row-t">{policy(targetOf(r))}</span>
-                          <span className={'row-s' + (subOwn && subOwn.patch >= 0 ? ' is-modified' : '')}>{srcLabel}</span>
-                        </span>
+                        <RuleTag type={ruleType(r)} />
+                        {policy(targetOf(r))}
+                        <span className={'row-s col-src' + (subOwn && subOwn.patch >= 0 ? ' is-modified' : '')} {...tip(srcLabel, true)}>{srcLabel}</span>
                         <div className="row-actions">
-                          <button
-                            type="button"
-                            className="ib"
-                            {...tip('编辑规则')}
-                            disabled={c.doc.saving}
-                            onClick={() => setDraft({ index: i, value: r })}
-                            aria-label="编辑规则"
-                          >
-                            <Icon name="edit" size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="ib danger"
-                            {...tip('删除规则')}
+                          <IconButton icon="edit" label="编辑规则" disabled={c.doc.saving} onClick={() => setDraft({ index: i, value: r })} />
+                          <IconButton
+                            icon="trash"
+                            label="删除规则"
+                            danger
                             disabled={c.doc.saving}
                             onClick={() =>
                               void c.edit((d) => {
                                 d.kernel.routing!.rules!.splice(i, 1);
                               })
                             }
-                            aria-label="删除规则"
-                          >
-                            <Icon name="trash" size={14} />
-                          </button>
+                          />
                         </div>
                         <span className="row-num num">{countStr(hits.get(keys[i]))}</span>
                       </div>
@@ -559,29 +543,16 @@ export function Rules({
                 {!visible.length && <Empty>{c.connected ? '没有匹配的规则' : '未连接'}</Empty>}
               </div>
 
-              <div className={'row flow-row has-acts' + (hitIsFinal ? ' on' : '')} data-rule="final">
+              <div className={'row flow-row is-cols is-rules' + (hitIsFinal ? ' on' : '')} data-rule="final">
                 <span className="rule-idx-cell">
                   <span className="muted num">{rules.length + 1}</span>
                 </span>
-                <span className="row-text">
-                  <span className="row-t">其余全部流量</span>
-                  <span className="row-s">MATCH</span>
-                </span>
-                <span className="row-text">
-                  <span className="row-t">{policy(final)}</span>
-                  <span className="row-s">兜底规则</span>
-                </span>
+                <span className="row-t">其余全部流量</span>
+                <RuleTag type="MATCH" />
+                {policy(final)}
+                <span className="row-s col-src">兜底规则</span>
                 <div className="row-actions">
-                  <button
-                    type="button"
-                    className="ib"
-                    {...tip('编辑最终路由')}
-                    disabled={!c.connected || c.doc.saving}
-                    onClick={() => setEditingFinal(true)}
-                    aria-label="编辑最终路由"
-                  >
-                    <Icon name="edit" size={14} />
-                  </button>
+                  <IconButton icon="edit" label="编辑最终路由" disabled={!c.connected || c.doc.saving} onClick={() => setEditingFinal(true)} />
                   <span className="ib" aria-hidden="true" />
                 </div>
                 <span className="row-num num">{countStr(hits.get('final->' + final))}</span>
@@ -629,26 +600,13 @@ export function Rules({
                       <span className="row-s num">{metric(showBytes(x.size_bytes))}</span>
                     </span>
                     <div className="row-actions">
-                      <button
-                        type="button"
-                        className="ib"
-                        {...tip('查看 ' + x.name)}
-                        disabled={resUnavailable || resBusy}
-                        onClick={() => setReadName(x.name)}
-                        aria-label={'查看 ' + x.name}
-                      >
-                        <Icon name="eye" size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="ib"
-                        {...tip('更新 ' + x.name)}
+                      <IconButton icon="eye" label={'查看 ' + x.name} disabled={resUnavailable || resBusy} onClick={() => setReadName(x.name)} />
+                      <IconButton
+                        icon="refresh"
+                        label={'更新 ' + x.name}
                         disabled={resUnavailable || resBusy}
                         onClick={() => void refreshResources([x])}
-                        aria-label={'更新 ' + x.name}
-                      >
-                        <Icon name="refresh" size={14} />
-                      </button>
+                      />
                     </div>
                     <span className="row-num num">{countStr(x.entries)}</span>
                   </div>

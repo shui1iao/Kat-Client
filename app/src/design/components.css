@@ -17,11 +17,11 @@
   overflow: hidden;
 }
 
-/* Away from the overview a list needs no plate: it lies on the ground. */
+/* A list is one panel with an edge. */
 .main:not(.is-home) .card:not(.pcard, .sub-card) {
-  background: none;
+  background: var(--panel);
   backdrop-filter: none;
-  border-radius: 0;
+  box-shadow: var(--panel-edge);
 }
 .main.is-home .card { box-shadow: var(--shadow-raise); }
 
@@ -61,8 +61,10 @@
 
 /* ---------- Push buttons and shared control surfaces ---------- */
 .btn,
-.kat-select {
-  background-color: var(--chip);
+.kat-select,
+.seg {
+  background-color: var(--panel);
+  box-shadow: var(--ctl-edge);
 }
 
 .btn {
@@ -82,12 +84,19 @@
   transition: background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform 90ms var(--ease);
 }
 
-.btn:hover:not(:disabled) {
-  background: var(--chip-hover);
+:is(.btn, .kat-select):hover:not(:disabled) {
+  background-color: var(--ctl-hover);
 }
 
-.btn:active:not(:disabled) {
-  background: var(--press);
+:is(.btn, .kat-select):active:not(:disabled) {
+  background-color: var(--press);
+}
+
+/* The one selected look of a pressed tool or a filter in effect. */
+:is(.btn, .kat-select).is-on {
+  color: var(--accent-text);
+  background-color: var(--picked);
+  box-shadow: none;
 }
 
 .btn.sm {
@@ -127,11 +136,7 @@
 }
 
 .btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 7%, var(--chip));
-}
-
-.btn.danger:active:not(:disabled) {
-  background: color-mix(in srgb, var(--bad) 13%, var(--chip));
+  background: var(--bad-soft);
 }
 
 .btn.primary.danger {
@@ -154,13 +159,7 @@
   color: var(--text-2);
 }
 
-.btn.is-active,
-.btn.is-on {
-  color: var(--accent-text);
-}
-
 /* Pressed toggles keep their selection tint under the pointer (same as menu items). */
-:is(.btn.is-active, .btn.is-on, .kat-select[data-open]):hover:not(:disabled),
 .check-chip.on:hover:not(.is-disabled) {
   background-color: var(--chip-hover);
 }
@@ -307,17 +306,7 @@ textarea.inp {
   white-space: nowrap;
 }
 
-.kat-select:hover:not(:disabled) {
-  background-color: var(--chip-hover);
-}
-
-.kat-select:active:not(:disabled) {
-  background-color: var(--press);
-}
-
-.kat-select[data-open],
-.kat-select[data-open]:active:not(:disabled) {
-  background-color: var(--chip);
+.kat-select[data-open] {
   color: var(--accent-text);
 }
 
@@ -434,7 +423,6 @@ textarea.inp {
   padding: 0;
   gap: 0;
   border-radius: var(--r-ctl);
-  background: var(--switch-off);
 }
 
 .seg.seg-sm {
@@ -449,8 +437,7 @@ textarea.inp {
   width: 100%;
 }
 
-/* Frost the stationary track once. The moving plate has no blur of its own;
-   the selected text is cropped independently, never stretched with the fill. */
+/* Flat: a hairline track and one solid blue choice, no raised key. The selected text is cropped independently, never stretched with the fill. */
 .seg-fill, .glide-thumb {
   position: absolute;
   left: 0;
@@ -464,16 +451,16 @@ textarea.inp {
 .seg-fill::after {
   content: "";
   position: absolute;
-  inset: 3px;
-  border-radius: calc(var(--r-thumb) - 3px);
-  background: var(--seg-thumb);
+  inset: 0;
+  border-radius: inherit;
+  background: var(--light);
 }
 
 .seg > .seg-ink {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  color: var(--seg-on);
+  color: var(--on-accent);
   font-size: var(--fs-body);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -595,7 +582,8 @@ textarea.inp {
   white-space: nowrap;
 }
 
-.btn > svg + .stable-stack {
+.btn > svg + .stable-stack,
+.menu-item .stable-stack {
   justify-items: start;
 }
 
@@ -695,12 +683,16 @@ textarea.inp {
   line-height: 1;
   /* Tinted towards the text colour: every tag stays readable on both themes. */
   color: color-mix(in srgb, var(--tag-color) 82%, var(--text));
-  /* Coloured words, never coloured boxes. */
   white-space: nowrap;
   flex: none;
 }
 
 /* Compact 17px sub-row / metadata badge (shared by sniffed, DNS source, and 2-line flow row) */
+
+.ktag:is(.is-boxed, .proto):not(.log-level) {
+  padding: 0 7px;
+  background: color-mix(in srgb, var(--tag-color) 12%, transparent);
+}
 
 .ktag.is-neutral {
   color: var(--text-3);
@@ -1294,6 +1286,28 @@ input[type="checkbox"]:disabled {
   white-space: nowrap;
 }
 
+/* When both do not fit, the second text gives way first. */
+.kat-opt > em {
+  flex-shrink: 99;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-style: normal;
+  color: var(--text-3);
+}
+
+/* Actions: set apart at the end of a choice list, or a menu of their own. */
+.kat-opt.is-action { position: relative; margin-top: 7px; overflow: visible; }
+.kat-opt.is-action::before {
+  content: "";
+  position: absolute;
+  inset: -5px 6px auto;
+  height: 1px;
+  background: var(--line);
+}
+.menu-pop { width: 260px; }
+.menu-item { min-height: 34px; justify-content: flex-start; }
+
 .kat-opt.active,
 .kat-opt:focus-visible {
   background: var(--hover);
@@ -1436,7 +1450,6 @@ input[type="checkbox"]:disabled {
   animation: kat-modal-out 220ms var(--ease) forwards;
 }
 .kat-pop.kat-leaving,
-.filter-pop.kat-leaving,
 .rule-judge-pop.kat-leaving {
   animation: kat-pop-out 160ms var(--ease) forwards;
 }
@@ -1560,8 +1573,8 @@ input[type="checkbox"]:disabled {
   }
   /* High contrast suppresses gradients and shadows. Keep a system-color cue
      on the current control without replacing its keyboard focus outline. */
-  :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn.is-open,
-      .global-group-pill.is-open, .reader-kind.is-on, .btn.is-on, .btn.is-active, .kat-select[data-open], .check-chip.on) {
+  :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn[data-open],
+      .reader-kind.is-on, .btn.is-on, .kat-select[data-open], .check-chip.on) {
     border: 1px solid Highlight;
   }
   .sw {

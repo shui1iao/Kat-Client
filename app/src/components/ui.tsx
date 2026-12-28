@@ -1,4 +1,4 @@
-import { Component, createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { Component, createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { measureDropdown, useDismissablePopup } from '../lib/floating';
 import { Icon, type IconName } from './Icon';
@@ -10,6 +10,35 @@ import { GLIDE, sameBox, stretch, STRETCH, type Box } from '../lib/stretch';
 
 export function Switch({ on }: { on: boolean }) {
   return <span className={'sw' + (on ? ' on' : '')} aria-hidden="true"><i /></span>;
+}
+
+type ButtonProps = Omit<ComponentProps<'button'>, 'type' | 'children'>;
+
+/** Every icon-only button. The label is read aloud and doubles as the hint. */
+export function IconButton({ icon, label, hint = label, xs = false, danger = false, spin = false, className = '', ...rest }: ButtonProps & {
+  icon: IconName;
+  label: string;
+  hint?: string;
+  xs?: boolean;
+  danger?: boolean;
+  spin?: boolean;
+}) {
+  const cls = ['ib', xs && 'ib-xs', danger && 'danger', spin && 'spin', className].filter(Boolean).join(' ');
+  return (
+    <button type="button" className={cls} aria-label={label} {...tip(hint)} {...rest}>
+      <Icon name={icon} size={xs ? 12 : 14} />
+    </button>
+  );
+}
+
+/** One action in a menu. */
+export function MenuItem({ icon, children, ...rest }: Omit<ButtonProps, 'className'> & { icon: IconName; children: ReactNode }) {
+  return (
+    <button type="button" className="kat-opt menu-item" {...rest}>
+      <Icon name={icon} size={16} />
+      <span>{children}</span>
+    </button>
+  );
 }
 
 /** Stacked grid slot so multi-state buttons keep the exact width of their widest label (0.00px shift). */
@@ -493,7 +522,6 @@ export function CopyButton({
   copiedLabel = '已复制',
   variant = 'btn',
   icon,
-  iconSize = 14,
   disabled = false,
   className = '',
   onError,
@@ -501,9 +529,8 @@ export function CopyButton({
   text: string;
   label?: string;
   copiedLabel?: string;
-  variant?: 'btn' | 'link' | 'icon';
+  variant?: 'btn' | 'link' | 'icon' | 'menu';
   icon?: IconName;
-  iconSize?: number;
   disabled?: boolean;
   className?: string;
   onError?: () => void;
@@ -516,27 +543,33 @@ export function CopyButton({
   };
 
   if (variant === 'icon') {
-    const tipLabel = state === 'ok' ? copiedLabel : state === 'fail' ? '复制失败' : label;
+    const hint = state === 'ok' ? copiedLabel : state === 'fail' ? '复制失败' : label;
     return (
-      <button
-        type="button"
-        className={['ib', state === 'ok' ? 'is-copied' : '', className].filter(Boolean).join(' ')}
-        {...tip(tipLabel)}
-        aria-label={label}
+      <IconButton
+        icon={state === 'ok' ? 'check' : icon ?? 'copy'}
+        label={label}
+        hint={hint}
+        className={[state === 'ok' && 'is-copied', className].filter(Boolean).join(' ')}
         disabled={disabled || !text}
         onClick={() => void handleCopy()}
-      >
-        <Icon name={state === 'ok' ? 'check' : icon ?? 'copy'} size={iconSize} />
-      </button>
+      />
     );
   }
 
   const cur = state === 'ok' ? copiedLabel : state === 'fail' ? '复制失败' : label;
-  const cls = variant === 'link' ? ['link-btn', className].filter(Boolean).join(' ') : ['btn sm', className].filter(Boolean).join(' ');
+  const caption = <StableText current={cur} items={[label, copiedLabel, '复制失败']} />;
+  if (variant === 'menu') {
+    return (
+      <MenuItem icon={state === 'ok' ? 'check' : icon ?? 'copy'} data-keep-menu-open="" disabled={disabled || !text} onClick={() => void handleCopy()}>
+        {caption}
+      </MenuItem>
+    );
+  }
+  const cls = [variant === 'link' ? 'link-btn' : 'btn sm', className].filter(Boolean).join(' ');
   return (
     <button type="button" className={cls} data-keep-menu-open="" disabled={disabled || !text} onClick={() => void handleCopy()}>
-      {icon && <Icon name={state === 'ok' ? 'check' : icon} size={iconSize} />}
-      <StableText current={cur} items={[label, copiedLabel, '复制失败']} />
+      {icon && <Icon name={state === 'ok' ? 'check' : icon} size={14} />}
+      {caption}
     </button>
   );
 }
@@ -609,7 +642,11 @@ export function useSize<T extends HTMLElement>() {
 interface SelectOption<T extends string = string> {
   value: T;
   label: string;
+  /** Quiet second text; read only for the current option or while the list is open. */
+  hint?: () => string | null | undefined;
   disabled?: boolean;
+  /** Runs instead of selecting; set apart at the end of the list. */
+  action?: () => void;
 }
 
 /**
@@ -626,6 +663,11 @@ export function Select<T extends string = string>({
   ariaLabel,
   ariaInvalid,
   ariaDescribedBy,
+  placeholder = '',
+  trigger,
+  tipText,
+  beside = false,
+  live = true,
 }: {
   value: T;
   onChange: (next: T) => void;
@@ -636,16 +678,29 @@ export function Select<T extends string = string>({
   ariaLabel?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
+  placeholder?: string;
+  /** Replaces the field look with this content; the class name styles it. */
+  trigger?: ReactNode;
+  tipText?: string;
+  /** Opens to the right of the control. */
+  beside?: boolean;
+  /** Arrow keys change a closed select at once. Off where each change reroutes traffic. */
+  live?: boolean;
 }) {
   const listId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
+  // Kept by value: a live list may reorder or drop items while it is open.
+  const [activeValue, setActiveValue] = useState<T | undefined>();
   const [pos, setPos] = useState<ReturnType<typeof measureDropdown>>(null);
 
   const selectedIndex = options.findIndex((o) => o.value === value);
-  const selectedLabel = selectedIndex >= 0 ? options[selectedIndex].label : (options[0]?.label ?? '');
+  const active = open ? options.findIndex((o) => o.value === activeValue) : -1;
+  const setActive = (i: number) => setActiveValue(options[i]?.value);
+  const selected = options[selectedIndex];
+  const selectedHint = selected?.hint?.();
+  const selectedLabel = selected ? selected.label + (selectedHint ? ` · ${selectedHint}` : '') : placeholder || (options[0]?.label ?? '');
 
   const close = useCallback((refocus = false) => {
     setOpen(false);
@@ -657,12 +712,16 @@ export function Select<T extends string = string>({
   const openMenu = useCallback(() => {
     const el = btnRef.current;
     if (!el || disabled || !options.length) return;
-    const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 288 });
+    const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 288, minWidth: options.some((o) => o.hint) ? 240 : beside ? 120 : 148, beside });
     if (!measured) return;
     setPos(measured);
     setActive(selectedIndex >= 0 ? selectedIndex : Math.max(0, options.findIndex((o) => !o.disabled)));
     setOpen(true);
-  }, [disabled, options, selectedIndex]);
+  }, [disabled, options, selectedIndex, beside]);
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   useDismissablePopup(open, btnRef, popRef, () => close(false));
 
@@ -696,13 +755,14 @@ export function Select<T extends string = string>({
     const opt = options[idx];
     if (!opt || opt.disabled) return;
     close(true);
-    if (opt.value !== value) onChange(opt.value);
+    if (opt.action) opt.action();
+    else if (opt.value !== value) onChange(opt.value);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled || !options.length) return;
     if (!open) {
-      if (e.key === ' ' || e.key === 'Enter' || e.key === 'F4' || (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) {
+      if (e.key === ' ' || e.key === 'Enter' || e.key === 'F4' || ((e.altKey || !live) && (e.key === 'ArrowDown' || e.key === 'ArrowUp'))) {
         e.preventDefault();
         openMenu();
       } else if (e.key === 'ArrowDown') {
@@ -723,12 +783,12 @@ export function Select<T extends string = string>({
     switch (e.key) {
       case 'ArrowDown':
         handled();
-        setActive((a) => step(a, 1));
+        setActive(step(active, 1));
         return;
       case 'ArrowUp':
         handled();
         if (e.altKey) commit(active);
-        else setActive((a) => step(a, -1));
+        else setActive(step(active, -1));
         return;
       case 'Home':
         handled();
@@ -740,11 +800,11 @@ export function Select<T extends string = string>({
         return;
       case 'PageDown':
         handled();
-        setActive((a) => Math.min(options.length - 1, a + 8));
+        setActive(Math.min(options.length - 1, active + 8));
         return;
       case 'PageUp':
         handled();
-        setActive((a) => Math.max(0, a - 8));
+        setActive(Math.max(0, active - 8));
         return;
       case 'Enter':
       case ' ':
@@ -780,19 +840,21 @@ export function Select<T extends string = string>({
         id={id}
         type="button"
         role="combobox"
-        className={`${className} kat-select`}
+        className={trigger === undefined ? `${className} kat-select` : className}
         disabled={disabled}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
+        aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
         aria-invalid={ariaInvalid}
         aria-describedby={ariaDescribedBy}
         data-open={open ? '' : undefined}
         onClick={() => (open ? close(true) : openMenu())}
         onKeyDown={onKeyDown}
+        {...tip(tipText)}
       >
-        <span className="kat-select-label">{selectedLabel}</span>
+        {trigger ?? <span className="kat-select-label">{selectedLabel}</span>}
       </button>
       {open && pos && createPortal(
         <div
@@ -811,24 +873,30 @@ export function Select<T extends string = string>({
             maxWidth: window.innerWidth - pos.left - 10,
           }}
         >
-          {options.map((o, i) => (
+          {options.map((o, i) => {
+            const hint = o.hint?.();
+            return (
             <button
               key={o.value}
+              id={`${listId}-${i}`}
               type="button"
               tabIndex={-1}
               role="option"
               aria-selected={i === selectedIndex}
               disabled={o.disabled}
-              className={'kat-opt' + (i === active ? ' active' : '') + (i === selectedIndex ? ' cur' : '')}
+              className={'kat-opt' + (o.action ? ' is-action' : '') + (i === active ? ' active' : '') + (i === selectedIndex ? ' cur' : '')}
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => {
                 if (!o.disabled && active !== i) setActive(i);
               }}
               onClick={() => commit(i)}
             >
-              <span {...tip(o.label, true)}>{o.label}</span>
+              <span {...tip(o.label + (hint ? ` → ${hint}` : ''), true)}>{o.label}</span>
+              {hint && <em>{hint}</em>}
+              {o.action && <Icon name="chevRight" size={13} />}
             </button>
-          ))}
+            );
+          })}
         </div>,
         document.body,
       )}
@@ -838,17 +906,19 @@ export function Select<T extends string = string>({
 
 const DISPLAY_SORT_OPTIONS: readonly SelectOption<DisplaySort>[] = [
   { value: 'config', label: '配置顺序' },
-  { value: 'latency', label: '延迟' },
-  { value: 'name', label: '名称' },
+  { value: 'latency', label: '按延迟' },
+  { value: 'name', label: '按名称' },
 ];
 
 export function DisplaySortSelect({
   value,
   onChange,
   ariaLabel,
+  className,
 }: {
   value: DisplaySort;
   onChange: (next: DisplaySort) => void;
+  className?: string;
   ariaLabel: string;
 }) {
   return (
@@ -857,6 +927,7 @@ export function DisplaySortSelect({
       value={value}
       onChange={onChange}
       options={DISPLAY_SORT_OPTIONS}
+      className={className}
     />
   );
 }
@@ -879,26 +950,8 @@ export function MoveButtons({
   const downLabel = '下移' + subject;
   return (
     <>
-      <button
-        type="button"
-        className="ib"
-        {...tip(upLabel)}
-        disabled={disabled || index <= 0}
-        onClick={() => onMove(-1)}
-        aria-label={upLabel}
-      >
-        <Icon name="chevUp" size={14} />
-      </button>
-      <button
-        type="button"
-        className="ib"
-        {...tip(downLabel)}
-        disabled={disabled || index >= count - 1}
-        onClick={() => onMove(1)}
-        aria-label={downLabel}
-      >
-        <Icon name="chevDown" size={14} />
-      </button>
+      <IconButton icon="chevUp" label={upLabel} disabled={disabled || index <= 0} onClick={() => onMove(-1)} />
+      <IconButton icon="chevDown" label={downLabel} disabled={disabled || index >= count - 1} onClick={() => onMove(1)} />
     </>
   );
 }

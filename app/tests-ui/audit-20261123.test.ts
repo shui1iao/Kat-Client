@@ -115,17 +115,19 @@ test("ErrorBoundary keeps window controls and sanitizes fault summaries", () => 
   assert.match(ebSrc, /act\(['"]close['"]\)/, "AppFault fallback must keep close control");
 });
 
-test("CSS preserves standard backdrop-filter declarations and SideControls supports listbox keyboard nav", () => {
+test("CSS preserves standard backdrop-filter declarations and one Select owns listbox keyboard nav", () => {
   const css = ["src/design/components.css", "src/design/shell.css", "src/design/pages.css"]
     .map((f) => fs.readFileSync(f, "utf8"))
     .join("\n");
   const matches = css.match(/(?<!-webkit-)backdrop-filter\s*:/g) ?? [];
-  assert.ok(matches.length >= 6, `expected >= 6 standard backdrop-filter rules, found ${matches.length}`);
+  assert.ok(matches.length >= 5, `expected >= 5 standard backdrop-filter rules, found ${matches.length}`);
 
   const sideSrc = fs.readFileSync("src/components/SideControls.tsx", "utf8");
-  assert.match(sideSrc, /ArrowDown/);
-  assert.match(sideSrc, /ArrowUp/);
-  assert.match(sideSrc, /Escape/);
+  const uiSrc = fs.readFileSync("src/components/ui.tsx", "utf8");
+  for (const key of [/ArrowDown/, /ArrowUp/, /Escape/, /'Home'/, /'End'/]) assert.match(uiSrc, key);
+  // The sidebar menus are the shared Select, not copies of it.
+  assert.match(sideSrc, /<Select\b/);
+  assert.doesNotMatch(sideSrc, /createPortal|role="listbox"/);
 });
 
 test("captureCloseTargets freezes connection_instance and deduplicated member_ids, refusing legacy snapshots", () => {

@@ -4,7 +4,7 @@ import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { eventName } from '../client/eventNames';
 import { KTag } from './labels';
-import { MenuField, PageBarFill, type PageBarSlots } from './PageBar';
+import { BarTool, PageBarFill, filterClass, type PageBarSlots } from './PageBar';
 import { Icon } from './Icon';
 import { Card, SettingRow, Empty, SearchInput, Select } from './ui';
 import { LocalError } from './Editors';
@@ -93,26 +93,16 @@ export function Diagnostics({
     <PageBarFill
       slots={slots}
       search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索日志事件" />}
-      filtered={level !== 'all'}
-      menu={
+      filters={
         <>
-          <MenuField label="等级">
-            <Select
-              ariaLabel="日志等级筛选"
-              value={level}
-              onChange={setLevel}
-              options={['all', 'info', 'warn', 'error', 'debug'].map((l) => ({ value: l, label: l === 'all' ? '全部' : l }))}
-            />
-          </MenuField>
-          <button
-            type="button"
-            className="btn"
-            disabled={!c.hasHost || c.busy.has('diagnostics')}
-            onClick={() => void refresh()}
-          >
-            <Icon name="refresh" size={14} />
-            刷新诊断
-          </button>
+          <Select
+            ariaLabel="日志等级筛选"
+            className={filterClass(level !== 'all')}
+            value={level}
+            onChange={setLevel}
+            options={['all', 'info', 'warn', 'error', 'debug'].map((l) => ({ value: l, label: l === 'all' ? '全部等级' : l }))}
+          />
+          <BarTool icon="refresh" label="刷新诊断" disabled={!c.hasHost || c.busy.has('diagnostics')} onClick={() => void refresh()} />
         </>
       }
       action={

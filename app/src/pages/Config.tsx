@@ -5,7 +5,7 @@ import { importKind } from '../client/subscription';
 import { LocalError } from '../components/Editors';
 import { CodeWorkbench, type CodeWorkbenchHandle } from '../components/CodeWorkbench';
 import { KState } from '../components/labels';
-import { CopyButton, Segmented, Select } from '../components/ui';
+import { CopyButton, MenuItem, Segmented, Select } from '../components/ui';
 import { errorText, errorLocation } from '../lib/errors';
 import { useConfirmation } from '../components/Confirm';
 import { host } from '../client/ipc';
@@ -256,112 +256,101 @@ export function Config({ c }: { c: Client }) {
         <SubscriptionImport c={c} initialText={fullText} initialMode="local" close={() => setFullText(null)} />
       )}
 
-      <PageBar
-        tabs={
-          <Segmented
-            value={viewMode}
-            options={[
-              { value: 'mihomo', label: 'Mihomo' },
-              { value: 'json', label: 'JSON' },
-            ]}
-            onChange={(m) => {
-              setViewMode(m);
-              setActiveKey(null);
-              setHl(null);
-            }}
-          />
-        }
-        menuActions
-        menu={
-          <>
-            {v && (
-              <MenuField label="日志级别">
-              <Select
-                ariaLabel="内核日志级别"
-                disabled={!current || c.doc.installing}
-                value={v.kernel.log?.level ?? 'info'}
-                onChange={(val) => updateLogLevel(val)}
-                options={['debug', 'info', 'warn', 'error'].map((x) => ({ value: x, label: x }))}
-              />
-              </MenuField>
-            )}
-            <CopyButton text={activeText} icon="copy" iconSize={16} label="复制全文" copiedLabel="已复制" />
-            <button
-              type="button"
-              className="btn"
-              {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
-              disabled={isMihomo || !current || !parsed.ok || c.doc.saving || c.doc.installing}
-              onClick={() => {
-                if (isMihomo || !parsed.ok || c.doc.revision !== revision) return;
-                try {
-                  onEditCore(formatCoreJSON(coreDraft));
-                } catch (e) {
-                  setSaveError(errorText(e, coreDraft));
-                }
-              }}
-            >
-              <Icon name="rules" size={16} />
-              格式化
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={c.doc.saving || filesBusy || c.doc.installing || !hasDraft}
-              onClick={() => {
-                c.doc.cancel();
-                resetFeedback();
-              }}
-            >
-              <Icon name="undo" size={16} />
-              取消更改
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!c.connected || filesBusy || c.doc.saving}
-              onClick={() => void importFile()}
-            >
-              <Icon name="upload" size={16} />
-              导入配置 / Clash YAML
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!c.hasHost || !c.connected || filesBusy || c.doc.saving}
-              onClick={() => void exportFile()}
-            >
-              <Icon name="download" size={16} />
-              导出已保存配置
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={!c.hasHost || c.busy.has('workspace')}
-              onClick={() =>
-                void c.run('workspace', async () => {
-                  await host<{ opened: boolean }>('workspace_open');
-                })
-              }
-            >
-              <Icon name="folder" size={16} />
-              打开配置目录
-            </button>
-          </>
-        }
-        action={
-          <button
-            type="button"
-            className="btn primary"
-            {...tip('快捷键 Ctrl+S')}
-            disabled={!canSave}
-            onClick={() => void saveDraft()}
-          >
-            <Icon name="check" size={14} />
-            {c.doc.saving ? '保存中…' : '保存'}
-          </button>
-        }
-      />
       <section className="card cfg-editor-card" aria-label="配置编辑器">
+        <PageBar
+          tabs={
+            <Segmented
+              value={viewMode}
+              options={[
+                { value: 'mihomo', label: 'Mihomo' },
+                { value: 'json', label: 'JSON' },
+              ]}
+              onChange={(m) => {
+                setViewMode(m);
+                setActiveKey(null);
+                setHl(null);
+              }}
+            />
+          }
+          menu={
+            <>
+              {v && (
+                <MenuField label="日志级别">
+                <Select
+                  ariaLabel="内核日志级别"
+                  disabled={!current || c.doc.installing}
+                  value={v.kernel.log?.level ?? 'info'}
+                  onChange={(val) => updateLogLevel(val)}
+                  options={['debug', 'info', 'warn', 'error'].map((x) => ({ value: x, label: x }))}
+                />
+                </MenuField>
+              )}
+              <CopyButton variant="menu" text={activeText} icon="copy" label="复制全文" copiedLabel="已复制" />
+              <MenuItem
+                icon="rules"
+                {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
+                disabled={isMihomo || !current || !parsed.ok || c.doc.saving || c.doc.installing}
+                onClick={() => {
+                  if (isMihomo || !parsed.ok || c.doc.revision !== revision) return;
+                  try {
+                    onEditCore(formatCoreJSON(coreDraft));
+                  } catch (e) {
+                    setSaveError(errorText(e, coreDraft));
+                  }
+                }}
+              >
+                格式化
+              </MenuItem>
+              <MenuItem
+                icon="undo"
+                disabled={c.doc.saving || filesBusy || c.doc.installing || !hasDraft}
+                onClick={() => {
+                  c.doc.cancel();
+                  resetFeedback();
+                }}
+              >
+                取消更改
+              </MenuItem>
+              <MenuItem
+                icon="upload"
+                disabled={!c.connected || filesBusy || c.doc.saving}
+                onClick={() => void importFile()}
+              >
+                导入配置 / Clash YAML
+              </MenuItem>
+              <MenuItem
+                icon="download"
+                disabled={!c.hasHost || !c.connected || filesBusy || c.doc.saving}
+                onClick={() => void exportFile()}
+              >
+                导出已保存配置
+              </MenuItem>
+              <MenuItem
+                icon="folder"
+                disabled={!c.hasHost || c.busy.has('workspace')}
+                onClick={() =>
+                  void c.run('workspace', async () => {
+                    await host<{ opened: boolean }>('workspace_open');
+                  })
+                }
+              >
+                打开配置目录
+              </MenuItem>
+            </>
+          }
+          action={
+            <button
+              type="button"
+              className="btn primary"
+              {...tip('快捷键 Ctrl+S')}
+              disabled={!canSave}
+              onClick={() => void saveDraft()}
+            >
+              <Icon name="check" size={14} />
+              {c.doc.saving ? '保存中…' : '保存'}
+            </button>
+          }
+        />
         {outlineDoc && (
           <nav className="cfg-outline" aria-label="结构大纲">
             <Segmented

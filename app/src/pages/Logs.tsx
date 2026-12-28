@@ -11,9 +11,9 @@ import { RuleEditor } from './Rules';
 import { flowRuleDraft, type FlowRuleSource } from '../client/flowRule';
 import { KState, KTag } from '../components/labels';
 import { FlowExitCell, FlowNumCell, FlowTargetCell, useNodeProtoMap } from '../components/FlowCells';
-import { MenuField, PageBar, PageBarFill, type PageBarSlots } from '../components/PageBar';
+import { PageBar, PageBarFill, PauseTool, filterClass, type PageBarSlots } from '../components/PageBar';
 import { Icon } from '../components/Icon';
-import { Empty, SearchInput, Segmented, Select, SettingSwitch, Swap } from '../components/ui';
+import { Empty, SearchInput, Segmented, Select, Swap } from '../components/ui';
 import { LocalError } from '../components/Editors';
 import { Diagnostics } from '../components/Diagnostics';
 import { core } from '../client/ipc';
@@ -34,7 +34,7 @@ const OUTCOME: Record<ConnLogEntry['outcome'], string> = {
 };
 
 const OUTCOME_PILLS: { value: string; label: string }[] = [
-  { value: 'all', label: '全部' },
+  { value: 'all', label: '全部结果' },
   { value: 'ok', label: '成功' },
   { value: 'error', label: '失败' },
   { value: 'rejected', label: '拒绝' },
@@ -42,7 +42,7 @@ const OUTCOME_PILLS: { value: string; label: string }[] = [
 ];
 
 const LEVEL_PILLS: { value: string; label: string }[] = [
-  { value: 'all', label: '全部' },
+  { value: 'all', label: '全部等级' },
   { value: 'info', label: 'info' },
   { value: 'warn', label: 'warn' },
   { value: 'error', label: 'error' },
@@ -71,21 +71,21 @@ export function Logs({
 
   return (
     <div className="logs-page">
-      <PageBar
-        onSlots={setSlots}
-        tabs={
-          <Segmented
-            value={activeTab}
-            onChange={switchTab}
-            options={[
-              { value: 'conn', label: '连接日志' },
-              { value: 'kernel', label: '内核日志' },
-              { value: 'events', label: '事件' },
-            ]}
-          />
-        }
-      />
       <section className={'card table-card ' + TAB_CARD[activeTab]}>
+        <PageBar
+          onSlots={setSlots}
+          tabs={
+            <Segmented
+              value={activeTab}
+              onChange={switchTab}
+              options={[
+                { value: 'conn', label: '连接日志' },
+                { value: 'kernel', label: '内核日志' },
+                { value: 'events', label: '事件' },
+              ]}
+            />
+          }
+        />
         <Swap id={activeTab} order={LOG_TABS.indexOf(activeTab)}>
           {activeTab === 'conn' ? (
             <ConnLog c={c} slots={slots} />
@@ -150,16 +150,10 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
       <PageBarFill
         slots={slots}
         search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接日志" />}
-        resume={paused ? togglePause : undefined}
-        filtered={outcome !== 'all'}
-        menu={
+        filters={
           <>
-            <MenuField label="结果">
-              <Select ariaLabel="结果筛选" value={outcome} onChange={setOutcome} options={OUTCOME_PILLS} />
-            </MenuField>
-            <MenuField label="暂停刷新">
-              <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={togglePause} />
-            </MenuField>
+            <Select ariaLabel="结果筛选" className={filterClass(outcome !== 'all')} value={outcome} onChange={setOutcome} options={OUTCOME_PILLS} />
+            <PauseTool paused={paused} onToggle={togglePause} />
           </>
         }
         action={
@@ -269,16 +263,10 @@ function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
       <PageBarFill
         slots={slots}
         search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索内核日志" />}
-        resume={paused ? togglePause : undefined}
-        filtered={level !== 'all'}
-        menu={
+        filters={
           <>
-            <MenuField label="等级">
-              <Select ariaLabel="等级筛选" value={level} onChange={setLevel} options={LEVEL_PILLS} />
-            </MenuField>
-            <MenuField label="暂停刷新">
-              <SettingSwitch ariaLabel="暂停刷新" on={paused} onToggle={togglePause} />
-            </MenuField>
+            <Select ariaLabel="等级筛选" className={filterClass(level !== 'all')} value={level} onChange={setLevel} options={LEVEL_PILLS} />
+            <PauseTool paused={paused} onToggle={togglePause} />
           </>
         }
         action={

@@ -1,8 +1,7 @@
 import { Icon } from './Icon';
-import { tip } from './Tooltip';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useFormDraft } from '../lib/formDraft';
-import { Card, SettingRow, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText } from './ui';
+import { Card, SettingRow, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText, IconButton } from './ui';
 import { LocalError } from './Editors';
 import {
   dnsCacheError,
@@ -267,15 +266,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
                         onChange={(e) => set('servers', value.servers.map((s, j) => (j === i ? e.target.value : s)))}
                       />
                       <MoveButtons subject=" DNS" index={i} count={value.servers.length} onMove={(dir) => move(i, dir)} />
-                      <button
-                        type="button"
-                        className="ib danger"
-                        {...tip('删除 DNS')}
-                        onClick={() => set('servers', value.servers.filter((_, j) => j !== i))}
-                        aria-label="删除 DNS"
-                      >
-                        <Icon name="x" size={14} />
-                      </button>
+                      <IconButton icon="x" label="删除 DNS" danger onClick={() => set('servers', value.servers.filter((_, j) => j !== i))} />
                     </div>
                   ))}
                 </div>

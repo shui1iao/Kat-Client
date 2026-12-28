@@ -21,7 +21,7 @@ import (
 type proxySession struct {
 	name          string
 	pc            outbound.PacketConn
-	last          udpActivity
+	last          activityClock
 	lastWDeadline time.Time // sendLoop owns all writes
 	chain         []string  // outbound chain chosen at creation (name, group members)
 	hops          *hops     // includes lazy group members opened after session setup

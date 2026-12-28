@@ -174,7 +174,7 @@ pub fn format_proxy_env(
             "$env:HTTP_PROXY=\"http://127.0.0.1:{http}\"; $env:HTTPS_PROXY=\"http://127.0.0.1:{http}\"; $env:ALL_PROXY=\"socks5://127.0.0.1:{socks}\""
         )),
         "cmd" => Some(format!(
-            "set HTTP_PROXY=http://127.0.0.1:{http} && set HTTPS_PROXY=http://127.0.0.1:{http} && set ALL_PROXY=socks5://127.0.0.1:{socks}"
+            "set \"HTTP_PROXY=http://127.0.0.1:{http}\" && set \"HTTPS_PROXY=http://127.0.0.1:{http}\" && set \"ALL_PROXY=socks5://127.0.0.1:{socks}\""
         )),
         "bash" => Some(format!(
             "export http_proxy=http://127.0.0.1:{http} https_proxy=http://127.0.0.1:{http} all_proxy=socks5://127.0.0.1:{socks}"
@@ -1120,7 +1120,7 @@ mod tests {
         );
         assert_eq!(
             format_proxy_env("cmd", Some(8890), Some(8891)).unwrap(),
-            "set HTTP_PROXY=http://127.0.0.1:8890 && set HTTPS_PROXY=http://127.0.0.1:8890 && set ALL_PROXY=socks5://127.0.0.1:8891"
+            "set \"HTTP_PROXY=http://127.0.0.1:8890\" && set \"HTTPS_PROXY=http://127.0.0.1:8890\" && set \"ALL_PROXY=socks5://127.0.0.1:8891\""
         );
         assert_eq!(
             format_proxy_env("bash", Some(8890), Some(8891)).unwrap(),
@@ -1136,7 +1136,7 @@ mod tests {
         assert!(st.select_copy_proxy("999999", "k3-copy-ps").is_err());
         assert_eq!(
             st.select_copy_proxy(&r.revision, "k3-copy-cmd").unwrap().as_deref(),
-            Some("set HTTP_PROXY=http://127.0.0.1:8890 && set HTTPS_PROXY=http://127.0.0.1:8890 && set ALL_PROXY=socks5://127.0.0.1:8891")
+            Some("set \"HTTP_PROXY=http://127.0.0.1:8890\" && set \"HTTPS_PROXY=http://127.0.0.1:8890\" && set \"ALL_PROXY=socks5://127.0.0.1:8891\"")
         );
         assert!(st.pending.is_none());
         assert_eq!(st.select_copy_proxy(&r.revision, "k3-proxy").unwrap(), None);

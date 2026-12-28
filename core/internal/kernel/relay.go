@@ -139,7 +139,7 @@ func (s *Server) copyStream(dst, src net.Conn, m meter) (string, error) {
 				if n > 0 {
 					m.add(int(n))
 					if act != nil {
-						act.Store(time.Now().UnixNano())
+						act.touch(time.Now())
 					}
 				}
 				if e != nil || n < spliceChunk {
@@ -202,8 +202,8 @@ func closeWrite(c net.Conn) error {
 
 // LimitedReader only reports progress on chunk completion. Without an independent
 // kernel activity signal keep the wrappers on each Read/Write, even on raw TCP.
-func spliceTCP(c net.Conn) (*net.TCPConn, *atomic.Int64) {
-	var last *atomic.Int64
+func spliceTCP(c net.Conn) (*net.TCPConn, *activityClock) {
+	var last *activityClock
 	if a, ok := c.(*activityStream); ok {
 		if !a.kernelProgress {
 			return nil, nil
@@ -216,7 +216,7 @@ func spliceTCP(c net.Conn) (*net.TCPConn, *atomic.Int64) {
 
 type activityStream struct {
 	net.Conn
-	last           *atomic.Int64
+	last           *activityClock
 	kernelProgress bool
 	preserveWrites bool // outbound may map a single Write to a protocol record
 	drain          *relayDrain
@@ -224,7 +224,7 @@ type activityStream struct {
 
 func (c *activityStream) advance() {
 	if c.last != nil {
-		c.last.Store(time.Now().UnixNano())
+		c.last.touch(time.Now())
 	}
 	if c.drain != nil && c.drain.started.Load() {
 		c.drain.refresh()
@@ -360,11 +360,11 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		prevProgress, hasProgress = tcpPairProgress(a, b)
 	}
 	splice = splice && hasProgress
-	var activity *atomic.Int64
+	var activity *activityClock
 	if idle > 0 {
-		var last atomic.Int64
+		var last activityClock
 		activity = &last
-		last.Store(time.Now().UnixNano())
+		last.touch(time.Now())
 		stop := make(chan struct{})
 		exited := make(chan struct{})
 		defer func() { close(stop); <-exited }()
@@ -378,12 +378,11 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 				case <-stop:
 					return
 				case <-timer.C:
-					remaining := idle - time.Since(time.Unix(0, last.Load()))
-					if remaining <= 0 {
+					if !last.active(idle) {
 						if hasProgress {
 							if cur, ok := tcpPairProgress(originalA, originalB); ok && cur != prevProgress {
 								prevProgress = cur
-								last.Store(time.Now().UnixNano())
+								last.touch(time.Now())
 								timer.Reset(idle)
 								continue
 							}
@@ -392,7 +391,7 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 						originalB.Close()
 						return
 					}
-					timer.Reset(remaining)
+					timer.Reset(time.Until(last.deadline(idle)))
 				}
 			}
 		}()

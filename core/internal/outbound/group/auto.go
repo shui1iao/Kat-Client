@@ -651,6 +651,7 @@ func (g *autoGroup) urlTestReevalLocked(now time.Time, trigger switchTrigger) {
 	if g.cold {
 		g.cold = false
 		g.switchToLocked(best, now, triggerInitial)
+		g.notifyFastReadyLocked()
 		return
 	}
 	if !g.fallbackUpLocked(g.cur) || !g.st[g.cur].probeOK {
@@ -1226,6 +1227,10 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 		s.consec++
 		if s.consec >= g.cfg.maxFailed || refused {
 			s.recovery.observe(false, now)
+		}
+		if s.recovery.down {
+			// Coming back takes two good probes; one round is not enough.
+			g.scheduleRecoveryLocked(i, now)
 		}
 		if s.consec == g.cfg.maxFailed {
 			// The member is now skipped; re-test at once so that it can

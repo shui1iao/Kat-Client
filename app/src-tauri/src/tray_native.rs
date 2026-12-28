@@ -8,36 +8,29 @@ use crate::tray_popup::PopupSize;
 pub const POPUP_WIDTH_LOGICAL: f32 = 288.0;
 pub const POPUP_MAX_HEIGHT_LOGICAL: f32 = 560.0;
 pub const OUTER_PAD: f32 = 8.0;
-pub const OUTER_RADIUS: f32 = 12.0;
 pub const BORDER_WIDTH: f32 = 1.0;
 
 const HEADER_H: f32 = 34.0;
 const HEADER_MB: f32 = 4.0;
 const NOTICE_H: f32 = 30.0;
 const NOTICE_MB: f32 = 4.0;
-const SEG_H: f32 = 32.0;
-const SEG_RADIUS: f32 = 8.0;
-const SEG_PAD: f32 = 3.0;
-const SEG_THUMB_RADIUS: f32 = 5.0;
 const SEG_MB: f32 = 6.0;
-const GROUP_BOX_PAD: f32 = 2.0;
-const GROUP_BOX_RADIUS: f32 = 8.0;
-const GROUP_BOX_MB: f32 = 4.0;
 const ROW_H: f32 = 32.0;
-const ROW_RADIUS: f32 = 8.0;
-const INNER_RADIUS: f32 = 6.0;
+const ROW_GAP: f32 = 2.0;
+const ROW_PAD: f32 = 10.0;
+const DISABLED: f32 = 0.45;
 const LABEL_H: f32 = 22.0;
 const SEP_H: f32 = 11.0;
-const SWITCH_W: f32 = 32.0;
-const SWITCH_H: f32 = 18.0;
-const SWITCH_KNOB_D: f32 = 14.0;
+const SWITCH_W: f32 = 40.0;
+const SWITCH_H: f32 = 20.0;
+const SWITCH_KNOB_D: f32 = 16.0;
 const SCROLLBAR_W: f32 = 4.0;
 
 const LOGO_RGBA: &[u8] = include_bytes!("../icons/icon-128.rgba");
 const LOGO_DIM: usize = 128;
 
 // ============================================================================
-// 1. Theme & Color Palette (exact 1:1 parity with app/src/design/tokens.css)
+// 1. Theme & Color Palette (generated from app/src/design/tokens.css by build.rs)
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,13 +77,13 @@ impl Color {
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub card: Color,
-    pub border: Color,
-    pub card2: Color,
-    pub seg_track: Color,
-    pub seg_thumb: Color,
-    pub seg_thumb_border: Color,
+    pub edge: Color,
+    pub line: Color,
     pub hover: Color,
-    pub sep: Color,
+    pub current: Color,
+    pub notice: Color,
+    pub solid: Color,
+    pub on_solid: Color,
     pub accent: Color,
     pub text: Color,
     pub text2: Color,
@@ -98,69 +91,23 @@ pub struct Palette {
     pub ok: Color,
     pub mid: Color,
     pub bad: Color,
-    pub muted: Color,
-    pub notice_bg: Color,
-    pub quit_hover_bg: Color,
-    pub quit_hover_text: Color,
-    pub sw_off: Color,
-    pub sw_on: Color,
-    pub sw_knob: Color,
+    pub bad_soft: Color,
+    pub switch_off: Color,
     pub scroll: Color,
 }
+
+mod design {
+    use super::{Color, Palette};
+    include!(concat!(env!("OUT_DIR"), "/design_tokens.rs"));
+}
+pub use design::OUTER_RADIUS;
+use design::{CONTROL_H, FS_META, FS_MICRO, FS_TITLE, INNER_RADIUS, ROW_RADIUS};
 
 impl Palette {
     pub const fn for_theme(theme: Theme) -> Self {
         match theme {
-            Theme::Dark => Self {
-                card: Color::rgb(0x24, 0x27, 0x2E),
-                border: Color::rgba(255, 255, 255, 28),           // 0.11
-                card2: Color::rgba(255, 255, 255, 14),            // 0.055
-                seg_track: Color::rgba(0, 0, 0, 61),              // 0.24
-                seg_thumb: Color::rgb(0x3B, 0x40, 0x4A),
-                seg_thumb_border: Color::rgba(0, 0, 0, 0),
-                hover: Color::rgba(255, 255, 255, 17),            // 0.068
-                sep: Color::rgba(255, 255, 255, 17),              // 0.065
-                accent: Color::rgb(0x0A, 0x84, 0xFF),
-                text: Color::rgb(0xF2, 0xF4, 0xF7),
-                text2: Color::rgb(0xB9, 0xC0, 0xCA),
-                text3: Color::rgb(0x87, 0x8F, 0x9B),
-                ok: Color::rgb(0x30, 0xD1, 0x58),
-                mid: Color::rgb(0xFF, 0xC5, 0x3D),
-                bad: Color::rgb(0xFF, 0x45, 0x3A),
-                muted: Color::rgb(0x87, 0x8F, 0x9B),
-                notice_bg: Color::rgba(0x0A, 0x84, 0xFF, 38),     // 0.15
-                quit_hover_bg: Color::rgba(0xFF, 0x45, 0x3A, 36), // 0.14
-                quit_hover_text: Color::rgb(0xFF, 0x45, 0x3A),
-                sw_off: Color::rgba(255, 255, 255, 36),           // 0.14
-                sw_on: Color::rgb(0x0A, 0x84, 0xFF),
-                sw_knob: Color::rgb(0xFF, 0xFF, 0xFF),
-                scroll: Color::rgba(255, 255, 255, 48),
-            },
-            Theme::Light => Self {
-                card: Color::rgb(0xFF, 0xFF, 0xFF),
-                border: Color::rgba(15, 23, 42, 43),              // 0.17
-                card2: Color::rgba(15, 23, 42, 11),               // 0.042
-                seg_track: Color::rgba(15, 23, 42, 15),           // 0.058
-                seg_thumb: Color::rgb(0xFF, 0xFF, 0xFF),
-                seg_thumb_border: Color::rgba(15, 23, 42, 20),    // 0.08
-                hover: Color::rgba(15, 23, 42, 13),               // 0.052
-                sep: Color::rgba(15, 23, 42, 17),                 // 0.065
-                accent: Color::rgb(0x00, 0x7A, 0xFF),
-                text: Color::rgb(0x1D, 0x1D, 0x1F),
-                text2: Color::rgb(0x48, 0x4C, 0x54),
-                text3: Color::rgb(0x6E, 0x73, 0x7D),
-                ok: Color::rgb(0x1E, 0x9E, 0x46),
-                mid: Color::rgb(0xA8, 0x6E, 0x00),
-                bad: Color::rgb(0xD9, 0x38, 0x31),
-                muted: Color::rgb(0x6E, 0x73, 0x7D),
-                notice_bg: Color::rgba(0x00, 0x7A, 0xFF, 26),     // 0.10
-                quit_hover_bg: Color::rgba(0xD9, 0x38, 0x31, 23), // 0.09
-                quit_hover_text: Color::rgb(0xD9, 0x38, 0x31),
-                sw_off: Color::rgba(15, 23, 42, 41),              // 0.16
-                sw_on: Color::rgb(0x00, 0x7A, 0xFF),
-                sw_knob: Color::rgb(0xFF, 0xFF, 0xFF),
-                scroll: Color::rgba(15, 23, 42, 46),
-            },
+            Theme::Dark => design::DARK,
+            Theme::Light => design::LIGHT,
         }
     }
 
@@ -169,7 +116,7 @@ impl Palette {
             Some("ok") => self.ok,
             Some("mid") => self.mid,
             Some("bad") => self.bad,
-            _ => self.muted,
+            _ => self.text3,
         }
     }
 }
@@ -378,6 +325,15 @@ fn split_title(title: &str) -> (&str, &str) {
     (title, "")
 }
 
+/// Whether every id still stands for the same action.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn same_actions(a: &[Node], b: &[Node]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.id == b.id && a.action == b.action && same_actions(&a.children, &b.children)
+        })
+}
+
 fn is_separator(n: &Node) -> bool {
     n.id.is_empty()
 }
@@ -459,6 +415,109 @@ fn ordered_root_nodes(nodes: &[Node]) -> Vec<&Node> {
     out
 }
 
+/// What a row shows at its right end.
+enum Trailing<'a> {
+    None,
+    Open(&'a str),
+    Badge(&'a str, Color),
+    Switch(bool),
+}
+
+struct Row<'a> {
+    rect: RectF,
+    label: &'a str,
+    icon: Option<IconKind>,
+    enabled: bool,
+    current: bool,
+    trailing: Trailing<'a>,
+    target: HitTarget,
+}
+
+/// Collects what the menu shows. Every line of the menu is a `row`.
+struct Painter {
+    pal: Palette,
+    hovered: Option<usize>,
+    items: Vec<InteractiveItem>,
+    shapes: Vec<ShapeDraw>,
+    texts: Vec<TextDraw>,
+}
+
+impl Painter {
+    fn hit(&mut self, rect: RectF, in_list: bool, enabled: bool, is_segment: bool, target: HitTarget) -> bool {
+        let index = self.items.len();
+        let is_quit = matches!(&target, HitTarget::SelectItem { id, .. } if id == "quit");
+        self.items.push(InteractiveItem { rect, in_list, enabled, is_quit, is_segment, target });
+        enabled && self.hovered == Some(index)
+    }
+
+    fn fill(&mut self, rect: RectF, radius: f32, color: Color, in_list: bool) {
+        self.shapes.push(ShapeDraw::RoundedRect { rect, radius, color, in_list });
+    }
+
+    fn icon(&mut self, kind: IconKind, x: f32, row: RectF, size: f32, color: Color, in_list: bool) {
+        let rect = RectF::new(x, row.y + (row.h - size) * 0.5, size, size);
+        self.shapes.push(ShapeDraw::Icon { kind, rect, color, stroke: 1.7, in_list });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, rect: RectF, text: &str, size: f32, weight: FontWeight, color: Color, align: TextAlign, in_list: bool) {
+        self.texts.push(TextDraw { rect, text: text.to_owned(), size, weight, color, align, in_list });
+    }
+
+    fn separator(&mut self, x: f32, y: f32, w: f32) {
+        self.fill(RectF::new(x + ROW_PAD, y + 5.0, w - 2.0 * ROW_PAD, 1.0), 0.0, self.pal.line, true);
+    }
+
+    fn row(&mut self, row: Row<'_>) {
+        let Row { rect, label, icon, enabled, current, trailing, target } = row;
+        let quit = matches!(&target, HitTarget::SelectItem { id, .. } if id == "quit");
+        let hovered = self.hit(rect, true, enabled, false, target);
+        let pal = self.pal;
+        if current {
+            self.fill(rect, ROW_RADIUS, pal.current, true);
+        }
+        if hovered {
+            self.fill(rect, ROW_RADIUS, if quit { pal.bad_soft } else { pal.hover }, true);
+        }
+        let dim = if enabled { 1.0 } else { DISABLED };
+        let ink = if hovered && quit {
+            pal.bad
+        } else if current {
+            pal.accent
+        } else {
+            pal.text
+        }
+        .with_alpha_scale(dim);
+        let mut left = rect.x + ROW_PAD;
+        if let Some(kind) = icon {
+            let color = if (hovered && quit) || current { ink } else { pal.text2.with_alpha_scale(dim) };
+            self.icon(kind, left, rect, 16.0, color, true);
+            left += 26.0;
+        }
+        let mut right = rect.right() - ROW_PAD;
+        let aside = match trailing {
+            Trailing::None => None,
+            Trailing::Open(value) => {
+                self.icon(IconKind::ChevRight, right - 12.0, rect, 14.0, pal.text3.with_alpha_scale(dim), true);
+                right -= 18.0;
+                (!value.is_empty()).then_some((value, 104.0, pal.text3))
+            }
+            Trailing::Badge(value, color) => Some((value, 58.0, color)),
+            Trailing::Switch(on) => {
+                let switch = RectF::new(right - SWITCH_W, rect.y + (rect.h - SWITCH_H) * 0.5, SWITCH_W, SWITCH_H);
+                self.shapes.push(ShapeDraw::Switch { rect: switch, on, disabled: !enabled, in_list: true });
+                right -= SWITCH_W + 8.0;
+                None
+            }
+        };
+        if let Some((value, width, color)) = aside {
+            self.text(RectF::new(right - width, rect.y, width, rect.h), value, FS_MICRO, FontWeight::Regular, color.with_alpha_scale(dim), TextAlign::Right, true);
+            right -= width + 6.0;
+        }
+        self.text(RectF::new(left, rect.y, (right - left).max(40.0), rect.h), label, FS_META, FontWeight::Medium, ink, TextAlign::Left, true);
+    }
+}
+
 impl Layout {
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
@@ -474,689 +533,153 @@ impl Layout {
     ) -> Self {
         let pal = Palette::for_theme(theme);
         let width = POPUP_WIDTH_LOGICAL;
-        let content_x = OUTER_PAD;
-        let content_w = width - 2.0 * OUTER_PAD;
+        let x = OUTER_PAD;
+        let w = width - 2.0 * OUTER_PAD;
         let max_h = max_height.clamp(120.0, POPUP_MAX_HEIGHT_LOGICAL);
+        let panel = if path.is_empty() { None } else { find_panel(nodes, path) };
+        let mut p = Painter { pal, hovered, items: Vec::new(), shapes: Vec::new(), texts: Vec::new() };
 
-        let panel = if path.is_empty() {
-            None
-        } else {
-            find_panel(nodes, path)
-        };
-
-        let mut items: Vec<InteractiveItem> = Vec::new();
-        let mut shapes: Vec<ShapeDraw> = Vec::new();
-        let mut texts: Vec<TextDraw> = Vec::new();
-
-        // --- Header (34px) ---
-        let header_y = OUTER_PAD;
+        // --- Header ---
+        let header = RectF::new(x, OUTER_PAD, w, HEADER_H);
         if let Some(sub) = panel {
             let parent_title = if path.len() > 1 && !(path.len() == 2 && path[0] == "groups") {
-                find_panel(nodes, &path[..path.len() - 1])
-                    .map(|p| split_title(&p.title).0)
-                    .unwrap_or("Kat")
+                find_panel(nodes, &path[..path.len() - 1]).map(|p| split_title(&p.title).0).unwrap_or("Kat")
             } else {
                 "Kat"
             };
-            let back_w = (42.0 + (parent_title.chars().count().min(8) as f32) * 8.0).clamp(62.0, 112.0);
-            let back_rect = RectF::new(content_x + 2.0, header_y + 3.0, back_w, 28.0);
-            let back_idx = items.len();
-            items.push(InteractiveItem {
-                rect: back_rect,
-                in_list: false,
-                enabled: true,
-                is_quit: false,
-                is_segment: false,
-                target: HitTarget::Back,
-            });
-            if hovered == Some(back_idx) {
-                shapes.push(ShapeDraw::RoundedRect {
-                    rect: back_rect,
-                    radius: INNER_RADIUS,
-                    color: pal.hover,
-                    in_list: false,
-                });
+            let back_w = (44.0 + (parent_title.chars().count().min(8) as f32) * 9.0).clamp(66.0, 118.0);
+            let back = RectF::new(x, header.y + 3.0, back_w, 28.0);
+            if p.hit(back, false, true, false, HitTarget::Back) {
+                p.fill(back, INNER_RADIUS, pal.hover, false);
             }
-            shapes.push(ShapeDraw::Icon {
-                kind: IconKind::ChevLeft,
-                rect: RectF::new(back_rect.x + 4.0, back_rect.y + 7.0, 14.0, 14.0),
-                color: pal.accent,
-                stroke: 1.8,
-                in_list: false,
-            });
-            texts.push(TextDraw {
-                rect: RectF::new(back_rect.x + 20.0, back_rect.y, back_rect.w - 24.0, back_rect.h),
-                text: parent_title.to_owned(),
-                size: 12.5,
-                weight: FontWeight::Medium,
-                color: pal.accent,
-                align: TextAlign::Left,
-                in_list: false,
-            });
-            let title_x = back_rect.right() + 6.0;
-            let title_w = (content_x + content_w - 6.0 - title_x).max(40.0);
-            texts.push(TextDraw {
-                rect: RectF::new(title_x, header_y, title_w, HEADER_H),
-                text: split_title(&sub.title).0.to_owned(),
-                size: 13.0,
-                weight: FontWeight::SemiBold,
-                color: pal.text,
-                align: TextAlign::Right,
-                in_list: false,
-            });
+            p.icon(IconKind::ChevLeft, back.x + 5.0, back, 14.0, pal.accent, false);
+            p.text(RectF::new(back.x + 22.0, back.y, back.w - 26.0, back.h), parent_title, FS_META, FontWeight::Medium, pal.accent, TextAlign::Left, false);
+            let title_x = back.right() + 6.0;
+            let title = RectF::new(title_x, header.y, (header.right() - ROW_PAD - title_x).max(40.0), HEADER_H);
+            p.text(title, split_title(&sub.title).0, FS_META, FontWeight::SemiBold, pal.text, TextAlign::Right, false);
         } else {
-            shapes.push(ShapeDraw::Logo {
-                rect: RectF::new(content_x + 6.0, header_y + 7.0, 20.0, 20.0),
-            });
-            texts.push(TextDraw {
-                rect: RectF::new(content_x + 34.0, header_y, content_w - 40.0, HEADER_H),
-                text: "Kat".into(),
-                size: 14.5,
-                weight: FontWeight::SemiBold,
-                color: pal.text,
-                align: TextAlign::Left,
-                in_list: false,
-            });
+            p.shapes.push(ShapeDraw::Logo { rect: RectF::new(x + 8.0, header.y + 7.0, 20.0, 20.0) });
+            p.text(RectF::new(x + 36.0, header.y, w - 44.0, HEADER_H), "Kat", FS_TITLE, FontWeight::SemiBold, pal.text, TextAlign::Left, false);
         }
+        let mut cursor_y = header.bottom() + HEADER_MB;
 
-        let mut cursor_y = header_y + HEADER_H + HEADER_MB;
-
-        // --- Optional Notice Banner (strictly below header, never overlapping it) ---
+        // --- Optional notice, strictly below the header ---
         if let Some(msg) = notice.filter(|m| !m.is_empty()) {
-            let nrect = RectF::new(content_x + 2.0, cursor_y, content_w - 4.0, NOTICE_H);
-            shapes.push(ShapeDraw::RoundedRect {
-                rect: nrect,
-                radius: ROW_RADIUS,
-                color: pal.notice_bg,
-                in_list: false,
-            });
-            shapes.push(ShapeDraw::Icon {
-                kind: IconKind::Info,
-                rect: RectF::new(nrect.x + 8.0, nrect.y + 8.0, 14.0, 14.0),
-                color: pal.accent,
-                stroke: 1.75,
-                in_list: false,
-            });
-            texts.push(TextDraw {
-                rect: RectF::new(nrect.x + 28.0, nrect.y, nrect.w - 36.0, nrect.h),
-                text: msg.to_owned(),
-                size: 12.0,
-                weight: FontWeight::Medium,
-                color: pal.text2,
-                align: TextAlign::Left,
-                in_list: false,
-            });
+            let rect = RectF::new(x, cursor_y, w, NOTICE_H);
+            p.fill(rect, ROW_RADIUS, pal.notice, false);
+            p.icon(IconKind::Info, rect.x + ROW_PAD, rect, 14.0, pal.accent, false);
+            p.text(RectF::new(rect.x + 32.0, rect.y, rect.w - 40.0, rect.h), msg, FS_MICRO, FontWeight::Medium, pal.text2, TextAlign::Left, false);
             cursor_y += NOTICE_H + NOTICE_MB;
         }
 
+        // --- Rows, in list coordinates starting at list_top ---
         let list_top = cursor_y;
         let mut y = list_top;
-
-        // --- Body Items (measured in list coordinates starting at list_top) ---
-        if let Some(sub) = panel {
-            let clean = tidy_nodes(&sub.children);
-            for (idx, n) in clean.iter().enumerate() {
-                if is_separator(n) {
-                    shapes.push(ShapeDraw::RoundedRect {
-                        rect: RectF::new(content_x + 6.0, y + 5.0, content_w - 12.0, 1.0),
-                        radius: 0.0,
-                        color: pal.sep,
-                        in_list: true,
-                    });
-                    y += SEP_H;
-                    continue;
-                }
-                let row_rect = RectF::new(content_x, y, content_w, ROW_H);
-                let enabled = !busy && n.enabled;
-                let item_idx = items.len();
-                let is_hovered = enabled && hovered == Some(item_idx);
-
-                if !n.children.is_empty() {
-                    let mut next_path = path.to_vec();
-                    next_path.push(n.id.clone());
-                    items.push(InteractiveItem {
-                        rect: row_rect,
-                        in_list: true,
-                        enabled,
-                        is_quit: false,
-                        is_segment: false,
-                        target: HitTarget::OpenSubmenu(next_path),
-                    });
-                    if is_hovered {
-                        shapes.push(ShapeDraw::RoundedRect {
-                            rect: row_rect,
-                            radius: ROW_RADIUS,
-                            color: pal.hover,
-                            in_list: true,
-                        });
-                    }
-                    let (name, val) = split_title(&n.title);
-                    let fg = if enabled { pal.text } else { pal.text3.with_alpha_scale(0.55) };
-                    let val_w = if val.is_empty() { 0.0 } else { 88.0 };
-                    texts.push(TextDraw {
-                        rect: RectF::new(
-                            row_rect.x + 8.0,
-                            row_rect.y,
-                            row_rect.w - 32.0 - val_w,
-                            row_rect.h,
-                        ),
-                        text: name.to_owned(),
-                        size: 13.0,
-                        weight: FontWeight::Regular,
-                        color: fg,
-                        align: TextAlign::Left,
-                        in_list: true,
-                    });
-                    if !val.is_empty() {
-                        texts.push(TextDraw {
-                            rect: RectF::new(
-                                row_rect.right() - 24.0 - val_w,
-                                row_rect.y,
-                                val_w,
-                                row_rect.h,
-                            ),
-                            text: val.to_owned(),
-                            size: 12.0,
-                            weight: FontWeight::Regular,
-                            color: pal.text3,
-                            align: TextAlign::Right,
-                            in_list: true,
-                        });
-                    }
-                    shapes.push(ShapeDraw::Icon {
-                        kind: IconKind::ChevRight,
-                        rect: RectF::new(row_rect.right() - 20.0, row_rect.y + 9.0, 14.0, 14.0),
-                        color: pal.text3,
-                        stroke: 1.7,
-                        in_list: true,
-                    });
-                } else if let Some(checked) = n.checked {
-                    items.push(InteractiveItem {
-                        rect: row_rect,
-                        in_list: true,
-                        enabled,
-                        is_quit: false,
-                        is_segment: false,
-                        target: HitTarget::SelectItem {
-                            id: n.id.clone(),
-                            is_radio: true,
-                            checked,
-                        },
-                    });
-                    if is_hovered {
-                        shapes.push(ShapeDraw::RoundedRect {
-                            rect: row_rect,
-                            radius: ROW_RADIUS,
-                            color: pal.hover,
-                            in_list: true,
-                        });
-                    }
+        let list = match panel {
+            Some(sub) => tidy_nodes(&sub.children),
+            None => ordered_root_nodes(nodes),
+        };
+        for (i, n) in list.iter().enumerate() {
+            let gap = if i + 1 < list.len() { ROW_GAP } else { 0.0 };
+            if is_separator(n) {
+                p.separator(x, y, w);
+                y += SEP_H;
+                continue;
+            }
+            // Mode: the interface's segmented control
+            if panel.is_none()
+                && n.id == "mode"
+                && !n.children.is_empty()
+                && n.children.iter().all(|c| c.checked.is_some() && c.children.is_empty())
+            {
+                let track = RectF::new(x, y, w, CONTROL_H);
+                p.shapes.push(ShapeDraw::RoundedStroke { rect: track, radius: ROW_RADIUS, stroke: 1.0, color: pal.edge, in_list: true });
+                let cell_w = track.w / n.children.len() as f32;
+                for (ci, child) in n.children.iter().enumerate() {
+                    let cell = RectF::new(track.x + ci as f32 * cell_w, track.y, cell_w, track.h);
+                    let checked = child.checked == Some(true);
+                    let enabled = !busy && n.enabled && child.enabled;
+                    let target = HitTarget::SelectItem { id: child.id.clone(), is_radio: true, checked };
+                    let hovered = p.hit(cell, true, enabled, true, target);
+                    let dim = if enabled { 1.0 } else { DISABLED };
                     if checked {
-                        shapes.push(ShapeDraw::Icon {
-                            kind: IconKind::Check,
-                            rect: RectF::new(row_rect.x + 8.0, row_rect.y + 9.0, 14.0, 14.0),
-                            color: if enabled { pal.accent } else { pal.text3 },
-                            stroke: 2.2,
-                            in_list: true,
-                        });
+                        p.fill(cell, ROW_RADIUS, pal.solid.with_alpha_scale(dim), true);
                     }
-                    let badge_text: Option<(&str, Option<&str>)> = match n.detail.as_deref() {
-                        Some(d) => Some((d, n.tone.as_deref())),
-                        None if n.id.starts_with("k3-member-") && !n.id.ends_with("-auto") => {
-                            Some(("—", Some("muted")))
-                        }
-                        None => None,
+                    let ink = if checked {
+                        pal.on_solid
+                    } else if hovered {
+                        pal.text
+                    } else {
+                        pal.text2
                     };
-                    let badge_w = if badge_text.is_some() { 54.0 } else { 0.0 };
-                    let fg = if enabled { pal.text } else { pal.text3.with_alpha_scale(0.55) };
-                    texts.push(TextDraw {
-                        rect: RectF::new(
-                            row_rect.x + 30.0,
-                            row_rect.y,
-                            (row_rect.w - 38.0 - badge_w).max(40.0),
-                            row_rect.h,
-                        ),
-                        text: n.title.clone(),
-                        size: 13.0,
-                        weight: if checked {
-                            FontWeight::Medium
-                        } else {
-                            FontWeight::Regular
-                        },
-                        color: fg,
-                        align: TextAlign::Left,
-                        in_list: true,
-                    });
-                    if let Some((detail, tone)) = badge_text {
-                        texts.push(TextDraw {
-                            rect: RectF::new(
-                                row_rect.right() - 8.0 - badge_w,
-                                row_rect.y,
-                                badge_w,
-                                row_rect.h,
-                            ),
-                            text: detail.to_owned(),
-                            size: 12.0,
-                            weight: FontWeight::Medium,
-                            color: pal.tone_color(tone),
-                            align: TextAlign::Right,
-                            in_list: true,
-                        });
-                    }
-                } else {
-                    items.push(InteractiveItem {
-                        rect: row_rect,
-                        in_list: true,
-                        enabled,
-                        is_quit: false,
-                        is_segment: false,
-                        target: HitTarget::SelectItem {
-                            id: n.id.clone(),
-                            is_radio: false,
-                            checked: false,
-                        },
-                    });
-                    if is_hovered {
-                        shapes.push(ShapeDraw::RoundedRect {
-                            rect: row_rect,
-                            radius: ROW_RADIUS,
-                            color: pal.hover,
-                            in_list: true,
-                        });
-                    }
-                    let fg = if enabled { pal.text } else { pal.text3.with_alpha_scale(0.55) };
-                    texts.push(TextDraw {
-                        rect: RectF::new(row_rect.x + 10.0, row_rect.y, row_rect.w - 20.0, row_rect.h),
-                        text: n.title.clone(),
-                        size: 13.0,
-                        weight: FontWeight::Regular,
-                        color: fg,
-                        align: TextAlign::Left,
-                        in_list: true,
-                    });
+                    p.text(cell, &child.title, FS_META, FontWeight::Medium, ink.with_alpha_scale(dim), TextAlign::Center, true);
                 }
-                y += ROW_H + if idx + 1 < clean.len() { 2.0 } else { 0.0 };
+                y += CONTROL_H + SEG_MB;
+                continue;
             }
-        } else {
-            let clean = ordered_root_nodes(nodes);
-            let mut i = 0;
-            while i < clean.len() {
-                let n = clean[i];
-                if is_separator(n) {
-                    shapes.push(ShapeDraw::RoundedRect {
-                        rect: RectF::new(content_x + 6.0, y + 5.0, content_w - 12.0, 1.0),
-                        radius: 0.0,
-                        color: pal.sep,
-                        in_list: true,
+            // Policy groups: a label and one row per group
+            if panel.is_none() && n.id == "groups" && !n.children.is_empty() {
+                p.text(RectF::new(x + ROW_PAD, y, w - 2.0 * ROW_PAD, LABEL_H), split_title(&n.title).0, FS_MICRO, FontWeight::Regular, pal.text3, TextAlign::Left, true);
+                y += LABEL_H;
+                for (gi, g) in n.children.iter().enumerate() {
+                    let (label, value) = split_title(&g.title);
+                    p.row(Row {
+                        rect: RectF::new(x, y, w, ROW_H),
+                        label,
+                        icon: None,
+                        enabled: !busy && n.enabled && g.enabled,
+                        current: false,
+                        trailing: Trailing::Open(value),
+                        target: HitTarget::OpenSubmenu(vec![n.id.clone(), g.id.clone()]),
                     });
-                    y += SEP_H;
-                    i += 1;
-                    continue;
+                    y += ROW_H + if gi + 1 < n.children.len() { ROW_GAP } else { 0.0 };
                 }
-
-                // Mode 3-way segmented control
-                if n.id == "mode"
-                    && !n.children.is_empty()
-                    && n.children
-                        .iter()
-                        .all(|c| c.checked.is_some() && c.children.is_empty())
-                {
-                    let seg_rect = RectF::new(content_x + 2.0, y, content_w - 4.0, SEG_H);
-                    shapes.push(ShapeDraw::RoundedRect {
-                        rect: seg_rect,
-                        radius: SEG_RADIUS,
-                        color: pal.seg_track,
-                        in_list: true,
-                    });
-                    let count = n.children.len() as f32;
-                    let inner_x = seg_rect.x + SEG_PAD;
-                    let inner_y = seg_rect.y + SEG_PAD;
-                    let inner_w = seg_rect.w - 2.0 * SEG_PAD;
-                    let inner_h = seg_rect.h - 2.0 * SEG_PAD;
-                    let cell_w = inner_w / count;
-
-                    for (ci, child) in n.children.iter().enumerate() {
-                        let cell_rect = RectF::new(
-                            inner_x + ci as f32 * cell_w,
-                            inner_y,
-                            cell_w,
-                            inner_h,
-                        );
-                        let checked = child.checked == Some(true);
-                        let enabled = !busy && n.enabled && child.enabled;
-                        let item_idx = items.len();
-                        let is_hovered = enabled && hovered == Some(item_idx);
-                        items.push(InteractiveItem {
-                            rect: cell_rect,
-                            in_list: true,
-                            enabled,
-                            is_quit: false,
-                            is_segment: true,
-                            target: HitTarget::SelectItem {
-                                id: child.id.clone(),
-                                is_radio: true,
-                                checked,
-                            },
-                        });
-                        if checked {
-                            shapes.push(ShapeDraw::RoundedRect {
-                                rect: cell_rect,
-                                radius: SEG_THUMB_RADIUS,
-                                color: pal.seg_thumb,
-                                in_list: true,
-                            });
-                            if pal.seg_thumb_border.a > 0 {
-                                shapes.push(ShapeDraw::RoundedStroke {
-                                    rect: cell_rect,
-                                    radius: SEG_THUMB_RADIUS,
-                                    stroke: 1.0,
-                                    color: pal.seg_thumb_border,
-                                    in_list: true,
-                                });
-                            }
-                        } else if is_hovered {
-                            shapes.push(ShapeDraw::RoundedRect {
-                                rect: cell_rect,
-                                radius: SEG_THUMB_RADIUS,
-                                color: pal.hover,
-                                in_list: true,
-                            });
-                        }
-                        let fg = if !enabled {
-                            pal.text3.with_alpha_scale(0.55)
-                        } else if checked {
-                            pal.text
-                        } else {
-                            pal.text2
-                        };
-                        texts.push(TextDraw {
-                            rect: cell_rect,
-                            text: child.title.clone(),
-                            size: 12.5,
-                            weight: if checked {
-                                FontWeight::SemiBold
-                            } else {
-                                FontWeight::Regular
-                            },
-                            color: fg,
-                            align: TextAlign::Center,
-                            in_list: true,
-                        });
-                    }
-                    y += SEG_H + SEG_MB;
-                    i += 1;
-                    continue;
-                }
-
-                // Consecutive top-level switches (System Proxy / TUN) in a single recessed group box
-                if is_root_toggle(n) {
-                    let mut toggles = vec![n];
-                    while i + 1 < clean.len() && is_root_toggle(clean[i + 1]) {
-                        i += 1;
-                        toggles.push(clean[i]);
-                    }
-                    let box_h = 2.0 * GROUP_BOX_PAD
-                        + toggles.len() as f32 * ROW_H
-                        + (toggles.len().saturating_sub(1)) as f32 * 1.0;
-                    let box_rect = RectF::new(content_x + 2.0, y, content_w - 4.0, box_h);
-                    shapes.push(ShapeDraw::RoundedRect {
-                        rect: box_rect,
-                        radius: GROUP_BOX_RADIUS,
-                        color: pal.card2,
-                        in_list: true,
-                    });
-                    let mut ty = box_rect.y + GROUP_BOX_PAD;
-                    for (ti, t) in toggles.iter().enumerate() {
-                        let row_rect = RectF::new(
-                            box_rect.x + GROUP_BOX_PAD,
-                            ty,
-                            box_rect.w - 2.0 * GROUP_BOX_PAD,
-                            ROW_H,
-                        );
-                        let enabled = !busy && t.enabled;
-                        let checked = t.checked == Some(true);
-                        let item_idx = items.len();
-                        let is_hovered = enabled && hovered == Some(item_idx);
-                        items.push(InteractiveItem {
-                            rect: row_rect,
-                            in_list: true,
-                            enabled,
-                            is_quit: false,
-                            is_segment: false,
-                            target: HitTarget::SelectItem {
-                                id: t.id.clone(),
-                                is_radio: false,
-                                checked,
-                            },
-                        });
-                        if is_hovered {
-                            shapes.push(ShapeDraw::RoundedRect {
-                                rect: row_rect,
-                                radius: INNER_RADIUS,
-                                color: pal.hover,
-                                in_list: true,
-                            });
-                        }
-                        if let Some(icon) = icon_for_id(&t.id) {
-                            shapes.push(ShapeDraw::Icon {
-                                kind: icon,
-                                rect: RectF::new(row_rect.x + 8.0, row_rect.y + 8.5, 15.0, 15.0),
-                                color: if enabled {
-                                    pal.text2
-                                } else {
-                                    pal.text3.with_alpha_scale(0.55)
-                                },
-                                stroke: 1.7,
-                                in_list: true,
-                            });
-                        }
-                        texts.push(TextDraw {
-                            rect: RectF::new(
-                                row_rect.x + 32.0,
-                                row_rect.y,
-                                row_rect.w - 32.0 - SWITCH_W - 14.0,
-                                row_rect.h,
-                            ),
-                            text: t.title.clone(),
-                            size: 13.0,
-                            weight: FontWeight::Regular,
-                            color: if enabled {
-                                pal.text
-                            } else {
-                                pal.text3.with_alpha_scale(0.55)
-                            },
-                            align: TextAlign::Left,
-                            in_list: true,
-                        });
-                        shapes.push(ShapeDraw::Switch {
-                            rect: RectF::new(
-                                row_rect.right() - 8.0 - SWITCH_W,
-                                row_rect.y + (ROW_H - SWITCH_H) * 0.5,
-                                SWITCH_W,
-                                SWITCH_H,
-                            ),
-                            on: checked,
-                            disabled: !enabled,
-                            in_list: true,
-                        });
-                        ty += ROW_H + if ti + 1 < toggles.len() { 1.0 } else { 0.0 };
-                    }
-                    y += box_h + GROUP_BOX_MB;
-                    i += 1;
-                    continue;
-                }
-
-                // Policy Groups section (label + inline group rows)
-                if n.id == "groups" && !n.children.is_empty() {
-                    texts.push(TextDraw {
-                        rect: RectF::new(content_x + 8.0, y, content_w - 16.0, LABEL_H),
-                        text: split_title(&n.title).0.to_owned(),
-                        size: 11.5,
-                        weight: FontWeight::Medium,
-                        color: pal.text3,
-                        align: TextAlign::Left,
-                        in_list: true,
-                    });
-                    y += LABEL_H;
-                    for (gi, g) in n.children.iter().enumerate() {
-                        let row_rect = RectF::new(content_x, y, content_w, ROW_H);
-                        let enabled = !busy && n.enabled && g.enabled;
-                        let item_idx = items.len();
-                        let is_hovered = enabled && hovered == Some(item_idx);
-                        items.push(InteractiveItem {
-                            rect: row_rect,
-                            in_list: true,
-                            enabled,
-                            is_quit: false,
-                            is_segment: false,
-                            target: HitTarget::OpenSubmenu(vec![n.id.clone(), g.id.clone()]),
-                        });
-                        if is_hovered {
-                            shapes.push(ShapeDraw::RoundedRect {
-                                rect: row_rect,
-                                radius: ROW_RADIUS,
-                                color: pal.hover,
-                                in_list: true,
-                            });
-                        }
-                        let (name, val) = split_title(&g.title);
-                        let fg = if enabled {
-                            pal.text
-                        } else {
-                            pal.text3.with_alpha_scale(0.55)
-                        };
-                        let val_w = if val.is_empty() { 0.0 } else { 104.0 };
-                        texts.push(TextDraw {
-                            rect: RectF::new(
-                                row_rect.x + 8.0,
-                                row_rect.y,
-                                (row_rect.w - 34.0 - val_w).max(60.0),
-                                row_rect.h,
-                            ),
-                            text: name.to_owned(),
-                            size: 13.0,
-                            weight: FontWeight::Regular,
-                            color: fg,
-                            align: TextAlign::Left,
-                            in_list: true,
-                        });
-                        if !val.is_empty() {
-                            texts.push(TextDraw {
-                                rect: RectF::new(
-                                    row_rect.right() - 24.0 - val_w,
-                                    row_rect.y,
-                                    val_w,
-                                    row_rect.h,
-                                ),
-                                text: val.to_owned(),
-                                size: 12.0,
-                                weight: FontWeight::Regular,
-                                color: pal.text3,
-                                align: TextAlign::Right,
-                                in_list: true,
-                            });
-                        }
-                        shapes.push(ShapeDraw::Icon {
-                            kind: IconKind::ChevRight,
-                            rect: RectF::new(row_rect.right() - 20.0, row_rect.y + 9.0, 14.0, 14.0),
-                            color: pal.text3,
-                            stroke: 1.7,
-                            in_list: true,
-                        });
-                        y += ROW_H + if gi + 1 < n.children.len() { 2.0 } else { 0.0 };
-                    }
-                    i += 1;
-                    continue;
-                }
-
-                // Other top-level rows (copy-proxy, show, restart, restart-app, quit, empty disabled groups)
-                let row_rect = RectF::new(content_x, y, content_w, ROW_H);
-                let enabled = !busy && n.enabled && !(n.id == "groups" && n.children.is_empty());
-                let is_quit = n.id == "quit";
-                let item_idx = items.len();
-                let is_hovered = enabled && hovered == Some(item_idx);
-                let target = if !n.children.is_empty() {
-                    HitTarget::OpenSubmenu(vec![n.id.clone()])
-                } else {
-                    HitTarget::SelectItem {
-                        id: n.id.clone(),
-                        is_radio: false,
-                        checked: false,
-                    }
-                };
-                items.push(InteractiveItem {
-                    rect: row_rect,
-                    in_list: true,
-                    enabled,
-                    is_quit,
-                    is_segment: false,
-                    target,
-                });
-                if is_hovered {
-                    shapes.push(ShapeDraw::RoundedRect {
-                        rect: row_rect,
-                        radius: ROW_RADIUS,
-                        color: if is_quit { pal.quit_hover_bg } else { pal.hover },
-                        in_list: true,
-                    });
-                }
-                let icon_color = if !enabled {
-                    pal.text3.with_alpha_scale(0.55)
-                } else if is_quit && is_hovered {
-                    pal.quit_hover_text
-                } else {
-                    pal.text2
-                };
-                let text_color = if !enabled {
-                    pal.text3.with_alpha_scale(0.55)
-                } else if is_quit && is_hovered {
-                    pal.quit_hover_text
-                } else {
-                    pal.text
-                };
-                if let Some(icon) = icon_for_id(&n.id) {
-                    shapes.push(ShapeDraw::Icon {
-                        kind: icon,
-                        rect: RectF::new(row_rect.x + 8.0, row_rect.y + 8.5, 15.0, 15.0),
-                        color: icon_color,
-                        stroke: 1.7,
-                        in_list: true,
-                    });
-                }
-                let text_x = if icon_for_id(&n.id).is_some() {
-                    row_rect.x + 32.0
-                } else {
-                    row_rect.x + 8.0
-                };
-                let right_pad = if !n.children.is_empty() { 26.0 } else { 10.0 };
-                texts.push(TextDraw {
-                    rect: RectF::new(text_x, row_rect.y, row_rect.right() - right_pad - text_x, row_rect.h),
-                    text: n.title.clone(),
-                    size: 13.0,
-                    weight: FontWeight::Regular,
-                    color: text_color,
-                    align: TextAlign::Left,
-                    in_list: true,
-                });
-                if !n.children.is_empty() {
-                    shapes.push(ShapeDraw::Icon {
-                        kind: IconKind::ChevRight,
-                        rect: RectF::new(row_rect.right() - 20.0, row_rect.y + 9.0, 14.0, 14.0),
-                        color: pal.text3,
-                        stroke: 1.7,
-                        in_list: true,
-                    });
-                }
-                y += ROW_H + if i + 1 < clean.len() { 2.0 } else { 0.0 };
-                i += 1;
+                continue;
             }
+
+            let opens = !n.children.is_empty();
+            let switch = panel.is_none() && is_root_toggle(n);
+            let choice = panel.is_some() && !opens && n.checked.is_some();
+            let checked = n.checked == Some(true);
+            let (label, value) = if opens && panel.is_some() { split_title(&n.title) } else { (n.title.as_str(), "") };
+            let trailing = if opens {
+                Trailing::Open(value)
+            } else if switch {
+                Trailing::Switch(checked)
+            } else if choice {
+                match n.detail.as_deref() {
+                    Some(detail) => Trailing::Badge(detail, pal.tone_color(n.tone.as_deref())),
+                    None if n.id.starts_with("k3-member-") && !n.id.ends_with("-auto") => Trailing::Badge("—", pal.text3),
+                    None => Trailing::None,
+                }
+            } else {
+                Trailing::None
+            };
+            let target = if opens {
+                let mut next = path.to_vec();
+                next.push(n.id.clone());
+                HitTarget::OpenSubmenu(next)
+            } else {
+                HitTarget::SelectItem { id: n.id.clone(), is_radio: choice, checked: checked && (choice || switch) }
+            };
+            p.row(Row {
+                rect: RectF::new(x, y, w, ROW_H),
+                label,
+                icon: if panel.is_none() { icon_for_id(&n.id) } else if choice && checked { Some(IconKind::Check) } else { None },
+                enabled: !busy && n.enabled && !(panel.is_none() && n.id == "groups"),
+                current: choice && checked,
+                trailing,
+                target,
+            });
+            y += ROW_H + gap;
         }
+        let Painter { items, shapes, texts, .. } = p;
 
         let content_height = (y - list_top).max(ROW_H);
         let natural_height = list_top + content_height + OUTER_PAD;
         let height = natural_height.max(min_height).min(max_h);
         let list_h = (height - list_top - OUTER_PAD).max(1.0);
-        let list_rect = RectF::new(content_x, list_top, content_w, list_h);
+        let list_rect = RectF::new(x, list_top, w, list_h);
         let max_scroll = (content_height - list_h).max(0.0);
         let clamped_scroll = scroll_y.clamp(0.0, max_scroll);
 
@@ -1180,7 +703,22 @@ impl Layout {
         }
     }
 
+    pub fn scroll_thumb(&self) -> Option<RectF> {
+        if self.max_scroll <= 0.5 || self.content_height <= 1.0 {
+            return None;
+        }
+        let list = self.list_rect;
+        let h = (list.h * (list.h / self.content_height).clamp(0.12, 1.0)).max(24.0);
+        let travel = (list.h - h).max(0.0) * (self.scroll_y / self.max_scroll).clamp(0.0, 1.0);
+        Some(RectF::new(list.right() - SCROLLBAR_W - 1.0, list.y + travel, SCROLLBAR_W, h))
+    }
+
     pub fn hit_test(&self, lx: f32, ly: f32) -> Option<usize> {
+        // The scrollbar strip lies over the rows' right edge; it picks nothing.
+        // One more pixel covers its blended edge at fractional scales.
+        if self.list_rect.contains(lx, ly) && self.scroll_thumb().is_some_and(|t| lx >= t.x - 1.0) {
+            return None;
+        }
         for (idx, item) in self.items.iter().enumerate() {
             if !item.enabled {
                 continue;
@@ -1587,7 +1125,7 @@ impl<'a> Canvas<'a> {
 
     pub fn draw_switch(&mut self, rect: RectF, on: bool, disabled: bool, pal: &Palette, clip: Option<RectF>) {
         let alpha_scale = if disabled { 0.45 } else { 1.0 };
-        let track_color = (if on { pal.sw_on } else { pal.sw_off }).with_alpha_scale(alpha_scale);
+        let track_color = (if on { pal.solid } else { pal.switch_off }).with_alpha_scale(alpha_scale);
         self.fill_rounded_rect(rect, rect.h * 0.5, track_color, clip);
 
         let r = SWITCH_KNOB_D * 0.5;
@@ -1598,7 +1136,7 @@ impl<'a> Canvas<'a> {
             rect.x + inset + r
         };
         let cy = rect.y + rect.h * 0.5;
-        let knob_color = pal.sw_knob.with_alpha_scale(alpha_scale);
+        let knob_color = pal.on_solid.with_alpha_scale(alpha_scale);
         self.fill_circle(cx, cy, r, knob_color, clip);
     }
 
@@ -1793,18 +1331,8 @@ impl<'a> Canvas<'a> {
         }
 
         // Thin rounded scrollbar thumb when the list overflows
-        if layout.max_scroll > 0.5 && layout.content_height > 1.0 {
-            let ratio = (layout.list_rect.h / layout.content_height).clamp(0.12, 1.0);
-            let thumb_h = (layout.list_rect.h * ratio).max(24.0);
-            let travel = (layout.list_rect.h - thumb_h).max(0.0);
-            let frac = (layout.scroll_y / layout.max_scroll).clamp(0.0, 1.0);
-            let thumb_rect = RectF::new(
-                layout.list_rect.right() - SCROLLBAR_W - 1.0,
-                layout.list_rect.y + frac * travel,
-                SCROLLBAR_W,
-                thumb_h,
-            );
-            self.fill_rounded_rect(thumb_rect, SCROLLBAR_W * 0.5, pal.scroll, list_clip);
+        if let Some(thumb) = layout.scroll_thumb() {
+            self.fill_rounded_rect(thumb, SCROLLBAR_W * 0.5, pal.scroll, list_clip);
         }
     }
 
@@ -1812,7 +1340,7 @@ impl<'a> Canvas<'a> {
     /// - Restores `alpha = 255` for all interior card pixels (preserving GDI
     ///   ClearType RGB glyphs where GDI zeroed the alpha channel).
     /// - Composites the crisp 1px rounded card border using SDF coverage.
-    /// - Clears pixels outside the 12px rounded card to `[0, 0, 0, 0]` (zero shadow).
+    /// - Clears pixels outside the rounded card to `[0, 0, 0, 0]` (zero shadow).
     /// - Premultiplies BGRA on anti-aliased corner edge pixels for `UpdateLayeredWindow`.
     pub fn finalize_card_alpha_and_border(&mut self, theme: Theme) {
         let pal = Palette::for_theme(theme);
@@ -1824,7 +1352,7 @@ impl<'a> Canvas<'a> {
         let hy = h * 0.5;
         let r = OUTER_RADIUS * self.scale;
         let border_px = (BORDER_WIDTH * self.scale).max(1.0);
-        let ba = f32::from(pal.border.a) / 255.0;
+        let ba = f32::from(pal.edge.a) / 255.0;
 
         for py in 0..self.height {
             let fy = py as f32 + 0.5;
@@ -1849,9 +1377,9 @@ impl<'a> Canvas<'a> {
                     let border_cov = (sd + border_px + 0.5).clamp(0.0, 1.0);
                     let a = border_cov * ba;
                     let inv = 1.0 - a;
-                    b = f32::from(pal.border.b) * a + b * inv;
-                    g = f32::from(pal.border.g) * a + g * inv;
-                    red = f32::from(pal.border.r) * a + red * inv;
+                    b = f32::from(pal.edge.b) * a + b * inv;
+                    g = f32::from(pal.edge.g) * a + g * inv;
+                    red = f32::from(pal.edge.r) * a + red * inv;
                 }
 
                 let outer_cov = (0.5 - sd).clamp(0.0, 1.0);
@@ -1923,7 +1451,8 @@ mod win_imp {
                 SetWindowLongPtrW, SetWindowPos, ShowWindow, UpdateLayeredWindow, ASFW_ANY,
                 CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW,
                 IDC_HAND, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WA_INACTIVE,
-                WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONUP,
+                WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KILLFOCUS,
+                WM_LBUTTONDOWN, WM_LBUTTONUP,
                 WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_SETCURSOR, WM_TIMER,
                 WNDCLASSEXW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                 WS_POPUP,
@@ -2150,6 +1679,8 @@ mod win_imp {
         path: Vec<String>,
         scroll_y: f32,
         hovered: Option<usize>,
+        /// What the left button went down on; only a release there acts.
+        pressed: Option<HitTarget>,
         notice: Option<String>,
         root_height: f32,
         anchor_point: PopupPoint,
@@ -2247,6 +1778,7 @@ mod win_imp {
             path: Vec::new(),
             scroll_y: 0.0,
             hovered: None,
+            pressed: None,
             notice: None,
             root_height: 0.0,
             anchor_point: PopupPoint { x: 0.0, y: 0.0 },
@@ -2534,6 +2066,7 @@ mod win_imp {
                 return None;
             }
             self.visible = false;
+            self.pressed = None;
             self.tracking_leave = false;
             self.hovered = None;
             self.notice = None;
@@ -2561,6 +2094,26 @@ mod win_imp {
             self.scroll_y = 0.0;
             self.hovered = None;
             Some(self.prepare_present(true))
+        }
+
+        /// A client pixel in layout units, taken at the pixel's centre: the
+        /// drawing decides a shared edge the same way.
+        fn layout_point(&self, x: i32, y: i32) -> (f32, f32) {
+            let at = |v: i32| (v as f32 + 0.5) / self.scale as f32;
+            (at(x), at(y))
+        }
+
+        fn point(&self, lparam: LPARAM) -> (f32, f32) {
+            let at = |v: u32| i32::from((v & 0xFFFF) as i16);
+            self.layout_point(at(lparam as u32), at(lparam as u32 >> 16))
+        }
+
+        /// The item under a mouse message's client position.
+        fn target_at(&self, lparam: LPARAM) -> Option<(usize, HitTarget)> {
+            let (x, y) = self.point(lparam);
+            let layout = self.layout.as_ref()?;
+            let idx = layout.hit_test(x, y)?;
+            Some((idx, layout.items[idx].target.clone()))
         }
 
         fn activate_item(&mut self, idx: usize) -> ActivateOutcome {
@@ -2727,8 +2280,7 @@ mod win_imp {
                     } else {
                         false
                     };
-                    let x = (lparam as u32 & 0xFFFF) as i16 as f32 / st.scale as f32;
-                    let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as f32 / st.scale as f32;
+                    let (x, y) = st.point(lparam);
                     let hit = st.layout.as_ref().and_then(|l| l.hit_test(x, y));
                     let plan = if hit != st.hovered {
                         st.hovered = hit;
@@ -2800,8 +2352,7 @@ mod win_imp {
                     if let Some(next) = next_scroll {
                         st.scroll_y = next;
                         if has_cursor {
-                            let lx = pt.x as f32 / st.scale as f32;
-                            let ly = pt.y as f32 / st.scale as f32;
+                            let (lx, ly) = st.layout_point(pt.x, pt.y);
                             if let Some(layout) = st.layout.as_mut() {
                                 layout.scroll_y = next;
                                 st.hovered = layout.hit_test(lx, ly);
@@ -2817,17 +2368,22 @@ mod win_imp {
                 }
                 0
             }
+            WM_LBUTTONDOWN => {
+                let Ok(mut st) = cell.try_borrow_mut() else {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                };
+                st.pressed = st.target_at(lparam).map(|(_, target)| target);
+                0
+            }
             WM_LBUTTONUP => {
                 let outcome = {
                     let Ok(mut st) = cell.try_borrow_mut() else {
                         return DefWindowProcW(hwnd, msg, wparam, lparam);
                     };
-                    let x = (lparam as u32 & 0xFFFF) as i16 as f32 / st.scale as f32;
-                    let y = ((lparam as u32 >> 16) & 0xFFFF) as i16 as f32 / st.scale as f32;
-                    if let Some(idx) = st.layout.as_ref().and_then(|l| l.hit_test(x, y)) {
-                        st.activate_item(idx)
-                    } else {
-                        ActivateOutcome::None
+                    let pressed = st.pressed.take();
+                    match st.target_at(lparam) {
+                        Some((idx, target)) if pressed.as_ref() == Some(&target) => st.activate_item(idx),
+                        _ => ActivateOutcome::None,
                     }
                 };
                 run_activate_outcome(hwnd, cell, outcome);
@@ -3227,6 +2783,7 @@ mod win_imp {
                 st.epoch = st.epoch.wrapping_add(1);
                 st.revision = revision;
                 st.nodes = nodes;
+                st.pressed = None;
                 st.theme = resolved_theme;
                 st.busy = busy;
                 st.path.clear();
@@ -3341,6 +2898,11 @@ mod win_imp {
                     return;
                 }
                 st.revision = revision;
+                // Ids are positions. A new latency keeps the click in progress;
+                // an id that now does something else drops it.
+                if !same_actions(&st.nodes, &nodes) {
+                    st.pressed = None;
+                }
                 st.nodes = nodes;
                 st.theme = resolved_theme;
                 st.busy = busy;
@@ -3568,9 +3130,32 @@ mod tests {
         assert_eq!(layout.height, 560.0);
         assert!(layout.max_scroll > 500.0);
 
+        let thumb = layout.scroll_thumb().unwrap();
+        let mid = layout.list_rect.y + layout.list_rect.h * 0.5;
+        assert_eq!(layout.hit_test(thumb.x + 1.0, thumb.y + 4.0), None);
+        assert_eq!(layout.hit_test(thumb.x + 1.0, mid), None);
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+            let edge = (thumb.x * scale).floor() / scale;
+            assert_eq!(layout.hit_test(edge, mid), None, "{scale}");
+        }
+        assert!((0..40).any(|dy| layout.hit_test(thumb.x - 8.0, mid + dy as f32).is_some()));
+
         let (last_idx, scroll_after) = layout.step_focus(None, -1);
         assert!(last_idx.is_some());
         assert!(scroll_after > 0.0);
+    }
+
+    #[test]
+    fn refresh_keeps_a_click_unless_its_item_now_does_something_else() {
+        let mut snap = sample_snapshot();
+        let before = snap.menu();
+        assert!(snap.groups[0].members.len() > 1);
+        snap.groups[0].members[0].probe_ms = Some(987);
+        let latency = snap.menu();
+        assert_ne!(before, latency);
+        assert!(same_actions(&before, &latency));
+        snap.groups[0].members.swap(0, 1);
+        assert!(!same_actions(&before, &snap.menu()));
     }
 
     #[test]

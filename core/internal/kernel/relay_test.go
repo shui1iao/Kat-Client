@@ -396,7 +396,7 @@ func TestTCPActivityWithoutKernelProgress(t *testing.T) {
 	client, a := pair()
 	b, peer := pair()
 	s := &Server{core: &core{}, pool: newBufferPool(64<<10, 1)}
-	var last atomic.Int64
+	var last activityClock
 	done := make(chan error, 1)
 	go func() {
 		done <- s.copyM(&activityStream{Conn: b, last: &last}, &activityStream{Conn: a, last: &last}, meter{})
@@ -405,7 +405,7 @@ func TestTCPActivityWithoutKernelProgress(t *testing.T) {
 	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
 	var data [1]byte
 	for range 3 {
-		prev := last.Load()
+		prev := last.ticks.Load()
 		if _, err := client.Write(data[:]); err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +413,7 @@ func TestTCPActivityWithoutKernelProgress(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(20 * time.Millisecond)
-		if last.Load() <= prev {
+		if last.ticks.Load() <= prev {
 			t.Fatal("forwarded bytes did not advance idle clock before chunk completion")
 		}
 	}

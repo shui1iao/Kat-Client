@@ -1,3 +1,4 @@
+import { IconButton } from './ui';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { getAppRect, useCardAnchor } from '../lib/floating';
@@ -174,9 +175,7 @@ export function ToolPopover({
           {hint && <span className="rule-judge-hint num">{hint}</span>}
         </div>
         {headExtra}
-        <button type="button" className="ib" aria-label={closeLabel} onClick={dismiss}>
-          <Icon name="x" size={13} />
-        </button>
+        <IconButton icon="x" label={closeLabel} onClick={dismiss} />
       </div>
       {children}
     </aside>,

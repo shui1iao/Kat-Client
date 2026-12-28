@@ -49,10 +49,9 @@ void main(){
  float dk=1.-lt,land=p.w;
  vec2 at=vec2(c.x+q.x*c.z,c.y-q.y*c.z);gl_Position=vec4(at.x/size.x*2.-1.,1.-at.y/size.y*2.,0.,1.);
  float f=smoothstep(-.12,.55,q.z),back=1.-smoothstep(-.35,.02,q.z);
- // Electric blue in the south-east, cyan in the north-west; the near side is deeper by day and brighter by night.
- vec3 a=mix(vec3(.10,.32,1.),vec3(.22,.48,1.),dk),b=mix(vec3(.02,.70,.84),vec3(.13,.90,.96),dk);
- vec3 k=mix(a,b,clamp(.5+q.y*.55-q.x*.45,0.,1.));k=mix(k,mix(vec3(.02,.10,.42),vec3(.86,.97,1.),dk),.28*f*land);
- float al=mix(.10,.95,f)*land+(1.-land)*mix(.05,.26,f);al=mix(al,land*mix(.16,.22,dk),back);
+ // One plain blue for the whole planet.
+ vec3 k=mix(vec3(.17,.36,.70),vec3(.45,.64,.94),dk);
+ float al=mix(.09,.84,f)*land+(1.-land)*mix(.03,.18,f);al=mix(al,land*mix(.16,.22,dk),back);
  // The sidebar and the readings stay on clear ground.
  al=clamp(al,0.,1.)*smoothstep(quiet-20.,quiet+300.,at.x);
  gl_PointSize=dpr*pow(c.z/300.,.8)*mix(1.2,2.9,f)*mix(.62,1.,land);col=vec4(k*al,al);}`;
@@ -240,7 +239,7 @@ class Planet {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     g.scale(dpr, dpr);
-    g.fillStyle = light ? '#1C6BE8' : '#4FC4F0';
+    g.fillStyle = light ? '#2B5CB3' : '#73A3F0';
     const size = 1.9 * Math.pow(cam.r / 300, 0.8);
     for (let i = 0; i < points.length; i += 4) {
       const x = points[i] * rot.cosLon - points[i + 2] * rot.sinLon;
@@ -249,7 +248,7 @@ class Planet {
       if (depth < 0.02) continue;
       const px = cam.x + x * cam.r, py = cam.y - (points[i + 1] * rot.cosLat - z * rot.sinLat) * cam.r;
       const clear = Math.max(0, Math.min(1, (px - quiet) / 300));
-      g.globalAlpha = (points[i + 3] ? 0.9 : 0.2) * Math.min(1, 0.2 + depth * 1.6) * clear;
+      g.globalAlpha = (points[i + 3] ? 0.7 : 0.14) * Math.min(1, 0.2 + depth * 1.6) * clear;
       g.fillRect(px, py, size, size);
     }
     canvas.hidden = false;
@@ -711,10 +710,10 @@ export class Globe {
     g.lineJoin = 'round';
     g.globalCompositeOperation = light ? 'source-over' : 'lighter';
     for (const pin of pins) this.drawRoute(pin, light);
-    this.drawNode(this.routes.get(pins[0].id)!.projected[0], light ? '#FF6B3D' : '#FF8A5C', 3.6, light);
+    this.drawNode(this.routes.get(pins[0].id)!.projected[0], light ? '#0071E3' : '#5AB0FF', 3.6, light);
     for (const pin of pins) {
       if (!this.born.has(pin.id)) {
-        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], light ? '#0A3BDB' : '#C8F4FF', 3.4, light);
+        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], light ? '#0071E3' : '#5AB0FF', 3, light);
       }
     }
     g.globalAlpha = 1;
@@ -817,7 +816,6 @@ export class Globe {
     line.grown = this.grown(pin.id);
     const reach = Math.ceil(line.grown * ARC_STEPS);
     if (!reach) return;
-    // stroke() leaves the current path intact for the two glow passes and core.
     g.beginPath();
     for (let i = 0; i <= reach; i++) {
       if (!seen[i]) continue;
@@ -826,39 +824,24 @@ export class Globe {
       else g.moveTo(p[0], p[1]);
     }
     const strength = 0.45 + Math.min(0.55, pin.weight * 1.3);
-    const glow = light ? '#1C5BFF' : '#3BD0F0';
+    const color = light ? '#0071E3' : '#5AB0FF';
     const stroke = (width: number, color: string, a: number) => {
       g.strokeStyle = color;
       g.lineWidth = width;
       g.globalAlpha = a;
       g.stroke();
     };
-    stroke(10, glow, light ? 0.06 : 0.09);
-    stroke(4, light ? '#0FB8D6' : '#1FD3E6', light ? 0.19 : 0.30);
-    stroke(1.8, light ? '#1C5BFF' : '#CFF8FF', (light ? 0.91 : 0.83) * (0.6 + strength * 0.4));
+    stroke(1.5, color, 0.6 + strength * 0.4);
 
     if (line.grown < 1 && seen[reach]) {
       const tip = points[reach];
-      // A short single-pass streak on the visible portion only; no idle loop.
-      g.beginPath();
-      g.moveTo(tip[0], tip[1]);
-      for (let i = reach - 1; i >= Math.max(0, reach - 5) && seen[i]; i--) g.lineTo(points[i][0], points[i][1]);
-      stroke(2.5, light ? '#0072ff' : '#e0fcff', 0.9);
-      this.dot(tip[0], tip[1], 9, 0.3, glow);
-      this.dot(tip[0], tip[1], 2.4, 1, light ? '#0a5fe0' : '#fff');
+      this.dot(tip[0], tip[1], 2.2, 1, color);
     }
   }
 
   private drawNode(p: Vec, color: string, r: number, light: boolean) {
     if (p[2] < 0.02) return;
-    const g = this.ctx!;
-    g.globalAlpha = light ? 0.60 : 0.46;
-    g.strokeStyle = color;
-    g.lineWidth = 1;
-    g.beginPath();
-    g.arc(p[0], p[1], r * 2.9, 0, 7);
-    g.stroke();
-    this.dot(p[0], p[1], r * 2.2, 0.28, color);
+    this.dot(p[0], p[1], r * 1.9, 0.18, color);
     this.dot(p[0], p[1], r, 1, light ? color : '#fff');
   }
 }

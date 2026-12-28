@@ -54,6 +54,7 @@ export const Sidebar = memo(function Sidebar({
   onDrag,
   configDirty,
   hasUpdate,
+  connections,
   controls,
   footer,
 }: {
@@ -64,6 +65,8 @@ export const Sidebar = memo(function Sidebar({
   onDrag?: (e: React.MouseEvent<HTMLElement>) => void;
   configDirty?: boolean;
   hasUpdate?: boolean;
+  /** Active connections, shown beside their page. */
+  connections?: number | null;
   controls?: ReactNode;
   footer?: ReactNode;
 }) {
@@ -130,6 +133,7 @@ export const Sidebar = memo(function Sidebar({
                       <Icon name={it.icon} size={18} stroke={1.6} />
                     </span>
                     <span className="nav-txt">{it.label}</span>
+                    {it.id === 'connections' && !!connections && <span className="nav-badge num" aria-hidden="true">{connections > 999 ? '999+' : connections}</span>}
                     {showDirtyDot && <span className="nav-dirty-dot" {...tip('配置有未保存修改')} aria-label="未保存" />}
                     {showUpdateDot && <span className="nav-update-dot" {...tip('查看新版本说明')} aria-label="有可用更新" />}
                   </button>

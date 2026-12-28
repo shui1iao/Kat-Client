@@ -3,7 +3,7 @@
     {
       "path": "BUILDING.md",
       "bytes": 808,
-      "sha256": "ab1157cd7215f977bcbf06d107857a4518b4bba2999d493f081a9fe85105b4d3"
+      "sha256": "73159117c538dd5fc04010e4c1fcd056b5650565d7513d1f647841990a4915c2"
     },
     {
       "path": "README.md",
@@ -12,8 +12,8 @@
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 2805,
-      "sha256": "7fb8231c739a0c05551032a9d90021da25e7d760a41289cfae93bb508feb8c65"
+      "bytes": 2277,
+      "sha256": "57940ea199d860f14392e22c6eea09aa49c9f26cc3aea75deeee9985c388c94c"
     },
     {
       "path": "RIGHTS.md",
@@ -22,8 +22,8 @@
     },
     {
       "path": "VALIDATION.md",
-      "bytes": 2963,
-      "sha256": "35a8d03cb06d01f4a11e52367baa59cdaca903c3a441bd1f98e25fd0e98e031c"
+      "bytes": 2506,
+      "sha256": "8b34fe60743e0974dc75ed984b191ebf1446c7f5bb236a3017f762b6ecabda0f"
     },
     {
       "path": "app/build.mjs",
@@ -38,12 +38,12 @@
     {
       "path": "app/package-lock.json",
       "bytes": 40846,
-      "sha256": "5cbe26af6822479afa840f19d01615fb138db5fe449ec2ded9193ccc132ffd6f"
+      "sha256": "558bbacadabb2c6c3eb1187ef51aefa5c50d9b45551899781c40720183b44b01"
     },
     {
       "path": "app/package.json",
       "bytes": 647,
-      "sha256": "d44c702f732b21716466aff320338ff3647abf63bd4e68b4e1aae64f88a55d67"
+      "sha256": "3c0c259b59564bc38ab22fa7619a4588b9f2bc9ee89244fe3f40d7786fb49cdf"
     },
     {
       "path": "app/public/fonts/Geist-OFL.txt",
@@ -88,17 +88,17 @@
     {
       "path": "app/src-tauri/Cargo.lock",
       "bytes": 116786,
-      "sha256": "5242dbf7ffeb27099c12c529f8c46b908354066306d1c4961d3b7a7032949d0c"
+      "sha256": "14eb00be2c0ac6e14efe2805681e0632a7cbef56ff940573beb38587aeccfb07"
     },
     {
       "path": "app/src-tauri/Cargo.toml",
       "bytes": 2905,
-      "sha256": "8ce8ee0a8537c3cc221e3c66a82130f1d3699108a65f47099a181aea9f8c3afa"
+      "sha256": "35e31406f6f3be48f4cb4eba51574458f632a3dfcd1aa592d2a2005031ec0e4d"
     },
     {
       "path": "app/src-tauri/build.rs",
-      "bytes": 940,
-      "sha256": "3e7e7254c92c4d4e7564eec9eb83d82b38dcf3c776a99d88598c199807a603ca"
+      "bytes": 4155,
+      "sha256": "75db546c82fb76f4575318451bea0efedeb4e6477890c8be25a723c4c89fd314"
     },
     {
       "path": "app/src-tauri/capabilities/main.json",
@@ -4217,8 +4217,8 @@
     },
     {
       "path": "app/src-tauri/src/tray_controls.rs",
-      "bytes": 54354,
-      "sha256": "65cf24c1256137673deca65a77e1cc90a0751de7e046040f7e3de7c3d4f392bd"
+      "bytes": 54390,
+      "sha256": "f2e55e54cb1cadec4330c054c297b5b350aa62bdb1becb4e2222d4d7b76fa208"
     },
     {
       "path": "app/src-tauri/src/tray_lifecycle.rs",
@@ -4227,8 +4227,8 @@
     },
     {
       "path": "app/src-tauri/src/tray_native.rs",
-      "bytes": 146880,
-      "sha256": "1a7d52e87dc39f68df0e2585d26237075f7b6659d179eebe23e7b5310918c13b"
+      "bytes": 128345,
+      "sha256": "f2345561fc65565d11888f07217aea0d8afd4e814300986b3dfd65cb913706da"
     },
     {
       "path": "app/src-tauri/src/tray_popup.rs",
@@ -4382,8 +4382,8 @@
     },
     {
       "path": "app/src-tauri/src/windows/proxy_transaction.rs",
-      "bytes": 15037,
-      "sha256": "c794175acc901bd070a13c578746b006effe0e47ad2713071468388975445625"
+      "bytes": 15250,
+      "sha256": "b626cc28310fc3de5b01bc3cff567af23c790af5ee392e22d5f967e1af246411"
     },
     {
       "path": "app/src-tauri/src/windows/scm.rs",
@@ -4488,7 +4488,7 @@
     {
       "path": "app/src-tauri/tauri.conf.json",
       "bytes": 862,
-      "sha256": "f09a716ddc4782498fc631dcbb4fa6fe2b8e70b79d696800fc7091866759ac15"
+      "sha256": "abda3d239fff936651b34b41834c104ad8b922af8dc832206c8464f5946ac520"
     },
     {
       "path": "app/src-tauri/tests/command_acl.rs",
@@ -4518,7 +4518,7 @@
     {
       "path": "app/src-tauri/tests/r1_r2_regression.rs",
       "bytes": 31126,
-      "sha256": "ff156d1c244ed03ed6071a98c8c1e996065b8cbd585ec032e9c6675cd532fa56"
+      "sha256": "f9f83803524b58c2e2989001e28fb9c3c6d31df70747065de8f3833ac5f97f9a"
     },
     {
       "path": "app/src-tauri/tests/real_core.rs",
@@ -4757,8 +4757,8 @@
     },
     {
       "path": "app/src/App.tsx",
-      "bytes": 9527,
-      "sha256": "866c741be1970052e07fb081379b0f49d063bcf146679dfd53f4748f7edb5045"
+      "bytes": 9709,
+      "sha256": "80b74484d7d544bb6ab3004238b39148151393b2321e2e42357f0daf396cf80a"
     },
     {
       "path": "app/src/assets/google-g-gradient.SOURCE.md",
@@ -4777,8 +4777,8 @@
     },
     {
       "path": "app/src/charts/SpeedChart.tsx",
-      "bytes": 10640,
-      "sha256": "2fc156d0240a64e1847217cf212c506e73d120705702fcf0d9b78e5b9e1069c5"
+      "bytes": 9963,
+      "sha256": "ee83a9c49c80c2d1b89e04278171882f6ebd6e1c69920bd2523d04cb84141f56"
     },
     {
       "path": "app/src/charts/TrafficDistribution.tsx",
@@ -5047,8 +5047,8 @@
     },
     {
       "path": "app/src/components/Diagnostics.tsx",
-      "bytes": 10623,
-      "sha256": "8b702c9f41a96bf34dc39fc7bd579a2b0cbec1ceb8a643f5187fcf72c47b03fe"
+      "bytes": 10450,
+      "sha256": "08fbb21a5c51a87307ac789f4badba79d499143900e3782afa92aa1c7cf6ec04"
     },
     {
       "path": "app/src/components/DnsTools.tsx",
@@ -5057,8 +5057,8 @@
     },
     {
       "path": "app/src/components/Editors.tsx",
-      "bytes": 11553,
-      "sha256": "c3801dffeeb99c50ca0dea1f72ff3e2b1ebe859e75fa77b36210f19cd15b1f2a"
+      "bytes": 11143,
+      "sha256": "b9cd10a111523156d105f4f4b7333f2d556fa7277bbc0269b2db97f323dd3343"
     },
     {
       "path": "app/src/components/EntityIcons.tsx",
@@ -5087,23 +5087,23 @@
     },
     {
       "path": "app/src/components/HotkeySettings.tsx",
-      "bytes": 5065,
-      "sha256": "d9d909803fdfd7b94a084f860a834af1ba7d3453b9249ba5778a28b9d94ab803"
+      "bytes": 4904,
+      "sha256": "26dcc0d925ccea683d073670d80a6a4edbc39b461f0805e9c033bffed46ffada"
     },
     {
       "path": "app/src/components/Icon.tsx",
-      "bytes": 6596,
-      "sha256": "b815ee0adfe2f30d306a25200c059b23066364c8fc942c3f5b89f4e8a3ec261c"
+      "bytes": 6572,
+      "sha256": "fafd31babf6511f6f3be54e42040b4a42e41af17080e7e00c7020e3fdf4e3d4a"
     },
     {
       "path": "app/src/components/NetworkDiagnostics.tsx",
-      "bytes": 10898,
-      "sha256": "8f06db175153ddafe8af7653ae6e05a138ec1b2c26ee6d30cd21b8c7f24458b9"
+      "bytes": 10448,
+      "sha256": "cb26f0107bde7d4621fc4da3d5df539cb03ea42ed25fd3c7db001d8292ac14fc"
     },
     {
       "path": "app/src/components/NetworkSettings.tsx",
-      "bytes": 15177,
-      "sha256": "642fa355040e489306f9c986a827404725597650fd4b80858f723e1e05da1dbe"
+      "bytes": 14887,
+      "sha256": "389ac7d5747195727272e2c5bce46a54f6e349372c7330aec152f3f3f5969394"
     },
     {
       "path": "app/src/components/OperationError.tsx",
@@ -5117,8 +5117,8 @@
     },
     {
       "path": "app/src/components/PageBar.tsx",
-      "bytes": 5068,
-      "sha256": "98b1b73d250a0c1251dbb5c5b41471ca826b93b00187a8b2dd41daca52dc67a7"
+      "bytes": 5648,
+      "sha256": "f340195d0f418d85765e4ee934b662ba145ba825e5f20b34908faa041a6a49f1"
     },
     {
       "path": "app/src/components/PolicyReveal.tsx",
@@ -5152,8 +5152,8 @@
     },
     {
       "path": "app/src/components/SideControls.tsx",
-      "bytes": 12877,
-      "sha256": "6c4257bc0ec37f851989fccaa87a33d7a6b8d25740a11f4c65a32d0710c6c39f"
+      "bytes": 9405,
+      "sha256": "3b509bc576d254b3dd6a02e077331110e18e11a9ff190bb942668a138523929e"
     },
     {
       "path": "app/src/components/SideStatus.tsx",
@@ -5162,18 +5162,18 @@
     },
     {
       "path": "app/src/components/Sidebar.tsx",
-      "bytes": 5218,
-      "sha256": "9ed9406462d6a5bf5a077a2982e1c173c9594c2d818dc7c717577167900627e5"
+      "bytes": 5485,
+      "sha256": "105add43a45ea288b771ed6fcbc17b70c8408a9aacda81c98a23fb786ecfeacb"
     },
     {
       "path": "app/src/components/SoftwareUpdates.tsx",
-      "bytes": 25478,
-      "sha256": "45ca778981e2456d1036197a97425ed69416076f3ffb1c587895aaa3d816533b"
+      "bytes": 25331,
+      "sha256": "eb4f84768fc716bff1c4617ccd61fa3d66fb16b0198efb38246c0897cd70429a"
     },
     {
       "path": "app/src/components/SubscriptionCard.tsx",
-      "bytes": 7434,
-      "sha256": "f95dea4b5ef1a8a5a3865331888e1259f6f19620ba6273c12937c77b0e00749a"
+      "bytes": 6827,
+      "sha256": "a516787b3d2d0a251883765a053ddd3451938804859c7ce4ef1a4ae2084b22ce"
     },
     {
       "path": "app/src/components/SubscriptionImport.tsx",
@@ -5187,13 +5187,13 @@
     },
     {
       "path": "app/src/components/TitleBar.tsx",
-      "bytes": 2803,
-      "sha256": "7643c30429e5c3896c537968988aaf7e5eb474a9eeaf8c54e9ed64f82c73dd67"
+      "bytes": 2720,
+      "sha256": "8d933654e91fa7f3e8b1419293794cc4f05fe5296870d5ce29d3b83211b6cc39"
     },
     {
       "path": "app/src/components/ToolPopover.tsx",
-      "bytes": 6820,
-      "sha256": "541b8bcf809015f86a7576fa08c2a8e2b14d5b3e49ca03061d98f452ff166b31"
+      "bytes": 6780,
+      "sha256": "ba71a38a77a7d5e1263138ae707b0410d926452a046f2c43810fd18c91d4660c"
     },
     {
       "path": "app/src/components/Tooltip.tsx",
@@ -5202,8 +5202,8 @@
     },
     {
       "path": "app/src/components/labels.tsx",
-      "bytes": 2131,
-      "sha256": "49cdfe055548bb63ad0271334fb19d6dfb02b5ea114c0875ca1292d441c7695b"
+      "bytes": 2136,
+      "sha256": "0f74f3bd9dce4bb10c040094ee3704ee6b9fb1354d58d51a7bd5f86400b4d750"
     },
     {
       "path": "app/src/components/metric.tsx",
@@ -5212,28 +5212,28 @@
     },
     {
       "path": "app/src/components/ui.tsx",
-      "bytes": 28905,
-      "sha256": "50cbf7099ad411ada5b19c0a9204ebe38425fc1f624c4474c73ead9303bef628"
+      "bytes": 31443,
+      "sha256": "ade8c6f39e2f346188f088e32717f32e9911a38c7328648e4d210511e5181822"
     },
     {
       "path": "app/src/design/components.css",
-      "bytes": 34099,
-      "sha256": "e4e704a634d4b56df781f2f402a1695132d5d28266712f1c584074d11a7866a8"
+      "bytes": 34429,
+      "sha256": "5c4576187d01b68db7bdaaec67343e38ee95b9a3b66ff6bc7073030e1e2c7276"
     },
     {
       "path": "app/src/design/pages.css",
-      "bytes": 79475,
-      "sha256": "1bb453b2aba8db20dbae228dc644fd56544780c41944c3f41d5a9f0824a2f7af"
+      "bytes": 79740,
+      "sha256": "2baf0a56c090a68edf5d2cf50053386a27b1b7a90b7c979d34e838c7b78448f7"
     },
     {
       "path": "app/src/design/shell.css",
-      "bytes": 18514,
-      "sha256": "22c25e31495f2ea372fe91d45e433744160f6e7a9661042e3be04c4369c7df93"
+      "bytes": 16751,
+      "sha256": "a7680ae8a2f1ddfd9001dfa47875db781db03a000543f1a1b0091928d133385e"
     },
     {
       "path": "app/src/design/tokens.css",
-      "bytes": 12957,
-      "sha256": "05e50182993b460bfc17c8b94c02b442f227101d516974ca23f736950d71aa2a"
+      "bytes": 13360,
+      "sha256": "ed1eb21868627dab94f2e88eafb618c6ecddcb078c9b7f581da48c37b2dc8f77"
     },
     {
       "path": "app/src/lib/clipboard.ts",
@@ -5267,8 +5267,8 @@
     },
     {
       "path": "app/src/lib/floating.ts",
-      "bytes": 6697,
-      "sha256": "4404c44a144b36de154ae7c16159a1f99b026e7b602e03543ed2f48fd122d21e"
+      "bytes": 7000,
+      "sha256": "e4bb4cdfc8a6652e50c46caa1f6ff7571ca498a56b78c280a9cffb856a8edcfa"
     },
     {
       "path": "app/src/lib/formDraft.ts",
@@ -5282,8 +5282,8 @@
     },
     {
       "path": "app/src/lib/globe.ts",
-      "bytes": 32978,
-      "sha256": "a64dea7a8aef02bfbef5c2eb010e33b351de374360b3dfacca448a905bee3d02"
+      "bytes": 31952,
+      "sha256": "6d4b3e8ed7f022d1ea01b33ec246c3db2c0be577032a36bce2e0a00c7d2f17db"
     },
     {
       "path": "app/src/lib/inputModality.ts",
@@ -5352,13 +5352,13 @@
     },
     {
       "path": "app/src/pages/Config.tsx",
-      "bytes": 18849,
-      "sha256": "44fa79d1736c2ce5cbb20c1b62ea32bc4202e8abedc95fa2163949c2ea511069"
+      "bytes": 18663,
+      "sha256": "da30fed16c5273ac707f80e32b15ec4bae40c529d4f6a8fd552c84f20ab9a60d"
     },
     {
       "path": "app/src/pages/Connections.tsx",
-      "bytes": 27033,
-      "sha256": "567013a7c5712182b85918b21b904d23e5313341559aefaf0558f181f6f97e64"
+      "bytes": 26620,
+      "sha256": "0a724ed999061d88199691f4b5f5c1daae6c304ec523b795ce8743c642ec09c7"
     },
     {
       "path": "app/src/pages/Dashboard.tsx",
@@ -5367,18 +5367,18 @@
     },
     {
       "path": "app/src/pages/Dns.tsx",
-      "bytes": 26128,
-      "sha256": "a5eaaf0fa525fbe772c06d6f0c15920a6241a2f779a2d9b8938ab004282e0636"
+      "bytes": 25883,
+      "sha256": "f91d8db9bbc84819351590c81c2ae6ac7d3791d3f05b578341a8548cbe6be751"
     },
     {
       "path": "app/src/pages/Logs.tsx",
-      "bytes": 13697,
-      "sha256": "552b40b1e858650c03f52a0fd542618632cba4571ec0117eacab1163bac2b75c"
+      "bytes": 13327,
+      "sha256": "6849b8e42850db68bed95c36922e505c77c931f0d7ec32c7feef0581c8b49b18"
     },
     {
       "path": "app/src/pages/Nodes.tsx",
-      "bytes": 26785,
-      "sha256": "a455c47601d22fe55e206b653c6e38c922aacd9663df67b4f3050b7d9c3b28d3"
+      "bytes": 25846,
+      "sha256": "94e4eb621e8ccce8bd64e61dbe1fc69488080440b255df6bc3bcf4f59a029446"
     },
     {
       "path": "app/src/pages/Others.tsx",
@@ -5387,23 +5387,23 @@
     },
     {
       "path": "app/src/pages/Policies.tsx",
-      "bytes": 50712,
-      "sha256": "ea28ddf08e15560e4de9a4d5b3bc2c8216b5289de9c0a57b90be017940ec0aa7"
+      "bytes": 49856,
+      "sha256": "ec615d71fb6ba29ad66af3c0052f125d16f0357931efb5b4b331c4b7743f2ff7"
     },
     {
       "path": "app/src/pages/Rules.tsx",
-      "bytes": 53664,
-      "sha256": "4eed362494ef6cabb9d284993984a918431fe7c002e94b6e95481b172697e34c"
+      "bytes": 52242,
+      "sha256": "113d88fc3287e484d07af9b8893ff68edce8946048db57fc18b52ccbac537c7e"
     },
     {
       "path": "app/tests-ui/architecture-gate.test.ts",
-      "bytes": 7934,
-      "sha256": "728b72ecfe828a5d602402378c0d6619ddccff78fd73c623737cea6f7e2db145"
+      "bytes": 8418,
+      "sha256": "835c59998a8b7882518cda77db19a1e761f565ce4f21bf6ba77318010f7244ff"
     },
     {
       "path": "app/tests-ui/audit-20261123.test.ts",
-      "bytes": 11961,
-      "sha256": "fc7d07b6e151e8cda116357968855c8ed91e40cf4568f74bce74a73ab71aad82"
+      "bytes": 12178,
+      "sha256": "6287a6ea9e5dbba4a83f45df0d713d5bedfe8fde594056d87ff6fb456b6c2062"
     },
     {
       "path": "app/tests-ui/c16-network.test.ts",
@@ -5452,8 +5452,8 @@
     },
     {
       "path": "app/tests-ui/geometry-gate.mjs",
-      "bytes": 39992,
-      "sha256": "433bc0387a028b3cc3e4e437e2be4f0a7e631a9ef4fc89b8e0e50f1d6295b8dc"
+      "bytes": 39971,
+      "sha256": "ab906aa3bca5626fbd0c537f6e1b7249d078c75b22a8336e986fbf2f9bc13016"
     },
     {
       "path": "app/tests-ui/import.test.ts",
@@ -5632,8 +5632,8 @@
     },
     {
       "path": "core/RELEASE_NOTES.md",
-      "bytes": 1553,
-      "sha256": "23d95fec7b7d847f4c111bacaa3cfb5431110ed0563fe5895ecb4a93a3cad764"
+      "bytes": 1170,
+      "sha256": "cbc2182ebdc6b3b9d08c843bc86bd3d1df05e1b4feee5ffbf32f568a2e44cd08"
     },
     {
       "path": "core/THIRD_PARTY_NOTICES.md",
@@ -6867,8 +6867,8 @@
     },
     {
       "path": "core/internal/kernel/dns.go",
-      "bytes": 29938,
-      "sha256": "34da9c2db65ec75f0dd0eb2c79a54fc2affaebe3ff811e18802c3538dd6a4415"
+      "bytes": 30157,
+      "sha256": "36be65f6af5f436cb9fe4ce99eca34107cfea77a8303b3b5ddb99e06a419768b"
     },
     {
       "path": "core/internal/kernel/dns_alias_review_test.go",
@@ -6902,13 +6902,13 @@
     },
     {
       "path": "core/internal/kernel/dns_gateway.go",
-      "bytes": 45359,
-      "sha256": "c82735dd40c2b53f8100ed10508fc22b6e04a240321d2eae1340af4ea18c3751"
+      "bytes": 46041,
+      "sha256": "3aef9d583acb541a09c92959ab08300c5187e09d0294a56f896d780ae7e27279"
     },
     {
       "path": "core/internal/kernel/dns_host_map.go",
-      "bytes": 10889,
-      "sha256": "cceabbbd9d8eee6b6565bac7a1dd72bb7cbe600e1ad9417587ff427f50058a1b"
+      "bytes": 10940,
+      "sha256": "0e827c6406d8e6c48df4eeff6f4ff8129a2726fc1738688cc55d5165974171ce"
     },
     {
       "path": "core/internal/kernel/dns_join_regression_test.go",
@@ -7132,8 +7132,8 @@
     },
     {
       "path": "core/internal/kernel/relay.go",
-      "bytes": 13954,
-      "sha256": "3b9ee3eb5fc6b64af79479f7d22f4d42490130ad0ff880fa5bf7eff18bb89204"
+      "bytes": 13878,
+      "sha256": "0f6cbb781abfd5784e7a0a714dedb1e4a842349930c134d5238be96f26b9bc61"
     },
     {
       "path": "core/internal/kernel/relay_adaptive_test.go",
@@ -7182,8 +7182,8 @@
     },
     {
       "path": "core/internal/kernel/relay_test.go",
-      "bytes": 12082,
-      "sha256": "f7c8f2438e4acddbbe5e9bda1bbc7d11f70bee81ed36986e10520280b2935027"
+      "bytes": 12095,
+      "sha256": "c86ec816f17171b15b42903423da7369989b803d3800c2ad7e12b3847796e9dd"
     },
     {
       "path": "core/internal/kernel/release_icmp_test.go",
@@ -7209,6 +7209,11 @@
       "path": "core/internal/kernel/reload_test.go",
       "bytes": 5551,
       "sha256": "cc906fae14d8872d3514140957c7cef08503446c0a223bf09112be99618bced7"
+    },
+    {
+      "path": "core/internal/kernel/review_20261229_test.go",
+      "bytes": 2518,
+      "sha256": "60d36c30383adaf2f45102757b406980808b43d5be61fce4aa1af83d86bce093"
     },
     {
       "path": "core/internal/kernel/review_fix_regression_test.go",
@@ -7477,8 +7482,8 @@
     },
     {
       "path": "core/internal/kernel/tun_udp.go",
-      "bytes": 25795,
-      "sha256": "5ee10aef12f60bd48d85b669f6a7ce88df9d2aee6ef787b1f9d33abe6af65fe2"
+      "bytes": 25797,
+      "sha256": "7bc14101e697b68d183f03076239b4a168107bedb865aa3b35022a72f2b12a89"
     },
     {
       "path": "core/internal/kernel/tun_udp_busy_review_test.go",
@@ -7507,8 +7512,8 @@
     },
     {
       "path": "core/internal/kernel/udp.go",
-      "bytes": 24563,
-      "sha256": "c77bfdb03e1802bbb2447dd3fe8e05ddc6b52bc0f43a5ed582638798efb76e22"
+      "bytes": 24573,
+      "sha256": "a3400d64ead7d07e67a6cd3fb849f3e28799259a6800a463da85d3a580784fff"
     },
     {
       "path": "core/internal/kernel/udp_multitarget_test.go",
@@ -7517,8 +7522,8 @@
     },
     {
       "path": "core/internal/kernel/udp_proxy.go",
-      "bytes": 17505,
-      "sha256": "aae5348b13b94edff030f33dde3d5b057c3c4f793141f43e39e0242798ed951c"
+      "bytes": 17507,
+      "sha256": "5b53c5b08be2af523c8d14a76d569abffd966d264ae9beb28aa896c398a09cba"
     },
     {
       "path": "core/internal/kernel/udp_reverse_test.go",
@@ -7557,8 +7562,8 @@
     },
     {
       "path": "core/internal/outbound/anytls/anytls.go",
-      "bytes": 18364,
-      "sha256": "87fa32c6df74ab932b79d1891c22fb192f37a2fc331ef25f3be3018098032969"
+      "bytes": 18447,
+      "sha256": "bac0fd64fc8f22101517a2f1749afe559fde4c5c459c207cc9eacd2c29a000be"
     },
     {
       "path": "core/internal/outbound/anytls/anytls_test.go",
@@ -7614,6 +7619,11 @@
       "path": "core/internal/outbound/anytls/padding.go",
       "bytes": 3257,
       "sha256": "3b87084ed5c70ba5d7ca7c13cc9c8a944f167a304f871e43a1b280b7c646d673"
+    },
+    {
+      "path": "core/internal/outbound/anytls/review_20261229_test.go",
+      "bytes": 1011,
+      "sha256": "607bbb16036e3e1076cb776c114e53b08a2b9048737c62bc26fde28dab10e2dc"
     },
     {
       "path": "core/internal/outbound/anytls/review_shared_test.go",
@@ -7747,13 +7757,13 @@
     },
     {
       "path": "core/internal/outbound/group/adaptive_dial.go",
-      "bytes": 13097,
-      "sha256": "0a64aeffe7d8657adcf87067cbeffb7e5da813a5062b1384c593793989584394"
+      "bytes": 12996,
+      "sha256": "337adf6994373c3d0606625e528cdf449b76778de0987cb65121af6beba3cbbe"
     },
     {
       "path": "core/internal/outbound/group/auto.go",
-      "bytes": 43930,
-      "sha256": "8818eee794ab96a2f957f78e265f3aad5042e840188f4356b916ee87d57db304"
+      "bytes": 44087,
+      "sha256": "0e888ec542400b1be218e3bbc8e019e11834a9ebdb224fd302c6a288ae103722"
     },
     {
       "path": "core/internal/outbound/group/auto_test.go",
@@ -7917,8 +7927,8 @@
     },
     {
       "path": "core/internal/outbound/group/refused_other.go",
-      "bytes": 152,
-      "sha256": "68682cb711bab9e72a39870698e9536a4875908f835e6c2909a1b45f59574f75"
+      "bytes": 424,
+      "sha256": "dc6c1ccd1b8a64b75882637210a0aba448ff77af334cc1a683b063b243d591ce"
     },
     {
       "path": "core/internal/outbound/group/refused_test.go",
@@ -7927,13 +7937,18 @@
     },
     {
       "path": "core/internal/outbound/group/refused_windows.go",
-      "bytes": 393,
-      "sha256": "7638a8b3dbc0395f4f47566c4736b91bd38a0d4d0b8430c2033140c39e9c2f72"
+      "bytes": 837,
+      "sha256": "9ef34787a3d6e166999acee3bb7e086c9417c0eb7a2cc9f5554b0eae8f6fcad1"
     },
     {
       "path": "core/internal/outbound/group/repro_group_test.go",
       "bytes": 2213,
       "sha256": "469a966947b79e74d05230e2d8ad20be09b25aece2739ddb494ad032b8403dc8"
+    },
+    {
+      "path": "core/internal/outbound/group/review_20261229_test.go",
+      "bytes": 1649,
+      "sha256": "c7d2849119421753a6ab894826f975dd56f83cfdeb8049d2d1a71c62f9e5a057"
     },
     {
       "path": "core/internal/outbound/group/review_shared_fallback_test.go",
@@ -9533,7 +9548,7 @@
     {
       "path": "release-config.json",
       "bytes": 262,
-      "sha256": "f4a6a4e4782b1bbe1d10bef3750ac59b8d730ade2de7ddc886030bba60a02499"
+      "sha256": "de82a82df824ba2487155539ab1dfadb4ef5c7248b805e7fee97ecf71e2021a4"
     },
     {
       "path": "ui-evidence/dns-cache-browser-results.json",

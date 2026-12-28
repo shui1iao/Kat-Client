@@ -4,6 +4,7 @@
    Sidebar, title, mode and window keys stay at fixed coordinates.
    ========================================================================== */
 
+/* One ground for the whole window, sidebar included. Only panels and controls rise from it. */
 .app {
   position: relative;
   height: 100vh;
@@ -11,41 +12,13 @@
   overflow: hidden;
 }
 
-/* Only open a window onto a positively verified native surface. The shell
-   tint combines with the separately premultiplied sky and planet; controls,
-   route strokes and text are not part of the transparent layer. */
+/* Only open a window onto a positively verified native surface. */
 @media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
-    background: color-mix(in srgb, var(--canvas) 78%, transparent);
+    background: color-mix(in srgb, var(--canvas) 88%, transparent);
   }
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
-    background: color-mix(in srgb, var(--canvas) 80%, transparent);
-  }
-
-  /* On glass nothing may be a fixed grey: whatever shows through tints the
-     ground, so wells are thin ink and panels are thin white. Both take the hue. */
-  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus] {
-    --canvas: #FFFFFF;
-    --raise: rgb(255 255 255 / 50%);
-    --card: rgb(255 255 255 / 62%);
-    --chip: rgb(20 60 140 / 5.5%);
-    --chip-hover: rgb(20 60 140 / 9%);
-    --pick: rgb(255 255 255 / 72%);
-    --switch-off: rgb(20 60 140 / 9%);
-    --switch-off-hover: rgb(20 60 140 / 14%);
-    --member: rgb(20 60 140 / 3.5%);
-    --picked: rgb(28 91 255 / 13%);
-    --text-3: #525D70;
-    --text-hint: #586376;
-    --shadow-low: none;
-    --sticky-bg: rgb(255 255 255 / 60%);
-    --sticky-blur: blur(22px) saturate(140%);
-  }
-  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
-    background: rgb(255 255 255 / 76%);
-  }
-  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
-    background: rgb(255 255 255 / 80%);
+    background: color-mix(in srgb, var(--canvas) 95%, transparent);
   }
 }
 
@@ -194,15 +167,16 @@
   top: 0;
   bottom: 0;
   z-index: 4;
-  width: 194px;
-  padding: 11px 0 12px 12px;
+  width: 184px;
+  padding: 11px 0 12px 10px;
   display: flex;
   flex-direction: column;
   user-select: none;
 }
 
 .sidebar-collapsed .sidebar {
-  width: 52px;
+  width: 48px;
+  padding-left: 8px;
 }
 
 .side-top {
@@ -210,7 +184,7 @@
   align-items: center;
   justify-content: space-between;
   height: 30px;
-  margin-bottom: 19px;
+  margin-bottom: 15px;
   padding-left: 6px;
   flex: none;
 }
@@ -293,6 +267,7 @@
 
 .nav-sec {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 
@@ -325,7 +300,6 @@
   background: none;
   color: var(--selected-label);
 }
-.navcard.active .ic { color: inherit; }
 
 .nav-list > .glide-thumb { background: var(--pick); }
 
@@ -341,8 +315,22 @@
 }
 
 .sidebar-collapsed .nav-txt {
+  overflow: hidden;
   opacity: 0;
 }
+
+.nav-badge {
+  min-width: 24px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  background: var(--chip);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 20px;
+  text-align: center;
+}
+.navcard.active .nav-badge { background: none; color: inherit; }
+.sidebar-collapsed .nav-badge { display: none; }
 
 .nav-dirty-dot,
 .nav-update-dot {
@@ -448,7 +436,7 @@
 
 .rail-btn .ic { color: inherit; }
 
-.rail-btn.on:not(.is-transition, .has-error) { color: var(--ic-blue); }
+.rail-btn.on:not(.is-transition, .has-error) { color: var(--accent-text); }
 
 .rail-btn.on:not(.is-transition, .has-error)::after {
   content: "";
@@ -576,6 +564,7 @@
   .side-rail-controls { margin-bottom: 8px; }
   .nav-sec-title { height: 0; overflow: hidden; }
   .nav-sec + .nav-sec { margin-top: 8px; }
+  .ss-curve { height: 28px; }
 }
 
 /* ---------- Title bar ---------- */
@@ -620,65 +609,16 @@
 }
 
 .mode-control {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  margin-right: 10px;
-}
-
-/* Keep the title-bar height aligned with the window keys. The moving ink
-   and the stationary labels must use exactly the same type size. */
-.seg.mode-seg > :is(button, .seg-ink) {
-  font-size: var(--fs-meta);
-}
-
-.seg.mode-seg > button {
-  width: var(--mode-key);
-  padding: 0;
-}
-
-.global-group-pill {
-  background: var(--chip);
-  width: 190px;
-  height: var(--h-ctl);
-  padding: 0 12px;
-  border-radius: var(--r-ctl);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--text);
-  font-size: var(--fs-meta);
-}
-
-.global-pill-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.global-opt-copy {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-}
-
-.global-opt-copy :is(b, em) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.global-opt-copy em {
-  font-style: normal;
-  color: var(--text-3);
-}
-
-.kat-pop-sep {
-  height: 1px;
   flex: none;
-  margin: 4px 6px;
-  background: var(--line);
+  margin: 0 0 8px 1px;
 }
+
+.rail-btn[data-open] { background: var(--pick); color: var(--selected-label); }
+.rail-mode { font-size: var(--fs-meta); font-weight: 500; }
+.side-rail-controls.rail-mode { margin-bottom: 2px; }
 
 .winbtns {
   display: flex;
@@ -706,7 +646,7 @@
   color: #FFFFFF;
 }
 
-/* ---------- Page bar: four slots, always in the same place ---------- */
+/* ---------- Page bar: the head row of the card it works on ---------- */
 .main {
   container: kat-workspace / size;
   flex: 1;
@@ -723,7 +663,8 @@
 
 .page-bar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 190px 34px 106px;
+  grid-template-columns: auto minmax(0, 1fr) var(--bar-search) 106px;
+  --bar-search: 190px;
   gap: 8px;
   height: 34px;
   padding: 0;
@@ -749,33 +690,54 @@
   min-width: 84px;
 }
 
-.pb-search { position: relative; }
+.pb-tabs:empty,
+.pb-filter:empty { display: none; }
+.pb-filter { grid-column: 2; }
+.pb-tabs:empty + .pb-filter { grid-column: 1 / 3; }
+.pb-search { grid-column: 3; }
+/* No search on the page: its menu closes up to the main action. */
+.page-bar:not(:has(.search)) > .pb-filter { grid-column: 2 / 4; justify-self: end; }
+.page-bar:not(:has(.search)) > .pb-search { display: none; }
 
-.resume-stream {
-  position: absolute;
-  inset: 3px calc(100% + 8px) 3px auto;
-  padding-inline: 7px;
-  border-radius: var(--r-inner);
-  white-space: nowrap;
-  font-size: var(--fs-micro);
-  font-weight: 500;
-  color: var(--warn);
-  background: var(--warn-soft);
+.card > .page-bar { padding: 0; margin: 10px 10px 4px; }
+.pb-title { padding-left: 6px; font-size: var(--fs-title); }
+.pb-title > span { margin-left: 4px; font-size: var(--fs-meta); font-weight: 400; color: var(--text-3); }
+
+.pb-group {
+  display: flex;
+  gap: 8px;
+  width: fit-content;
 }
+.pb-group > * { font-size: var(--fs-meta); }
+.pb-select { width: 106px; padding: 0 24px 0 9px; background-position: right 8px center; }
+.pb-tool { padding: 0 9px; }
+.pb-tool:not(:has(span)) { width: var(--h-ctl); padding: 0; }
+.pb-tool:not(.is-on) .ic { color: var(--text-2); }
+.pb-tool.is-on .ic { color: inherit; }
 
-@container kat-workspace (max-width: 800px) {
-  .resume-stream { inset: 4px 4px 4px auto; z-index: 1; background: color-mix(in srgb, var(--warn) 14%, var(--ground-chip)); }
+@container kat-workspace (max-width: 900px) {
+  .page-bar { --bar-search: 150px; }
 }
-
-.resume-stream:hover { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+@container kat-workspace (max-width: 740px) {
+  .page-bar { --bar-search: 92px; }
+}
+@container kat-workspace (max-width: 850px) {
+  .pb-select { width: 98px; }
+  .pb-filter > .pb-tool { width: var(--h-ctl); padding: 0; }
+  .pb-filter > .pb-tool > span { display: none; }
+}
+@container kat-workspace (max-width: 740px) {
+  .conn-card .pb-select { width: 88px; padding: 0 18px 0 7px; background-position: right 5px center; }
+}
 
 .pb-search > .search {
-  background: var(--chip);
+  min-width: 0;
   width: 100%;
   max-width: none;
 }
 
 .pb-action {
+  grid-column: 4;
   display: flex;
   justify-content: flex-end;
 }
@@ -785,54 +747,6 @@
   padding: 0;
 }
 
-.pb-square {
-  position: relative;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--r-ctl);
-  display: grid;
-  place-items: center;
-  color: var(--text-2);
-  transition: background-color var(--t-fast) var(--ease);
-}
-
-.pb-square:hover {
-  background: var(--chip-hover);
-}
-
-.pb-square.is-on::after {
-  content: "";
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-/* Everything that is not the main action rests in the same well. */
-
-.pb-tabs > .btn,
-.pb-action > .btn:not(.primary),
-.pb-square {
-  background: var(--chip);
-}
-
-
-.filter-pop {
-  position: fixed;
-  z-index: 940;
-  width: 260px;
-  padding: 4px;
-  border-radius: var(--r-pop);
-  background: var(--pop);
-  backdrop-filter: var(--blur-pop);
-  box-shadow: var(--shadow-pop);
-  display: grid;
-  gap: 2px;
-  animation: kat-pop-in 220ms var(--ease);
-}
 
 .menu-field {
   display: grid;
@@ -850,23 +764,6 @@
 .menu-field > .pref-toggle {
   justify-self: end;
   margin-right: 6px;
-}
-
-/* Actions are menu items: coloured glyph, label, full-width hit area. */
-.filter-pop > :is(.btn, .btn.sm) {
-  width: 100%;
-  height: 34px;
-  padding: 0 8px;
-  gap: 10px;
-  justify-content: flex-start;
-  border-radius: var(--r-ctl);
-  background: none;
-  box-shadow: none;
-  font-size: var(--fs-body);
-}
-
-.filter-pop > .btn:hover:not(:disabled) {
-  background: var(--hover);
 }
 
 /* Panels: full, or 340 : 510. */
