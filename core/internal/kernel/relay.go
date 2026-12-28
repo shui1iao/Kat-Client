@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/shui1iao/Kat/internal/outbound/anytls"
+	"github.com/shui1iao/Kat/internal/outbound/ss"
 )
 
 type bufferPool struct {
@@ -238,27 +239,48 @@ func (c *activityStream) Read(p []byte) (int, error) {
 	return n, e
 }
 func (c *activityStream) Write(p []byte) (int, error) {
+	if c.drain == nil || len(p) <= smallRelayBufSize {
+		return c.write(p)
+	}
+	if c.preserveWrites {
+		// One protocol record per Write. It cannot be split, so a running
+		// drain grants this record the time of its size up front.
+		size := int64(len(p))
+		c.drain.pending.Add(size)
+		if c.drain.started.Load() {
+			c.drain.refresh()
+		}
+		n, e := c.transport(p)
+		c.drain.pending.Add(-size)
+		return c.credit(n, e)
+	}
+	if size := int64(len(p)); c.drain.reserve(size) {
+		n, e := c.transport(p)
+		c.drain.pending.Add(-size)
+		return c.credit(n, e)
+	}
 	// Bound a drain write on the plain side only. Until a subwrite returns
 	// there is no portable evidence of progress inside net.Conn.Write.
-	if !c.preserveWrites && c.drain != nil && c.drain.started.Load() && len(p) > smallRelayBufSize {
-		total := 0
-		for len(p) > 0 {
-			n, err := c.write(p[:min(len(p), smallRelayBufSize)])
-			total += n
-			if err != nil {
-				return total, err
-			}
-			p = p[n:]
+	total := 0
+	for len(p) > 0 {
+		n, err := c.write(p[:min(len(p), smallRelayBufSize)])
+		total += n
+		if err != nil {
+			return total, err
 		}
-		return total, nil
+		p = p[n:]
 	}
-	return c.write(p)
+	return total, nil
 }
-func (c *activityStream) write(p []byte) (int, error) {
+func (c *activityStream) write(p []byte) (int, error) { return c.credit(c.transport(p)) }
+func (c *activityStream) transport(p []byte) (int, error) {
 	n, e := c.Conn.Write(p)
 	if e == nil && n != len(p) {
 		e = io.ErrShortWrite
 	}
+	return n, e
+}
+func (c *activityStream) credit(n int, e error) (int, error) {
 	if e == nil && n > 0 {
 		c.advance()
 	}
@@ -267,8 +289,14 @@ func (c *activityStream) write(p []byte) (int, error) {
 func (c *activityStream) WriteBuffers(b *net.Buffers) (int64, error) {
 	// Keep writev on the hot path. During drain, consume and credit each
 	// completed segment; net.Buffers preserves the tail on a partial error.
-	if c.drain != nil && c.drain.started.Load() {
-		return b.WriteTo(c)
+	var size int64
+	if c.drain != nil {
+		for _, p := range *b {
+			size += int64(len(p))
+		}
+		if !c.drain.reserve(size) {
+			return b.WriteTo(c)
+		}
 	}
 	var n int64
 	var e error
@@ -279,7 +307,16 @@ func (c *activityStream) WriteBuffers(b *net.Buffers) (int64, error) {
 	} else if _, ok := c.Conn.(*net.TCPConn); ok {
 		n, e = b.WriteTo(c.Conn)
 	} else {
+		if c.drain != nil {
+			c.drain.pending.Add(-size)
+			if c.drain.started.Load() {
+				c.drain.refresh() // drop the time allowed for the whole batch
+			}
+		}
 		return b.WriteTo(c)
+	}
+	if c.drain != nil {
+		c.drain.pending.Add(-size)
 	}
 	if e == nil && n > 0 {
 		c.advance()
@@ -295,6 +332,11 @@ type tcpBuffersWriter struct {
 func (w tcpBuffersWriter) WriteBuffers(b *net.Buffers) (int64, error) {
 	return b.WriteTo(w.Writer)
 }
+
+// canDrainReply: the peer had the request before this upload error, so a
+// complete reply can still be in flight to the client.
+func canDrainReply(err error) bool { return anytls.CanDrainReply(err) || ss.CanDrainReply(err) }
+
 func (s *Server) relay(ctx context.Context, a, b net.Conn) error {
 	return s.relayIdle(ctx, a, b, s.cfg.Limits.TCPIdle.value())
 }
@@ -419,7 +461,7 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 	}
 	// A peer-terminated stream can still have a PSH queued or in flight
 	// to the client. Use the normal bounded drain, not an immediate Close.
-	drainReply := result.direction == "upload" && anytls.CanDrainReply(result.err)
+	drainReply := result.direction == "upload" && canDrainReply(result.err)
 	if result.err != nil && !drainReply {
 		a.Close()
 		b.Close()

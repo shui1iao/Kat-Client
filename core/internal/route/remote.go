@@ -42,7 +42,10 @@ type source struct {
 
 	parse func([]byte) (any, error)
 	check func(any) error // called with Engine.mu held
-	swap  func(any)       // called with Engine.mu held; emits the loaded event
+	// refresh additionally guards the data already in use; nil accepts any.
+	refresh func(any) error
+	prior   int       // entries this source had in the engine it replaces
+	swap    func(any) // called with Engine.mu held; emits the loaded event
 }
 
 // failure classes reported in *_update_failed events.
@@ -194,7 +197,7 @@ func (e *Engine) commitPreloaded(s *source, p preloadedSource) {
 		e.failedDetail(s, dataClass(p.parseErr), p.parseErr)
 		return
 	}
-	if err := s.check(p.val); err != nil {
+	if err := s.accept(p.val); err != nil {
 		e.failedDetail(s, dataClass(err), err)
 		return
 	}
@@ -332,7 +335,10 @@ func (e *Engine) updateWithCommit(ctx context.Context, s *source, commit func(fu
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := s.check(v); err != nil {
+	if ctx.Err() != nil {
+		return false
+	}
+	if err := s.accept(v); err != nil {
 		e.failedDetail(s, dataClass(err), err)
 		return false
 	}

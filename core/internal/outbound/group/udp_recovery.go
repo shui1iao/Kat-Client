@@ -18,8 +18,23 @@ func udpTrialBusyOnly(err error) bool {
 	return onlyAdmissionErrors(err, func(e error) bool { return e == errUDPTrialBusy })
 }
 
+// groupStopped is a group that no longer runs, not a member that failed.
+type groupStopped struct{ error }
+
+func (e groupStopped) Unwrap() error { return e.error }
+
+func stoppedBy(life context.Context) error {
+	if err := life.Err(); err != nil {
+		return groupStopped{err}
+	}
+	return nil
+}
+
 func udpDeclinedOnly(err error) bool {
 	return onlyAdmissionErrors(err, func(e error) bool {
+		if _, ok := e.(groupStopped); ok {
+			return true
+		}
 		return e == errUDPTrialBusy || e == outbound.ErrRejected || e == direct.ErrBlocked ||
 			e == errProbeDependencyUnready || e == outbound.ErrNoMember || e == outbound.ErrUDPUnsupported
 	})

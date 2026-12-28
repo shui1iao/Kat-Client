@@ -22,7 +22,7 @@ func TestRuleSetSnapshotAcrossDNS(t *testing.T) {
 		d, err := e.Decide(t.Context(), Metadata{Host: "target.example", Network: "tcp"}, func(context.Context, string) ([]netip.Addr, error) {
 			calls++
 			if phase == "during" {
-				e.sets[0].data.Store(next)
+				e.sets[0].publish(next)
 			}
 			return addrs("192.0.2.1"), nil
 		})

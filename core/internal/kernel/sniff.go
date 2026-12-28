@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shui1iao/Kat/internal/outbound/anytls"
 	"github.com/shui1iao/Kat/internal/sniff"
 )
 
@@ -217,7 +216,7 @@ func forwardSniffed(ctx context.Context, out io.Writer, b []byte) error {
 		<-closed
 		return ctx.Err()
 	}
-	if anytls.CanDrainReply(e) {
+	if canDrainReply(e) {
 		// The sniffed TCP flow owns this result until relay starts. Hand
 		// off the failed upload instead of retrying or dropping the reply.
 		if sn := sniffOf(ctx); sn != nil {

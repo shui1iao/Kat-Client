@@ -13,15 +13,49 @@ type relayDrain struct {
 	a, b                          net.Conn
 	timeout                       time.Duration
 	started, clientSet, targetSet atomic.Bool
+	pending                       atomic.Int64 // bytes inside a write that has not returned
 	mu                            sync.Mutex
 	deadline                      time.Time
+	grace                         time.Time // for the writes pending now, granted once
 }
+
+// reserve registers a large write before it enters the transport. It fails
+// once the drain began: refresh stores started before it reads pending, so
+// either refresh counts this write or the caller splits it.
+func (d *relayDrain) reserve(n int64) bool {
+	d.pending.Add(n)
+	if d.started.Load() {
+		d.pending.Add(-n)
+		d.refresh() // it may have allowed time for this write as a whole
+		return false
+	}
+	return true
+}
+
+const maxDrainSteps = 8 // one 64 KiB copy buffer
 
 func (d *relayDrain) refresh() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.started.Store(true)
-	d.install(time.Now().Add(d.timeout))
+	// A write that was already in the transport when the drain began cannot
+	// report progress until it returns. Allow it the time the same bytes get
+	// as separate drain writes, instead of one interval for all of them.
+	// Reads on the other side must not renew it for the same blocked write.
+	now := time.Now()
+	until := now.Add(d.timeout)
+	if pending := d.pending.Load(); pending <= 0 {
+		d.grace = time.Time{}
+	} else {
+		if d.grace.IsZero() {
+			steps := min((pending+smallRelayBufSize-1)/smallRelayBufSize, maxDrainSteps)
+			d.grace = now.Add(time.Duration(steps) * d.timeout)
+		}
+		if d.grace.After(until) {
+			until = d.grace
+		}
+	}
+	d.install(until)
 }
 
 // Keep per-side proof of installation for the stream failure classifier.

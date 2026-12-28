@@ -1,6 +1,6 @@
 /**
  * Orbit backdrop: a planet made of points. Two stacked canvases and a static fallback:
- *  - WebGL draws the points, and only when the camera, theme, size or a wave changes;
+ *  - WebGL draws the points, and only when the camera, theme or size changes;
  *  - 2D draws the routes on top of it;
  *  - a single 2D projection of the same points replaces both if WebGL is unavailable.
  */
@@ -42,26 +42,20 @@ const FRAME_MS = 1000 / 30;
 const ARC_STEPS = 72;
 /** Points of the whole sphere; the sea keeps every seventh. */
 const POINTS = 42000;
-/** A wave crosses the planet in this many seconds; a quiet planet sends one now and then. */
-const WAVE = 2.6;
-const WAVE_GAP_MS = 6500;
-const WAVES = 3;
 
-const VERTEX = `attribute vec4 p;uniform vec3 c;uniform vec2 size,lo,tilt;uniform float dpr,lt,quiet;uniform vec4 w0,w1,w2;varying vec4 col;
-float wave(vec4 w){if(w.w<0.)return 0.;float d=(acos(clamp(dot(p.xyz,w.xyz),-1.,1.))-w.w*1.15)*9.;return exp(-d*d)*exp(-w.w*1.05)*(1.-smoothstep(${(WAVE - 0.6).toFixed(1)},${WAVE.toFixed(1)},w.w));}
+const VERTEX = `attribute vec4 p;uniform vec3 c;uniform vec2 size,lo,tilt;uniform float dpr,lt,quiet;varying vec4 col;
 void main(){
  vec3 q=vec3(p.x*lo.y-p.z*lo.x,p.y,p.x*lo.x+p.z*lo.y);q=vec3(q.x,q.y*tilt.y-q.z*tilt.x,q.y*tilt.x+q.z*tilt.y);
- float w=min(wave(w0)+wave(w1)+wave(w2),1.3),dk=1.-lt,land=p.w;q*=1.+w*.03;
+ float dk=1.-lt,land=p.w;
  vec2 at=vec2(c.x+q.x*c.z,c.y-q.y*c.z);gl_Position=vec4(at.x/size.x*2.-1.,1.-at.y/size.y*2.,0.,1.);
  float f=smoothstep(-.12,.55,q.z),back=1.-smoothstep(-.35,.02,q.z);
  // Electric blue in the south-east, cyan in the north-west; the near side is deeper by day and brighter by night.
  vec3 a=mix(vec3(.10,.32,1.),vec3(.22,.48,1.),dk),b=mix(vec3(.02,.70,.84),vec3(.13,.90,.96),dk);
  vec3 k=mix(a,b,clamp(.5+q.y*.55-q.x*.45,0.,1.));k=mix(k,mix(vec3(.02,.10,.42),vec3(.86,.97,1.),dk),.28*f*land);
- k=mix(k,mix(vec3(0.,.78,.86),vec3(1.),dk),min(w,1.)*.75);
- float al=mix(.10,.95,f)*land+(1.-land)*mix(.05,.26,f);al=mix(al,land*mix(.16,.22,dk),back);al+=w*.55*(1.-back*.8);
+ float al=mix(.10,.95,f)*land+(1.-land)*mix(.05,.26,f);al=mix(al,land*mix(.16,.22,dk),back);
  // The sidebar and the readings stay on clear ground.
  al=clamp(al,0.,1.)*smoothstep(quiet-20.,quiet+300.,at.x);
- gl_PointSize=dpr*pow(c.z/300.,.8)*(mix(1.2,2.9,f)*mix(.62,1.,land)+w*2.2*(1.-back));col=vec4(k*al,al);}`;
+ gl_PointSize=dpr*pow(c.z/300.,.8)*mix(1.2,2.9,f)*mix(.62,1.,land);col=vec4(k*al,al);}`;
 const FRAGMENT = 'precision mediump float;varying vec4 col;void main(){gl_FragColor=col*(1.-smoothstep(.36,.5,length(gl_PointCoord-.5)));}';
 
 /** Evenly spread points, four numbers each: position and 1 for land, 0 for sea. */
@@ -144,8 +138,6 @@ function magnify(cam: Camera, zoom: number): Camera {
   return { x: cam.x, y: ay + (cam.y - ay) * zoom, r: cam.r * zoom };
 }
 
-interface Wave { at: Vec; t: number }
-
 class Planet {
   private gl: WebGLRenderingContext | null = null;
   private loc: Record<string, WebGLUniformLocation | null> = {};
@@ -217,11 +209,11 @@ class Planet {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.clearColor(0, 0, 0, 0);
-    for (const n of ['c', 'size', 'lo', 'tilt', 'dpr', 'lt', 'quiet', 'w0', 'w1', 'w2']) this.loc[n] = gl.getUniformLocation(program, n);
+    for (const n of ['c', 'size', 'lo', 'tilt', 'dpr', 'lt', 'quiet']) this.loc[n] = gl.getUniformLocation(program, n);
     if (gl.getError() === gl.NO_ERROR && !gl.isContextLost()) this.gl = gl;
   }
 
-  draw(cam: Camera, rot: Rotation, light: number, dpr: number, w: number, h: number, quiet: number, waves: Wave[], now: number) {
+  draw(cam: Camera, rot: Rotation, light: number, dpr: number, w: number, h: number, quiet: number) {
     const gl = this.gl;
     if (!gl || gl.isContextLost()) return false;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -233,11 +225,6 @@ class Planet {
     gl.uniform1f(this.loc.dpr, dpr);
     gl.uniform1f(this.loc.lt, light);
     gl.uniform1f(this.loc.quiet, quiet);
-    for (let i = 0; i < WAVES; i++) {
-      const wave = waves[i];
-      if (wave) gl.uniform4f(this.loc['w' + i], wave.at[0], wave.at[1], wave.at[2], Math.max(0, now - wave.t) / 1000);
-      else gl.uniform4f(this.loc['w' + i], 0, 0, 0, -1);
-    }
     gl.drawArrays(gl.POINTS, 0, this.points!.length / 4);
     if (this.firstDraw && gl.getError() !== gl.NO_ERROR) return false;
     this.firstDraw = false;
@@ -294,12 +281,11 @@ export class Globe {
   /** Turned by hand: ignore the resting view until left alone. */
   private free = false;
   private idle = 0;
-  private pulse = 0;
   private drag: { x: number; y: number; t: number; travel: number } | null = null;
-  /** Rings running over the points, newest first. */
-  private waves: Wave[] = [];
   /** Only pending and growing routes; a finished route keeps its cached geometry. */
   private born = new Map<string, number>();
+  /** Regions whose route has been laid once; coming back to one simply shows it. */
+  private laid = new Set<string>();
   private interactive = false;
   private labels = new WeakMap<HTMLElement, LabelBox>();
   private fast = false;
@@ -374,11 +360,7 @@ export class Globe {
       this.drag = null;
       if (!d) return;
       if (e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
-      if (d.travel < 4) {
-        const at = this.unproject(e.offsetX, e.offsetY);
-        if (at) this.wave(at);
-        this.onTap();
-      }
+      if (d.travel < 4) this.onTap();
       this.hold();
     };
     fx.addEventListener('pointerup', release, { signal });
@@ -413,15 +395,12 @@ export class Globe {
     this.drag = null;
     this.free = false;
     this.vLon = this.vLat = 0;
-    this.waves = [];
     window.clearTimeout(this.idle);
-    window.clearTimeout(this.pulse);
   }
 
   private syncMotion = () => {
     this.fx.parentElement!.toggleAttribute('data-still', this.still);
     this.invalidate();
-    this.beat();
   };
 
   set(next: GlobeState) {
@@ -452,7 +431,6 @@ export class Globe {
   leave() {
     this.drag = null;
     this.vLon = this.vLat = 0;
-    this.waves = [];
     this.rest();
     ({ lon: this.lon, lat: this.lat, zoom: this.zoom } = this.aim());
   }
@@ -462,9 +440,7 @@ export class Globe {
     this.visible = visible;
     if (visible) {
       this.invalidate();
-      this.beat();
     } else {
-      window.clearTimeout(this.pulse);
       cancelAnimationFrame(this.raf);
       this.raf = 0;
       this.last = 0;
@@ -476,7 +452,6 @@ export class Globe {
     this.observer.disconnect();
     cancelAnimationFrame(this.raf);
     window.clearTimeout(this.idle);
-    window.clearTimeout(this.pulse);
     this.planet.dispose();
   }
 
@@ -490,27 +465,6 @@ export class Globe {
 
   private get still() {
     return !this.state.animated || this.reduced.matches;
-  }
-
-  /** One ring from a place on the planet. */
-  private wave(at: Vec) {
-    if (this.still) return;
-    this.waves = [{ at, t: performance.now() }, ...this.waves].slice(0, WAVES);
-    this.schedule();
-  }
-
-  /** The regions in use answer in turn, one ring every few seconds; nothing runs in between. */
-  private beat(turn = 0) {
-    window.clearTimeout(this.pulse);
-    if (this.still || !this.interactive || !this.visible) return;
-    this.pulse = window.setTimeout(() => {
-      const { pins } = this.state;
-      if (!this.drag && pins.length) {
-        const pin = pins[turn % pins.length];
-        this.wave(toVec(pin.lat, pin.lon));
-      }
-      this.beat(turn + 1);
-    }, WAVE_GAP_MS);
   }
 
   /** Back to the origin, or the focused route. */
@@ -553,6 +507,8 @@ export class Globe {
       const path = `${home.lat},${home.lon}:${p.lat},${p.lon}`;
       if (this.routes.get(p.id)?.path === path) return;
       this.routes.set(p.id, route(path, origin, toVec(p.lat, p.lon)));
+      if (this.laid.has(p.id)) return;
+      this.laid.add(p.id);
       this.born.set(p.id, this.life + i * 0.07);
     });
   }
@@ -603,7 +559,7 @@ export class Globe {
       this.planet.drawStatic(this.fallback, cameraFor(this.state, this.w, this.h), rot, this.state.light, this.dpr, this.w, this.h, quiet);
       return;
     }
-    // Growing routes and waves run at 30 fps; the camera follows the display.
+    // Growing routes run at 30 fps; the camera follows the display.
     if (!still && !this.settling && !this.dirty && !this.fast && now - this.last < FRAME_MS - 2) {
       this.schedule();
       return;
@@ -615,17 +571,14 @@ export class Globe {
 
     if (!this.interactive) this.zoomGoal = this.aim().zoom;
     const moving = this.advance(still || !this.interactive, dt);
-    const waving = this.waves.length > 0;
-    this.waves = still ? [] : this.waves.filter((wave) => now - wave.t < WAVE * 1000);
-    // Also redraw the frame that snaps the last tiny camera gap to its target, and the one that ends a wave.
+    // Also redraw the frame that snaps the last tiny camera gap to its target.
     const turned = this.dirty || moving || this.fast;
-    if (turned || waving) {
+    if (turned) {
       aimed();
-      // A wave runs over the points only; routes keep their projection.
-      if (turned) for (const line of this.routes.values()) line.valid = false;
+      for (const line of this.routes.values()) line.valid = false;
       let rendered = false;
       try {
-        rendered = this.planet.draw(this.cam, rot, this.light, this.dpr, this.w, this.h, quiet, this.waves, now);
+        rendered = this.planet.draw(this.cam, rot, this.light, this.dpr, this.w, this.h, quiet);
       } catch {
         // A driver can fail the first draw even after a successful link.
       }
@@ -642,7 +595,6 @@ export class Globe {
       this.fx.parentElement!.inert = false;
       this.interactive = true;
       this.plot();
-      this.beat();
     }
     this.dirty = false;
     this.fast = !still && moving;
@@ -650,12 +602,10 @@ export class Globe {
     for (const [id, start] of this.born) {
       if (!still && this.life < start + GROW) continue;
       this.born.delete(id);
-      const pin = this.state.pins.find((p) => p.id === id);
-      if (pin) this.wave(toVec(pin.lat, pin.lon));
     }
     this.stale = false;
     if (redraw) this.settling = this.drawRoutes(still);
-    if (!still && (moving || this.settling || this.waves.length || this.born.size)) this.schedule();
+    if (!still && (moving || this.settling || this.born.size)) this.schedule();
     else this.last = 0;
   };
 
@@ -732,23 +682,6 @@ export class Globe {
     out[1] = cam.y - y * cam.r;
     out[2] = v[1] * sinLat + z * cosLat;
     return out[2] > 0 || x * x + y * y > 1;
-  }
-
-  private unproject(px: number, py: number): Vec | null {
-    const cam = this.cam!;
-    const x = (px - cam.x) / cam.r;
-    const y = (cam.y - py) / cam.r;
-    const d = 1 - x * x - y * y;
-    if (d <= 0) return null;
-    const lo = this.lon * RAD;
-    const la = this.lat * RAD;
-    const f = Math.sqrt(d);
-    const z = f * Math.cos(la) - y * Math.sin(la);
-    return [
-      x * Math.cos(lo) + z * Math.sin(lo),
-      y * Math.cos(la) + f * Math.sin(la),
-      z * Math.cos(lo) - x * Math.sin(lo),
-    ];
   }
 
   private dot(x: number, y: number, r: number, alpha: number, fill: string) {

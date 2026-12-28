@@ -88,8 +88,12 @@ func (m *Manager) watchable() bool {
 // The watcher is the only review worker. OS table enumeration may block;
 // it does not need to own the route transaction lock. Discard observations
 // spanning a stop, restart or WAL change, even for the same numeric LUID.
-func (m *Manager) reviewPhysical() time.Duration {
+func (m *Manager) reviewPhysical() (next time.Duration) {
 	m.mu.Lock()
+	if again := m.resumeRepair(); again > 0 {
+		m.mu.Unlock()
+		return again
+	}
 	if !m.watchable() {
 		m.mu.Unlock()
 		return 0
@@ -101,6 +105,10 @@ func (m *Manager) reviewPhysical() time.Duration {
 	if err == nil {
 		err = read.Err()
 	}
+	lost, known := false, false
+	if err == nil {
+		lost, known = m.routeLost(read, journal)
+	}
 	stopRead()
 	// Judge the read before queueing for the lock: a route change holding it
 	// for seconds says nothing about the physical network.
@@ -109,6 +117,15 @@ func (m *Manager) reviewPhysical() time.Duration {
 	if !m.watchable() {
 		return 0
 	}
+	defer func() {
+		// The whole recovery from a failed repair may lose a receipt, not only
+		// the repair itself.
+		if !m.committed && token == m.token && !m.restoreDue.IsZero() {
+			m.resumeToken = m.token
+			m.repairDue = time.Now().Add(repairInterval)
+			next = repairInterval
+		}
+	}()
 	if token != m.token || journal != m.journal || luid != m.journal.Adapter.LUID {
 		return stableWindow
 	}
@@ -120,11 +137,39 @@ func (m *Manager) reviewPhysical() time.Duration {
 	if !m.watchable() {
 		return 0
 	}
-	if stabilizing {
-		return max(time.Nanosecond, time.Until(m.candidateSince.Add(stableWindow)))
+	// A changing physical network must not postpone closing a gap. A replaced
+	// journal already read its own rows back.
+	var again time.Duration
+	if journal == m.journal {
+		if lost {
+			m.gap, m.gapSince = journal, now
+		} else if known {
+			m.gap = nil
+		}
 	}
-	if m.state.Enabled {
-		return 0
+	// Rows that stay unreadable must not hide a known gap for good. The repair
+	// reads everything back, or stops reporting the interception as enabled.
+	overdue := m.gap != nil && m.gap == m.journal && now.Sub(m.gapSince) >= 2*repairInterval
+	if m.state.Enabled && (lost || overdue) && journal == m.journal {
+		if again = m.repairRoutes(ctx); !m.watchable() {
+			return again
+		}
+		if again == 0 {
+			m.gap = nil
+		}
+	} else if m.state.Enabled && m.gap != nil && m.gap == m.journal {
+		// This read could not tell. The gap found before still needs closing.
+		again = max(stableWindow, time.Until(m.repairDue))
+	}
+	if stabilizing && m.candidate != nil {
+		wait := max(time.Nanosecond, time.Until(m.candidateSince.Add(stableWindow)))
+		if again > 0 {
+			wait = min(wait, again)
+		}
+		return wait
+	}
+	if m.state.Enabled || again > 0 {
+		return again
 	}
 	// Back off from the end of the attempt, not from the notification.
 	// An early hint must neither bypass nor postpone the same retry. Even
@@ -133,7 +178,96 @@ func (m *Manager) reviewPhysical() time.Duration {
 		m.retryDelay = min(3*time.Second, max(stableWindow, m.retryDelay*2))
 		m.retryDue = time.Now().Add(m.retryDelay)
 	}
-	return max(time.Nanosecond, time.Until(m.retryDue))
+	return max(time.Nanosecond, time.Until(m.retryDue), time.Until(m.restoreDue))
+}
+
+// routeLost looks for an interception row that Windows no longer has, although
+// the journal says it is installed. The physical network does not change when
+// a network reset or another program removes it, so nothing else notices.
+// A failed read or a row with other contents proves no loss.
+func (m *Manager) routeLost(ctx context.Context, j *Journal) (lost, known bool) {
+	known = true
+	for _, c := range j.Changes {
+		if c.Installed.Route == nil || !c.Desired || c.State != "applied" {
+			continue
+		}
+		v, err := m.os.Read(ctx, j.Adapter, c)
+		if err != nil {
+			known = false
+		} else if v == nil {
+			if gone, err := m.os.Gone(ctx, j.Adapter); err != nil || gone {
+				return false, false // the adapter itself went away; the plane reports that
+			}
+			return true, true
+		}
+	}
+	return false, known
+}
+
+const repairInterval = 3 * time.Second
+
+// repairRoutes puts lost rows back under the same journal. Rows still present
+// are only read back, so established traffic is not interrupted.
+func (m *Manager) repairRoutes(ctx context.Context) time.Duration {
+	if wait := time.Until(m.repairDue); wait > 0 {
+		return wait
+	}
+	rows := make([]Change, 0, len(m.journal.Changes))
+	for _, c := range m.journal.Changes {
+		if !isSettledRestoredRoute(c) {
+			rows = append(rows, c)
+		}
+	}
+	err := m.transactRows(ctx, rows, true)
+	m.repairDue = time.Now().Add(repairInterval)
+	if err == nil {
+		return 0
+	}
+	// Never keep reporting an incomplete interception as enabled.
+	m.restoreDue = m.repairDue
+	if errors.Is(err, errJournalUncertain) {
+		m.recoveryPending(err)
+	} else {
+		m.suspend(ctx, "WAITING_NETWORK")
+	}
+	return repairInterval
+}
+
+// resumeRepair settles a repair whose journal receipt was lost. Nobody asked
+// for that repair, so nobody would switch the stopped interception off and on
+// again. Nothing is replayed: once the service tells what it recorded, all
+// routes are withdrawn and the ordinary wait for the network restores them.
+// Any other operation moved the token and takes over.
+func (m *Manager) resumeRepair() time.Duration {
+	if m.resumeToken == 0 {
+		return 0
+	}
+	if m.resumeToken != m.token || m.committed || m.closed || m.journal == nil || m.plane == nil {
+		m.resumeToken = 0
+		return 0
+	}
+	if wait := time.Until(m.repairDue); wait > 0 {
+		return wait // notifications must not hammer a service that is away
+	}
+	ctx, cancel := context.WithTimeout(m.life, 3*time.Second)
+	defer cancel()
+	if err := m.syncPending(ctx); err != nil {
+		m.repairDue = time.Now().Add(repairInterval)
+		return repairInterval
+	}
+	m.resumeToken = 0
+	if m.journal == nil {
+		return 0
+	}
+	m.committed = true
+	m.state.CleanupPending, m.state.Failure = false, nil
+	m.repairDue = time.Now().Add(repairInterval)
+	m.restoreDue = m.repairDue
+	m.suspend(ctx, "WAITING_NETWORK")
+	if !m.committed {
+		m.resumeToken = m.token
+	}
+	return repairInterval
 }
 
 func (m *Manager) egressReady() bool {
@@ -240,7 +374,7 @@ func (m *Manager) reconcileObserved(ctx context.Context, next Physical, readErr 
 	}
 	// Only positive, unchanged candidates are throttled. Revoke bad
 	// sources and process negative observations immediately above.
-	if now.Before(m.retryDue) {
+	if now.Before(m.retryDue) || !m.state.Enabled && now.Before(m.restoreDue) {
 		return false
 	}
 	ownerChanged := next.Options.Identity != m.physical.Options.Identity
@@ -289,7 +423,14 @@ func (m *Manager) reconcileObserved(ctx context.Context, next Physical, readErr 
 			m.suspend(ctx, e.Error())
 			return false
 		}
-		if e := m.install(ctx, rc); e != nil {
+		e = m.install(ctx, rc)
+		if !m.restoreDue.IsZero() {
+			// Recovering from a failed repair: whatever comes of it, neither a
+			// repair nor another reinstall may follow at once.
+			m.repairDue = time.Now().Add(repairInterval)
+			m.restoreDue = m.repairDue
+		}
+		if e != nil {
 			if errors.Is(e, errJournalUncertain) {
 				m.recoveryPending(e)
 				return false
@@ -312,7 +453,7 @@ func (m *Manager) reconcileObserved(ctx context.Context, next Physical, readErr 
 		return false
 	}
 	m.rebindRequired = false
-	m.retryDue, m.retryDelay = time.Time{}, 0
+	m.retryDue, m.retryDelay, m.restoreDue = time.Time{}, 0, time.Time{}
 	m.physical = next
 	m.candidate = nil
 	m.admission.Store(true)

@@ -144,6 +144,7 @@ type tcpConn struct {
 	sendMu  sync.Mutex    // protects first-send state
 	sent    bool          // complete first Write succeeded
 	merged  bool          // first Write also contains a second record
+	asked   bool          // the peer has the complete request, even if its tail failed
 	sentCh  chan struct{} // closed once reqSalt is final and Read may start
 	reqSalt []byte
 	enc     cipher.AEAD
@@ -274,17 +275,31 @@ func (c *tcpConn) header(p []byte) ([]byte, int, error) {
 }
 
 func writeFull(w io.Writer, b []byte) error {
-	for len(b) > 0 {
-		n, e := w.Write(b)
+	_, e := writeCount(w, b)
+	return e
+}
+
+// A nested connection marks its own tail failure. That says nothing about the
+// request of this layer, whose bytes are the ones it lost.
+func ownFailure(e error) error {
+	if t, ok := e.(*tailWriteError); ok {
+		return t.cause
+	}
+	return e
+}
+
+func writeCount(w io.Writer, b []byte) (total int, err error) {
+	for total < len(b) {
+		n, e := w.Write(b[total:])
+		total += max(n, 0)
 		if e != nil {
-			return e
+			return total, ownFailure(e)
 		}
 		if n <= 0 {
-			return io.ErrShortWrite
+			return total, io.ErrShortWrite
 		}
-		b = b[n:]
 	}
-	return nil
+	return total, nil
 }
 
 // Write encrypts p. The first call sends salt+fixed+variable header (+payload)
@@ -343,6 +358,7 @@ func (c *tcpConn) sendHeader(p []byte, force bool) (int, error) {
 		return 0, c.werr
 	}
 	w, n, e := c.header(p)
+	request := len(w)
 	if e == nil && c.s.m.v2022 && len(p) > n && len(p) <= writeBatch2022 {
 		w, e = c.appendChunks(w, p[n:])
 		if e == nil {
@@ -352,8 +368,18 @@ func (c *tcpConn) sendHeader(p []byte, force bool) (int, error) {
 			c.merged = true
 			close(c.sentCh)
 			c.sendMu.Unlock()
-			e = writeFull(c.Conn, w)
+			var written int
+			written, e = writeCount(c.Conn, w)
 			c.sendMu.Lock()
+			c.asked = written >= request
+			if e != nil && c.asked {
+				e = &tailWriteError{e}
+			} else if e != nil {
+				// Read may already wait on the transport, but no peer can
+				// answer an incomplete request. Publish the cause, then wake it.
+				c.werr = e
+				_ = c.Conn.Close()
+			}
 		}
 	} else if e == nil {
 		e = writeFull(c.Conn, w)
@@ -369,17 +395,31 @@ func (c *tcpConn) sendHeader(p []byte, force bool) (int, error) {
 	return n, nil
 }
 
-// A merged send can still fail after publishing sentCh. Only its initial
-// error is sticky for Read, not errors from subsequent upload batches.
+// A merged send can still fail after publishing sentCh. It is fatal for Read
+// only while the request itself is incomplete: a peer that received it may
+// have answered already, whatever happened to the rest of the upload.
 func (c *tcpConn) mergedSendError() error {
 	if c.merged {
 		c.sendMu.Lock()
 		defer c.sendMu.Unlock()
-		if !c.sent {
+		if !c.sent && !c.asked {
 			return c.werr
 		}
 	}
 	return nil
+}
+
+// tailWriteError is an upload that failed after the peer had the complete
+// request: its reply may already be on the way. Keep the actual write failure.
+type tailWriteError struct{ cause error }
+
+func (e *tailWriteError) Error() string { return e.cause.Error() }
+func (e *tailWriteError) Unwrap() error { return e.cause }
+
+// CanDrainReply applies only to the connection that returned this Write error.
+func CanDrainReply(err error) bool {
+	_, ok := err.(*tailWriteError)
+	return ok
 }
 
 // SetReadProgress is installed by the relay before copying and cleared
@@ -416,7 +456,9 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 		case <-c.sentCh:
 			t.Stop()
 		case <-t.C:
-			if _, e := c.sendHeader(nil, true); e != nil {
+			// A merged Write may have finished with this timer. Whether its
+			// error concerns the response is decided below.
+			if _, e := c.sendHeader(nil, true); e != nil && !CanDrainReply(e) {
 				return 0, e
 			}
 		}
@@ -445,6 +487,9 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 		// read may have supplied the beginning of the next record.
 		c.partial = c.partial && c.br.Buffered() != 0
 		if e := c.readRecord(); e != nil {
+			if cause := c.mergedSendError(); cause != nil {
+				e = cause // the read only noticed the failed request
+			}
 			c.rerr = e
 			c.pending = nil
 			c.rbuf = nil

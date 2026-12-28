@@ -269,12 +269,15 @@ func (g *autoGroup) lbListenPacket(ctx context.Context) (outbound.PacketConn, er
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !g.UDP() {
-		return nil, noMember(g.cfg.name, "UDP")
-	}
+	// The session opens members lazily. Refuse now what the first datagram would
+	// have to refuse, while a parent group can still try another member.
 	g.mu.Lock()
 	g.useLocked(g.clk.Now())
 	g.unlock()
+	if ready := newUDPQuery(); !g.udpReady(ready) {
+		demandBelow(g, ready)
+		return nil, noMember(g.cfg.name, "UDP")
+	}
 	budget, _ := ctx.Value(lbWriteKey{}).(*lbWriteBudget)
 	if budget == nil && !isProbe(ctx) {
 		// A non-lazy parent may already have tried members during setup.

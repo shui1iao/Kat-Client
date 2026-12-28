@@ -911,7 +911,7 @@ func TestR12ResourceFallbackRoutes(t *testing.T) {
 				}
 				return []byte("payload: [example.org]"), nil
 			}
-			b, _, e := h.subscriptionResource(ctx, nil, "https://example.org/rules", 0, nil, 1024)
+			b, _, e := h.subscriptionResource(ctx, nil, "https://example.org/rules", 0, nil, 1024, nil)
 			if e != nil || len(b) == 0 || strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Fatalf("wrong fallback: %v %v", got, e)
 			}

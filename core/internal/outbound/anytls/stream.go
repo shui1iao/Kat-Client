@@ -175,9 +175,11 @@ type directSink struct {
 }
 
 type stream struct {
-	s      *session
-	id     uint32
-	sentAt int64
+	s          *session
+	id         uint32
+	sentAt     int64
+	sentTime   time.Time // monotonic: a clock correction is not waiting time
+	openFrames uint64    // session frame count when this stream opened
 
 	rmu, wmu sync.Mutex // serialize Read / Write callers
 	wbuf     []byte
@@ -1149,6 +1151,22 @@ func (st *stream) interruptWrite(cause error) {
 	s.fail(cause)
 }
 
+// retireSilent fails the carrier only while this stream still owns it alone.
+// A late FIN may already have returned it to the pool and to another caller.
+func (st *stream) retireSilent() {
+	s := st.s
+	s.mu.Lock()
+	if s.err != nil || len(s.streams) != 1 || s.streams[st.id] != st || s.frames.Load() != st.openFrames {
+		s.mu.Unlock()
+		return
+	}
+	s.err = &sessionError{errNoResponse}
+	s.mu.Unlock()
+	s.fail(errNoResponse)
+}
+
+const silentCarrier = 5 * time.Second
+
 // Close detaches this logical stream. The pool decides whether its carrier
 // can be reused after the last reservation is released.
 func (st *stream) Close() error {
@@ -1159,6 +1177,11 @@ func (st *stream) Close() error {
 	}
 	st.closed = true
 	st.stopped.Store(true)
+	// Writes into a dead path still succeed locally. A stream its caller gave
+	// up on without one frame back from the server proves no working carrier.
+	age := time.Since(st.sentTime)
+	silent := st.sentAt != 0 && !st.acked && !st.hadPSH && st.synErr == nil && st.rerr == nil &&
+		(age >= silentCarrier || st.rd.expired() && age >= time.Second) && st.s.frames.Load() == st.openFrames
 	in := st.in
 	head := st.inHead
 	pooled := st.pooled
@@ -1171,6 +1194,9 @@ func (st *stream) Close() error {
 	close(st.closing)
 	st.mu.Unlock()
 	st.interruptWrite(net.ErrClosed)
+	if silent {
+		st.retireSilent()
+	}
 	if pooled {
 		for i := head; i < len(in); i++ {
 			if in[i] != nil {

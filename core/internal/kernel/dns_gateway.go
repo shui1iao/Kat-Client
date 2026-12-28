@@ -1236,7 +1236,7 @@ func matchesWireReply(m dnsmessage.Message, id uint16, q dnsmessage.Question) bo
 // Both primary and proxy wire replies are forwarded whole. Every address
 // in Answers must belong to this question's family and CNAME chain.
 func linkedWireAddresses(m dnsmessage.Message, q dnsmessage.Question) (dnsAnswer, bool) {
-	a, err := linkedDNSAnswer(m, q, len(m.Answers))
+	a, err := linkedDNSAnswer(m, q, len(m.Answers), maxWireAliases)
 	if err != nil {
 		return a, false
 	}

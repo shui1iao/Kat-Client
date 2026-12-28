@@ -673,19 +673,37 @@ func (g *autoGroup) urlTestReevalLocked(now time.Time, trigger switchTrigger) {
 		g.switchToLocked(best, now, trigger)
 	}
 }
-func (g *autoGroup) fallbackUpLocked(i int) bool {
+func (g *autoGroup) fallbackUpLocked(i int) bool { return g.fallbackUpWithLocked(i, nil) }
+
+// nestedHealth asks a member for its own health. One udpQuery asks every group
+// once, however many parents share it.
+func (q *udpQuery) nestedHealth(m outbound.Outbound) (alive bool, at time.Time, known bool) {
+	if q != nil {
+		if g := nested(m); g != nil {
+			h, ok := q.health[g]
+			if !ok {
+				h.alive, h.at = g.clientHealth(q)
+				q.health[g] = h
+			}
+			return h.alive, h.at, true
+		}
+	}
+	if n, ok := m.(interface {
+		ClientGroupHealth() (bool, time.Time, bool)
+	}); ok {
+		alive, at, known = n.ClientGroupHealth()
+	}
+	if n, ok := m.(interface{ ClientHealth() (bool, time.Time) }); ok {
+		alive, at = n.ClientHealth()
+		known = true
+	}
+	return
+}
+
+func (g *autoGroup) fallbackUpWithLocked(i int, q *udpQuery) bool {
 	s := &g.st[i]
 	if g.cfg.head {
-		alive, at, known := false, time.Time{}, false
-		if nested, ok := g.members[i].(interface {
-			ClientGroupHealth() (bool, time.Time, bool)
-		}); ok {
-			alive, at, known = nested.ClientGroupHealth()
-		}
-		if nested, ok := g.members[i].(interface{ ClientHealth() (bool, time.Time) }); ok {
-			alive, at = nested.ClientHealth()
-			known = true
-		}
+		alive, at, known := q.nestedHealth(g.members[i])
 		if i == g.cfg.fixedIndex {
 			g.fixedOwnHealth = !known
 		}
@@ -930,7 +948,7 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	life := g.ctx
 	if life.Err() != nil {
 		g.mu.Unlock()
-		return waitError(life.Err())
+		return waitError(stoppedBy(life))
 	}
 	if !smart && (g.completeRound || (allowFast && !g.cold)) {
 		g.mu.Unlock()
@@ -963,18 +981,18 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	case <-ctx.Done():
 		return waitError(ctx.Err())
 	case <-life.Done():
-		return waitError(life.Err())
+		return waitError(stoppedBy(life))
 	case <-ready:
 		if e := ctx.Err(); e != nil {
 			return waitError(e)
 		}
-		return waitError(life.Err())
+		return waitError(stoppedBy(life))
 	case <-roundDone:
 		if e := ctx.Err(); e != nil {
 			return waitError(e)
 		}
-		if e := life.Err(); e != nil {
-			return waitError(e)
+		if life.Err() != nil {
+			return waitError(stoppedBy(life))
 		}
 		g.mu.Lock()
 		usable := (!g.cold && (g.completeRound || allowFast)) || g.cfg.fixed != ""
@@ -1050,6 +1068,13 @@ func (g *autoGroup) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, e
 func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, error) {
 	if g.cfg.kind == TypeLoadBalance {
 		return g.lbListenPacket(ctx)
+	}
+	// Waiting for the first round cannot give a group UDP that no choice below
+	// it has. The parent needs that time for another member.
+	ready := newUDPQuery()
+	if ctx.Err() == nil && (g.cfg.kind == TypeURLTest || g.cfg.kind == TypeSmart) && g.startsNow() && !g.membersReady(ready, false) {
+		demandBelow(g, ready)
+		return nil, noMember(g.cfg.name, "UDP")
 	}
 	waitCtx := ctx
 	if g.cfg.head && !isProbe(ctx) {
@@ -1157,6 +1182,16 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 		}
 	case TypeFallback:
 		if i != g.cur && (g.cfg.fixed == "" || i != g.cfg.fixedIndex) {
+			// A backup was tried after the current member failed. Its own
+			// server refusing us is as certain here; anything else is not.
+			if refused && g.fallbackUpLocked(i) {
+				s.healthAt = now
+				s.observationEpoch++
+				s.probed = true
+				s.probeOK = false
+				g.reevaluateLocked(now, triggerPassive)
+				g.triggerRoundLocked()
+			}
 			return
 		}
 		window := g.cfg.timeout
@@ -1172,6 +1207,15 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 		s.failTimes = append(kept, now)
 		s.consec = len(s.failTimes)
 		if len(s.failTimes) >= g.cfg.maxFailed || refused {
+			if refused {
+				// The proxy server itself refused us. Do not wait for a probe
+				// round that keeps old health when its test site is down too.
+				s.healthAt = now
+				s.observationEpoch++
+				s.probed = true
+				s.probeOK = false
+				g.reevaluateLocked(now, triggerPassive)
+			}
 			s.failTimes = nil
 			s.consec = 0
 			g.triggerRoundLocked()
@@ -1385,32 +1429,22 @@ func (g *autoGroup) RecordURLProbe(url string, sample ProbeSample) {
 // ClientHealth returns the latest underlying health observation time as well
 // as OR health. The validated graph is acyclic; parent and child locks never
 // form a cycle. A parent's newer probe must not be overwritten by stale child data.
-func (g *autoGroup) ClientHealth() (bool, time.Time) {
+func (g *autoGroup) ClientHealth() (bool, time.Time) { return g.clientHealth(nil) }
+func (g *autoGroup) clientHealth(q *udpQuery) (bool, time.Time) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	alive := false
 	var at time.Time
 	for i := range g.members {
-		if g.fallbackUpLocked(i) {
+		if g.fallbackUpWithLocked(i, q) {
 			alive = true
 		}
 		t := g.st[i].probeAt
 		if g.st[i].healthAt.After(t) {
 			t = g.st[i].healthAt
 		}
-		if child, ok := g.members[i].(interface {
-			ClientGroupHealth() (bool, time.Time, bool)
-		}); ok {
-			_, ct, _ := child.ClientGroupHealth()
-			if ct.After(t) {
-				t = ct
-			}
-		}
-		if child, ok := g.members[i].(interface{ ClientHealth() (bool, time.Time) }); ok {
-			_, ct := child.ClientHealth()
-			if ct.After(t) {
-				t = ct
-			}
+		if _, ct, _ := q.nestedHealth(g.members[i]); ct.After(t) {
+			t = ct
 		}
 		if t.After(at) {
 			at = t

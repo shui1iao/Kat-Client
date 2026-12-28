@@ -79,6 +79,12 @@ func lookupTuple(ctx context.Context, q Query, lookup func(context.Context, Quer
 	return finalTuple(id, retried)
 }
 
+// Undetermined reports that no lookup finished in time. It says nothing about
+// the owner, unlike every completed lookup, including a contrary one.
+func (id Identity) Undetermined() bool {
+	return id.Status == "unknown" && (id.stage == stageTupleBusy || id.stage == stageTupleTimeout)
+}
+
 func budgetTuple(ctx context.Context, q Query, lookup func(context.Context, Query) Identity) Identity {
 	return finalTuple(budgetTupleMiss(ctx, q, lookup))
 }

@@ -738,6 +738,13 @@ func (v *tunNATSession) replyCurrent() bool {
 			return !v.closed.Load()
 		}
 	}
+	if id.Undetermined() {
+		// The owner table was busy. Without a proof this reply must not pass,
+		// but the mapping stays: the next reply or datagram asks again.
+		u.proofMu.Unlock()
+		u.mu.Unlock()
+		return false
+	}
 	u.retireLocked(id)
 	// A reader cannot join itself. Close exactly the retired snapshot,
 	// not mappings a later sender may register once mu is released.
@@ -792,6 +799,15 @@ func (v *tunNATSession) read() string {
 			continue
 		}
 		peer := netip.AddrPortFrom(ip.Unmap(), src.Port)
+		// One decision per reply: a later proof must not admit what an
+		// earlier one refused. The device writer revalidates on its own.
+		if !v.replyCurrent() {
+			if v.closed.Load() {
+				return "ok"
+			}
+			s.counters.Dropped.Add(1) // unproven for now; the mapping is kept
+			continue
+		}
 		// EIF: there is intentionally NO previously-sent peer allowlist here.
 		// EIF also admits unsolicited replies. Only a peer used by this
 		// mapping may establish a CID, before the client sees the reply.
@@ -799,12 +815,9 @@ func (v *tunNATSession) read() string {
 			v.routeMu.Lock()
 			_, visited := v.routes[peer]
 			v.routeMu.Unlock()
-			if visited && v.replyCurrent() {
+			if visited {
 				sn.observeReply(Address{peer.Addr().String(), peer.Port()}, b[:n], idle)
 			}
-		}
-		if !v.replyCurrent() {
-			return "ok"
 		}
 		if e = v.u.output(b[:n], peer, v); e != nil {
 			if v.closed.Load() {

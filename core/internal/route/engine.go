@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"net"
 	"net/netip"
 	"runtime"
@@ -105,6 +106,32 @@ type compiledRule struct {
 type ruleSet struct {
 	src  *source
 	data atomic.Pointer[setData]
+	view *setView // shared by all sets of one engine
+}
+
+// setView publishes all rule sets of an engine as one version. A decision
+// that waits for DNS must not combine an old set with a newer one: no complete
+// version of the rules may agree with such a mix.
+type setView struct {
+	mu   sync.Mutex
+	last atomic.Pointer[map[*ruleSet]*setData]
+}
+
+func (rs *ruleSet) publish(d *setData) {
+	if rs.view == nil {
+		rs.data.Store(d)
+		return
+	}
+	rs.view.mu.Lock()
+	defer rs.view.mu.Unlock()
+	rs.data.Store(d)
+	old := rs.view.last.Load()
+	if old == nil {
+		return // still under construction
+	}
+	next := maps.Clone(*old)
+	next[rs] = d
+	rs.view.last.Store(&next)
 }
 
 type geoSource struct {
@@ -238,11 +265,12 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 	}
 	env := parseEnv{geoip: o.GeoIP != nil, asn: o.ASN != nil, geosite: o.Geosite != nil}
 	byName := map[string]*ruleSet{}
+	view := &setView{}
 	for _, so := range o.RuleSets {
 		if so.URL != "" && dial == nil {
 			return nil, errf("rule set %q: url requires a dial function", so.Name)
 		}
-		rs := &ruleSet{}
+		rs := &ruleSet{view: view}
 		format, behavior := so.Format, so.Behavior
 		rs.src = &source{
 			kind: "rule_set", name: so.Name, path: so.Path, url: so.URL, via: so.Via,
@@ -255,6 +283,17 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 					d.content = snapshotRuleSet(format, b)
 				}
 				return d, err
+			},
+			refresh: func(v any) error {
+				// A source that suddenly answers with nothing is broken far more
+				// often than intended, and its reject rules would silently end.
+				if v.(*setData).entries > 0 {
+					return nil
+				}
+				if d := rs.data.Load(); rs.src.prior > 0 || d != nil && d.entries > 0 {
+					return errEmptySet
+				}
+				return nil
 			},
 			check: func(v any) error {
 				n := v.(*setData).entries
@@ -272,7 +311,7 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 			},
 			swap: func(v any) {
 				d := v.(*setData)
-				rs.data.Store(d)
+				rs.publish(d)
 				e.events.Emit("rule_set_loaded", "name", so.Name, "entries", itoa(d.entries), "skipped", itoa(d.skipped))
 			},
 		}
@@ -369,7 +408,20 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 		c.v.rule = i + 1
 		e.rules = append(e.rules, c)
 	}
+	if previous != nil && kind == "rule_set" {
+		for _, rs := range e.sets {
+			if rs.src.name == name {
+				rs.src.prior = previous.setEntries(name)
+			}
+		}
+	}
 	e.loadSources(previous, kind, name)
+	// Nobody decides with this engine yet: publish the loaded sets once.
+	loaded := make(map[*ruleSet]*setData, len(e.sets))
+	for _, rs := range e.sets {
+		loaded[rs] = rs.data.Load()
+	}
+	view.last.Store(&loaded)
 	if previous != nil {
 		// Verify inheritance succeeded for all non-target sources; NewResourceEngine
 		// fails closed when any non-target source could not inherit.
@@ -387,8 +439,25 @@ func NewResourceEngine(o Options, dial func(via string) (func(ctx context.Contex
 				}
 			}
 		}
+		// The refreshed target obeys the same rule as an in-place refresh.
+		if kind == "rule_set" {
+			if previous.setEntries(name) > 0 && e.setEntries(name) == 0 {
+				return nil, errEmptySet
+			}
+		}
 	}
 	return e, nil
+}
+
+func (e *Engine) setEntries(name string) int {
+	for _, rs := range e.sets {
+		if rs.src != nil && rs.src.name == name {
+			if d := rs.data.Load(); d != nil {
+				return d.entries
+			}
+		}
+	}
+	return 0
 }
 
 // ---- Decide ----
@@ -440,21 +509,21 @@ type query struct {
 	processSkipped             func(ProcessUnavailableError)
 	skippedFirst64             uint64
 	skipped                    map[int]bool
-	sets                       map[*ruleSet]*setData
+	sets                       *map[*ruleSet]*setData
 }
 
-// A refresh can happen during DNS or process lookup. Reuse each set's
-// first observed root for this decision only; never hold a lock across I/O.
+// A refresh can happen during DNS or process lookup. The first set used fixes
+// the version of all of them for this decision; never hold a lock across I/O.
 func (q *query) set(rs *ruleSet) *setData {
-	if d, ok := q.sets[rs]; ok {
-		return d
+	if q.sets == nil && rs.view != nil {
+		q.sets = rs.view.last.Load()
 	}
-	if q.sets == nil {
-		q.sets = make(map[*ruleSet]*setData)
+	if q.sets != nil {
+		if d, ok := (*q.sets)[rs]; ok {
+			return d
+		}
 	}
-	d := rs.data.Load()
-	q.sets[rs] = d
-	return d
+	return rs.data.Load()
 }
 
 func (q *query) srcInfo() *ipInfo {

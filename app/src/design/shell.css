@@ -21,6 +21,32 @@
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
     background: color-mix(in srgb, var(--canvas) 80%, transparent);
   }
+
+  /* On glass nothing may be a fixed grey: whatever shows through tints the
+     ground, so wells are thin ink and panels are thin white. Both take the hue. */
+  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus] {
+    --canvas: #FFFFFF;
+    --raise: rgb(255 255 255 / 50%);
+    --card: rgb(255 255 255 / 62%);
+    --chip: rgb(20 60 140 / 5.5%);
+    --chip-hover: rgb(20 60 140 / 9%);
+    --pick: rgb(255 255 255 / 72%);
+    --switch-off: rgb(20 60 140 / 9%);
+    --switch-off-hover: rgb(20 60 140 / 14%);
+    --member: rgb(20 60 140 / 3.5%);
+    --picked: rgb(28 91 255 / 13%);
+    --text-3: #525D70;
+    --text-hint: #586376;
+    --shadow-low: none;
+    --sticky-bg: rgb(255 255 255 / 60%);
+    --sticky-blur: blur(22px) saturate(140%);
+  }
+  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
+    background: rgb(255 255 255 / 76%);
+  }
+  :root[data-theme="light"][data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
+    background: rgb(255 255 255 / 80%);
+  }
 }
 
 .body {

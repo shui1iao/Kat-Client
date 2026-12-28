@@ -450,3 +450,10 @@ func ValidateSubscriptionGeoIPAt(path string, b []byte) error {
 	}
 	return nil
 }
+
+// EmptySubscriptionSet reports a readable rule set without a single entry. An
+// unreadable one is not empty; validation reports it.
+func EmptySubscriptionSet(s RuleSetOptions, b []byte) bool {
+	d, err := parseRuleSetAs(s.Format, s.Behavior, b, setEntryLimit, parseEnv{geoip: true, asn: true, geosite: true})
+	return err == nil && d != nil && d.entries == 0 && d.skipped == 0
+}

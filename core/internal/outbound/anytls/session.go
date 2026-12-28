@@ -68,6 +68,9 @@ type writeReq struct {
 // single logical write into one underlying conn.Write call before immediate flush.
 const (
 	maxRawWriteBatch = 132 << 10
+	largeRawWrite    = 32 << 10
+	minUploadRate    = 2 << 10 // bytes per second still counted as progress
+	stallRenew       = 5 * time.Second
 	frameSlabSize    = 64 << 10
 	maxSessionPool   = 16
 )
@@ -135,6 +138,8 @@ type bufferedWriteConn struct {
 	mu       sync.Mutex
 	batching bool
 	buf      []byte
+	stall    time.Duration // set once the session writer owns the deadline
+	armed    time.Time
 }
 
 type bufferedWriteConnCW struct {
@@ -170,6 +175,27 @@ func (c *bufferedWriteConn) beginBatchWrite() {
 	c.mu.Unlock()
 }
 
+// flush writes one batch to the transport in one call. A Write in progress
+// reports nothing, so a large batch gets the time a slow but moving path needs
+// for it on top of the stall limit, instead of one interval for any size.
+func (c *bufferedWriteConn) flush(b []byte) error {
+	if c.stall > 0 {
+		now := time.Now()
+		if large := len(b) >= largeRawWrite; large || now.Sub(c.armed) >= stallRenew {
+			limit := c.stall
+			if large {
+				limit += time.Duration(len(b)/minUploadRate) * time.Second
+			}
+			_ = c.Conn.SetWriteDeadline(now.Add(limit))
+			c.armed = now
+			if large {
+				c.armed = time.Time{} // the next small write gets its own limit
+			}
+		}
+	}
+	return writeAll(c.Conn, b)
+}
+
 func (c *bufferedWriteConn) endBatchWrite() error {
 	if c == nil {
 		return nil
@@ -180,7 +206,7 @@ func (c *bufferedWriteConn) endBatchWrite() error {
 	if len(c.buf) == 0 {
 		return nil
 	}
-	err := writeAll(c.Conn, c.buf)
+	err := c.flush(c.buf)
 	c.buf = c.buf[:0]
 	if cap(c.buf) > maxRawWriteBatch*2 {
 		c.buf = nil
@@ -202,19 +228,19 @@ func (c *bufferedWriteConn) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	if len(c.buf) == 0 && len(p) >= maxRawWriteBatch {
-		if err := writeAll(c.Conn, p); err != nil {
+		if err := c.flush(p); err != nil {
 			return 0, err
 		}
 		return len(p), nil
 	}
 	if len(c.buf)+len(p) > maxRawWriteBatch && len(c.buf) > 0 {
-		if err := writeAll(c.Conn, c.buf); err != nil {
+		if err := c.flush(c.buf); err != nil {
 			c.buf = c.buf[:0]
 			return 0, err
 		}
 		c.buf = c.buf[:0]
 		if len(p) >= maxRawWriteBatch {
-			if err := writeAll(c.Conn, p); err != nil {
+			if err := c.flush(p); err != nil {
 				return 0, err
 			}
 			return len(p), nil
@@ -255,9 +281,10 @@ type session struct {
 	verOnce  sync.Once
 	failOnce sync.Once
 	failed   atomic.Bool
-	partial  atomic.Bool  // recvLoop needs more bytes to complete a frame
-	buffered atomic.Bool  // unparsed plaintext after a frame; not yet safe to borrow
-	lastRecv atomic.Int64 // unix nanos of the last frame received
+	partial  atomic.Bool   // recvLoop needs more bytes to complete a frame
+	buffered atomic.Bool   // unparsed plaintext after a frame; not yet safe to borrow
+	lastRecv atomic.Int64  // unix nanos of the last frame received
+	frames   atomic.Uint64 // frames of any kind, including heartbeats
 	wg       sync.WaitGroup
 
 	// Pool bookkeeping, guarded by Outbound.mu.
@@ -273,6 +300,9 @@ type session struct {
 
 func newSession(o *Outbound, conn net.Conn, rawWrite *bufferedWriteConn, scheme *paddingScheme, settings []byte) *session {
 	activeSessions.Add(1)
+	if rawWrite != nil {
+		rawWrite.stall = writeStall // authentication kept its absolute limit
+	}
 	return &session{
 		o: o, conn: conn, rawWrite: rawWrite, scheme: scheme, packet: 1, streams: make(map[uint32]*stream),
 		pendingSettings: settings, wake: make(chan struct{}, 1), done: make(chan struct{}), ver: make(chan struct{}),
@@ -359,7 +389,9 @@ func (s *session) openStream(first []byte) (*stream, *writeReq, error) {
 	s.pendingSettings = nil
 	wire = appendFrame(wire, cmdSYN, st.id, nil)
 	wire = appendFrame(wire, cmdPSH, st.id, first)
-	st.sentAt = time.Now().UnixNano()
+	st.sentTime = time.Now()
+	st.sentAt = st.sentTime.UnixNano()
+	st.openFrames = s.frames.Load()
 	// A fresh stream may already have a caller waiting on its first upload
 	// while the opening write is still in progress.
 	req := &writeReq{owner: st, wire: wire, done: make(chan error, 1)}
@@ -628,7 +660,7 @@ func (s *session) writeLoop() {
 // with no payload left becomes a pure waste record. A checkpoint ends padding
 // for this packet once the payload is exhausted.
 func (s *session) writePadded(b []byte) (err error) {
-	if now := time.Now(); now.UnixNano()-s.lastDeadline >= int64(5*time.Second) {
+	if now := time.Now(); s.rawWrite == nil && now.UnixNano()-s.lastDeadline >= int64(stallRenew) {
 		_ = s.conn.SetWriteDeadline(now.Add(writeStall))
 		s.lastDeadline = now.UnixNano()
 	}
@@ -714,6 +746,7 @@ func (s *session) readFrames() error {
 		if _, e := io.ReadFull(r, header[:]); e != nil {
 			return e
 		}
+		s.frames.Add(1)
 		cmd := header[0]
 		id := binary.BigEndian.Uint32(header[1:5])
 		n := int(binary.BigEndian.Uint16(header[5:7]))
@@ -914,6 +947,7 @@ func (s *session) readFramesFast() error {
 		if s.partial.Load() {
 			s.partial.Store(false)
 		}
+		s.frames.Add(1)
 		switch cmd {
 		case cmdPSH:
 			if st == nil || n == 0 {

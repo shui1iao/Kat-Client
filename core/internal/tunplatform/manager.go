@@ -34,6 +34,13 @@ type Manager struct {
 	closed                                                    bool
 	watchStarted                                              bool
 	committed, rebindRequired                                 bool
+	restoreDue                                                time.Time // no reinstall before this after a failed repair
+	gap                                                       *Journal  // its interception is known to miss a route
+	gapSince                                                  time.Time // when it was last seen missing
+	resumeToken                                               uint64    // attempt whose repair left the journal uncertain
+	offJob                                                    uint64    // latest cancelled switch off
+	offToken                                                  uint64    // attempt a cancelled switch off still has to finish
+	repairDue                                                 time.Time // earliest next reinstall of a lost route
 	watchWake                                                 chan struct{}
 	candidate                                                 *Physical
 	candidateSince                                            time.Time
@@ -180,6 +187,13 @@ func (m *Manager) accept(s JournalState) error {
 	m.journal = &copy
 	m.withdrawn = nil // even a partially applied WAL invalidates the old receipt
 	return nil
+}
+
+// forgetRepair drops everything known about lost routes. A new generation starts
+// without the pacing and the automatic recovery of an earlier one.
+func (m *Manager) forgetRepair() {
+	m.gap, m.gapSince, m.resumeToken = nil, time.Time{}, 0
+	m.repairDue, m.restoreDue = time.Time{}, time.Time{}
 }
 
 // Resolve transport uncertainty before constructing a replacement from the
@@ -331,6 +345,7 @@ func (m *Manager) Prepare(ctx context.Context) (prepared Prepared, err error) {
 		return prepared, e
 	}
 	m.token++
+	m.forgetRepair()
 	m.state.State = "prepared"
 	m.publish()
 	m.watchFatal(m.plane)
@@ -377,7 +392,11 @@ func (m *Manager) watchFatal(p DataPlane) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
+		finishing := m.offToken == m.token // a request still being completed
 		if err := m.disableLocked(ctx, true); err != nil {
+			if finishing {
+				m.offToken = m.token
+			}
 			return // retain the withdrawal failure and its retry fence
 		}
 		if stopping {
@@ -850,8 +869,56 @@ func (m *Manager) transactRows(ctx context.Context, desired []Change, restoring 
 func (m *Manager) Disable(ctx context.Context) (Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A request that expired in the queue has changed nothing: say so and
+	// leave the running generation whole.
+	if err := ctx.Err(); err != nil {
+		return m.state, At("active_failure", "", err)
+	}
 	e := m.disableLocked(ctx, false)
+	if e != nil && ctx.Err() != nil && !m.state.CleanupComplete {
+		m.resumeWithdrawalLocked()
+	}
 	return m.state, e
+}
+
+// The data plane has stopped, but the caller gave up before the routes were
+// withdrawn. Finish that request instead of leaving traffic without a path
+// until somebody asks again. Any newer request or generation takes over.
+func (m *Manager) resumeWithdrawalLocked() {
+	m.offToken = m.token
+	m.offJob++
+	job := m.offJob
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		// The service may be away for a moment as well: try again within one
+		// budget, leaving the manager free in between.
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		wait := time.NewTimer(time.Second)
+		defer wait.Stop()
+		for {
+			select {
+			case <-m.life.Done():
+				return
+			case <-ctx.Done():
+				return
+			case <-wait.C:
+			}
+			m.mu.Lock()
+			if ctx.Err() != nil || m.closed || m.committed || m.offJob != job || m.token != m.offToken || m.state.CleanupComplete {
+				m.mu.Unlock()
+				return
+			}
+			err := m.disableLocked(ctx, false) // its state records a remaining failure
+			m.offToken = m.token
+			m.mu.Unlock()
+			if err == nil {
+				return
+			}
+			wait.Reset(repairInterval)
+		}
+	}()
 }
 func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error {
 	m.committed, m.rebindRequired = false, false
@@ -866,6 +933,7 @@ func (m *Manager) disableLocked(ctx context.Context, preserveIntent bool) error 
 	m.state.Enabled = false
 	m.state.Intent = preserveIntent && m.state.Intent
 	m.token++
+	m.forgetRepair()
 	if m.plane != nil {
 		m.plane.Quiesce()
 	}
@@ -1080,9 +1148,9 @@ func (m *Manager) verifyNetworkClear(ctx context.Context) error {
 }
 
 func (m *Manager) Close() error {
+	m.mu.Lock()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	m.mu.Lock()
 	if m.closed {
 		pending := !m.state.CleanupComplete
 		m.mu.Unlock()

@@ -32,6 +32,19 @@ func (s *source) loaded(v any, size int, at time.Time) {
 	}
 	// MMDB node count is not a record count; entries remains unknown/null.
 }
+
+var errEmptySet = errors.New("route: refreshed rule set is empty; previous rules kept")
+
+// accept validates a refresh. Startup loads use check alone: with no previous
+// data there is nothing an empty file could take away.
+func (s *source) accept(v any) error {
+	if s.refresh != nil {
+		if err := s.refresh(v); err != nil {
+			return err
+		}
+	}
+	return s.check(v)
+}
 func (e *Engine) Resources() []ResourceView {
 	out := []ResourceView{}
 	for _, s := range e.sources {
@@ -129,7 +142,10 @@ func (e *Engine) reloadLocal(ctx context.Context, s *source, read func(string, i
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err = s.check(v); err != nil {
+	if ctx.Err() != nil {
+		return ErrResourceRefresh
+	}
+	if err = s.accept(v); err != nil {
 		e.failedDetail(s, dataClass(err), err)
 		return ErrResourceRefresh
 	}

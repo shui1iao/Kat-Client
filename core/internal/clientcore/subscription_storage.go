@@ -10,6 +10,7 @@ import (
 	"errors"
 	"github.com/shui1iao/Kat/internal/clientegress"
 	"github.com/shui1iao/Kat/internal/kernel"
+	"github.com/shui1iao/Kat/internal/route"
 	"github.com/shui1iao/Kat/internal/userio"
 	"io"
 	"mime"
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -164,40 +166,51 @@ func ruleSetVersionNames(digest []byte) []string {
 // for the others verify the original content-addressed version as a whole.
 // Never infer that two responses from a shared URL had identical content.
 func (h *Host) verifyRuleSetVersion(s *fullSubscription, sets []kernel.RuleSetConfig, verified map[string]bool) bool {
+	return h.ruleSetVersionSums(context.Background(), s, sets, verified) != nil
+}
+
+// ruleSetVersionSums returns the digest of every rule set file of an intact
+// version by path, or nil.
+func (h *Host) ruleSetVersionSums(ctx context.Context, s *fullSubscription, sets []kernel.RuleSetConfig, verified map[string]bool) map[string][sha256.Size]byte {
 	if s.SourceFile == nil {
-		return false
+		return nil
 	}
 	dir := filepath.Dir(s.SourceFile.Path)
 	if h.resourceDir(s.SourceFile.Path) == "" || filepath.Dir(dir) != h.workspace || safeCacheDir(dir) != nil {
-		return false
+		return nil
 	}
 	source, err := hex.DecodeString(s.SourceFile.SHA256)
 	if err != nil || len(source) != sha256.Size {
-		return false
+		return nil
 	}
 	sums := map[string][sha256.Size]byte{"source.raw": [sha256.Size]byte(source)}
+	paths := map[string][sha256.Size]byte{}
 	var total int
 	for i, rs := range sets {
+		if ctx.Err() != nil {
+			return nil
+		}
 		name := "set-" + strconv.Itoa(i)
 		path := filepath.Join(dir, name)
 		// An independent, verified single-resource refresh may have moved
 		// one declaration, but the old file is still part of the version.
 		if !verified[rs.Path] && rs.Path != path {
-			return false
+			return nil
 		}
 		b, err := readSubscriptionResource(path, 16<<20)
 		total += len(b)
 		if err != nil || total > 96<<20 {
-			return false
+			return nil
 		}
 		sums[name] = sha256.Sum256(b)
+		paths[path] = sums[name]
 	}
 	for _, name := range ruleSetVersionNames(resourceVersionDigest(sums)) {
 		if name == filepath.Base(dir) {
-			return true
+			return paths
 		}
 	}
-	return false
+	return nil
 }
 
 // Reuse immutable, byte-identical accepted resources. Dir ownership is separate
@@ -505,7 +518,91 @@ func (h *Host) verifiedSubscriptionBytes(v subscriptionLocal, limit int64) []byt
 	}
 	return b
 }
-func (h *Host) subscriptionResource(ctx context.Context, old *fullSubscription, url string, ttl time.Duration, policy *clientegress.Policy, limit int64) ([]byte, int64, error) {
+
+// savedSets knows the accepted copy of every rule set of a subscription. Sets
+// can share an address, but only one copy is recorded for it: the declaration
+// tells which file belongs to which set.
+type savedSets struct {
+	ctx  context.Context // of the one preview it serves
+	h    *Host
+	old  *fullSubscription
+	sets map[string]kernel.RuleSetConfig // by accepted internal name
+	own  map[string]subscriptionLocal    // recorded digests by path
+	sums func() map[string][sha256.Size]byte
+}
+
+func (h *Host) savedSets(ctx context.Context, old *fullSubscription) *savedSets {
+	s := &savedSets{ctx: ctx, h: h, old: old, sets: map[string]kernel.RuleSetConfig{}, own: map[string]subscriptionLocal{}}
+	var sets []kernel.RuleSetConfig
+	if old != nil {
+		for _, raw := range old.Snapshot.RuleSets {
+			var rs kernel.RuleSetConfig
+			if json.Unmarshal(raw, &rs) == nil {
+				s.sets[rs.Name] = rs
+				sets = append(sets, rs)
+			}
+		}
+		for _, local := range old.Resources {
+			s.own[local.Path] = local
+		}
+	}
+	// Reads the whole version, so at most once and only when needed.
+	s.sums = sync.OnceValue(func() map[string][sha256.Size]byte {
+		verified := map[string]bool{}
+		for url, local := range old.Resources {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if b, _ := h.subscriptionLocalBytes(old, url, 64<<20); len(b) == 0 {
+				return nil
+			}
+			verified[local.Path] = true
+		}
+		return h.ruleSetVersionSums(ctx, old, sets, verified)
+	})
+	return s
+}
+
+// accepted returns the accepted declaration of the set with this source name,
+// and whether the subscription had such a set at all.
+func (s *savedSets) accepted(origin, name string) (kernel.RuleSetConfig, bool) {
+	if s.old == nil {
+		return kernel.RuleSetConfig{}, false
+	}
+	was, known := s.old.SetNames[origin]
+	if !known {
+		was = name
+	}
+	set, declared := s.sets[was]
+	if !known && !declared && len(s.old.SetNames) == 0 && len(s.sets) == 0 {
+		known = len(s.old.Resources) > 0 // its declarations are gone: assume so
+	}
+	return set, known || declared
+}
+
+// empty reports that replacing this set by an empty one loses nothing: it is
+// new, or its accepted copy is intact and has no entry either.
+func (s *savedSets) empty(origin, name string) bool {
+	was, known := s.accepted(origin, name)
+	if !known {
+		return true
+	}
+	if was.Path == "" {
+		return false
+	}
+	var b []byte
+	if local, ok := s.own[was.Path]; ok {
+		b = s.h.verifiedSubscriptionBytes(local, 16<<20)
+	} else if sum, ok := s.sums()[was.Path]; ok && s.ctx.Err() == nil {
+		// Judge exactly the bytes that the version vouches for.
+		if b, _ = readSubscriptionResource(was.Path, 16<<20); sha256.Sum256(b) != sum {
+			return false
+		}
+	}
+	return len(b) > 0 && s.ctx.Err() == nil && route.EmptySubscriptionSet(route.RuleSetOptions(was), b)
+}
+
+func (h *Host) subscriptionResource(ctx context.Context, old *fullSubscription, url string, ttl time.Duration, policy *clientegress.Policy, limit int64, empty func([]byte) bool) ([]byte, int64, error) {
 	b, updated := h.subscriptionLocalBytes(old, url, limit)
 	if len(b) > 0 && updated > 0 && time.Now().Unix()-updated < int64(ttl/time.Second) {
 		return b, updated, nil
@@ -516,6 +613,12 @@ func (h *Host) subscriptionResource(ctx context.Context, old *fullSubscription, 
 	}
 	if e != nil {
 		return nil, 0, e
+	}
+	// Like a failed download: an empty answer must not end the rules of a set
+	// that had some. The saved copy stays due for the next refresh. A larger
+	// answer cannot be empty in practice and is parsed only once, later.
+	if empty != nil && len(b) > 0 && len(fresh) <= 64<<10 && empty(fresh) && ctx.Err() == nil && !empty(b) {
+		return b, updated, nil
 	}
 	return fresh, time.Now().Unix(), nil
 }

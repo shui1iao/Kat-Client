@@ -69,7 +69,7 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 	if code, ok := dnsResponseCode(m); !ok || code != m.RCode {
 		return out, errDNS
 	}
-	out, e = linkedDNSAnswer(m, q, maxDNSAddresses)
+	out, e = linkedDNSAnswer(m, q, maxDNSAddresses, maxDNSAliases)
 	if e == nil && !out.nxdomain && len(out.ips) == 0 && len(m.Authorities) > 0 && validDNSResourceLengths(w) {
 		if ttl, proved := dnsNodataTTL(m, out); proved {
 			out.ttl = time.Duration(ttl) * time.Second
@@ -96,7 +96,14 @@ func dnsResponseCode(m dnsmessage.Message) (dnsmessage.RCode, bool) {
 
 // Wire forwarding validates the same CNAME/address relationship without
 // imposing the internal dialer's candidate limit on a complete DNS RRset.
-func linkedDNSAnswer(m dnsmessage.Message, q dnsmessage.Question, limit int) (dnsAnswer, error) {
+const (
+	maxDNSAliases = 8 // our own resolver
+	// The gateway passes the client a complete answer; this only bounds the
+	// work spent on one message, loops are rejected separately.
+	maxWireAliases = 64
+)
+
+func linkedDNSAnswer(m dnsmessage.Message, q dnsmessage.Question, limit, hops int) (dnsAnswer, error) {
 	out := dnsAnswer{nxdomain: m.RCode == dnsmessage.RCodeNameError}
 	name := strings.ToLower(q.Name.String())
 	ttl := uint32(300)
@@ -108,7 +115,7 @@ func linkedDNSAnswer(m dnsmessage.Message, q dnsmessage.Question, limit int) (dn
 	// Only answers connected to the question by a bounded CNAME chain are usable.
 	seen := map[string]bool{}
 	for depth := 0; ; depth++ {
-		if seen[name] || depth > 8 {
+		if seen[name] || depth > hops {
 			return out, errDNS
 		}
 		seen[name] = true

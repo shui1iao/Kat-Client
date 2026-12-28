@@ -225,6 +225,7 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 			return
 		}
 	}
+	previous := *s
 	curByKey := make(map[string][]int, len(current))
 	for j := range current {
 		if curValid[j] {
@@ -311,11 +312,14 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		}
 	}
 	s.Overlay.Rules = patches
+	s.RulePositions = previous.withoutRemovedAdditions(kernel, patches)
 	if len(patches) > 0 {
 		snap := effectiveSubscription(s, kernel)
 		if len(snap.Rules) == len(positions) {
 			positions = snap.withHiddenPositions(positions, s.RulePositions, ruleCount)
 		}
+	} else {
+		positions = keepTrailingSlots(positions, s.RulePositions)
 	}
 	s.RulePositions = positions
 }
@@ -709,7 +713,18 @@ func rebaseAdditions(prior fullSnapshot, sub *fullSubscription) {
 			indices[k] = append(indices[k], i)
 		}
 	}
-	lower := 0
+	lower, last := 0, -1
+	for i, r := range prior.slotRules {
+		if len(r) > 0 {
+			last = i
+		}
+	}
+	atEnd := map[int]bool{} // added behind every rule of the source
+	for i, j := range prior.localSlots {
+		if len(prior.slotRules[i]) == 0 && i > last && sub.Overlay.Rules[j].Position > 0 {
+			atEnd[j] = true
+		}
+	}
 	var pending []int
 	for i, r := range prior.slotRules {
 		if len(r) == 0 {
@@ -732,9 +747,17 @@ func rebaseAdditions(prior fullSnapshot, sub *fullSubscription) {
 		pending = pending[:0]
 		lower = max(lower, upper+1)
 	}
+	end := len(sub.Snapshot.Rules)
 	for _, j := range pending {
 		p := &sub.Overlay.Rules[j]
 		p.Position = max(lower, p.Position)
+		if atEnd[j] { // rules new in the source belong before it, not behind
+			// Each behind the previous one: patches sharing a position would
+			// fall back to the order in which they were recorded.
+			end = max(end, p.Position)
+			p.Position = end
+			end++
+		}
 	}
 }
 
@@ -766,10 +789,31 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 	}
 	// As before, shrinking a subscription does not forget trailing ordinal
 	// slots. They are not live rows, but a later refresh may fill them again.
-	positions := make([]int, max(len(next.slotRules), len(saved)))
-	for i := range positions {
-		positions[i] = gap(i)
+	// Slots of the source's rows stay in ordinal order. Local additions carry
+	// their own place along and must not leave a second copy among them.
+	added := func(s fullSnapshot, i int) bool {
+		_, ok := s.localSlots[i]
+		return ok && i < len(s.slotRules) && len(s.slotRules[i]) == 0
 	}
+	var remote []int
+	for i, at := range saved {
+		if !added(old, i) {
+			remote = append(remote, at-i)
+		}
+	}
+	ordinals, count := make([]int, len(next.slotRules)), 0
+	for i := range ordinals {
+		if added(next, i) || len(remote) == 0 {
+			ordinals[i] = gap(i)
+		} else {
+			ordinals[i] = remote[min(count, len(remote)-1)]
+			count++
+		}
+	}
+	if count < len(remote) {
+		ordinals = append(ordinals, remote[count:]...)
+	}
+	positions := slices.Clone(ordinals)
 	// Only continuously present occurrences establish hard bounds. A
 	// returning patch has a saved boundary but its old ordinal was invalid.
 	// Never let that stale ordinal trigger the remote-reorder fallback.
@@ -798,7 +842,7 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 			clear(anchors)
 			clear(returning)
 			for j := range positions {
-				positions[j] = gap(j)
+				positions[j] = ordinals[j]
 			}
 			break
 		}
@@ -810,8 +854,10 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 	for pass := 0; pass < 2; pass++ {
 		lower = 0
 		start := 0
-		for i := 0; i <= len(positions); i++ {
-			if i < len(positions) && !anchors[i] {
+		// Slots beyond the current rules are history. They keep their own gap
+		// and meet their neighbors when a rule returns.
+		for i := 0; i <= len(next.slotRules); i++ {
+			if i < len(next.slotRules) && !anchors[i] {
 				continue
 			}
 			for j := start; j < i; j++ {
@@ -819,13 +865,13 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 					continue
 				}
 				lower = max(lower, positions[j])
-				if i < len(positions) {
+				if i < len(next.slotRules) {
 					lower = min(lower, positions[i])
 				}
 				positions[j] = lower
 				anchors[j] = true
 			}
-			if i < len(positions) {
+			if i < len(next.slotRules) {
 				lower = positions[i]
 			}
 			start = i + 1
@@ -838,6 +884,44 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 }
 
 // Removing a row shifts only the absolute slots that followed that row.
+// withoutRemovedAdditions returns the saved positions without the slots of local
+// additions that the new patches no longer contain. They never come back, so
+// theirs must not be mistaken for the place of a rule that the source removed.
+func (s fullSubscription) withoutRemovedAdditions(kernel map[string]json.RawMessage, patches []subscriptionRulePatch) []int {
+	if len(s.RulePositions) == 0 || !slices.ContainsFunc(s.Overlay.Rules, func(p subscriptionRulePatch) bool { return len(p.Original) == 0 }) {
+		return s.RulePositions
+	}
+	left := map[string]int{}
+	for _, p := range patches {
+		if k, ok := canonicalJSONKey(p.Value); ok && len(p.Original) == 0 {
+			left[k]++
+		}
+	}
+	snap := effectiveSubscription(&s, kernel)
+	remove := map[int]bool{}
+	var gone []int
+	for slot := range snap.slotRules {
+		index, local := snap.localSlots[slot]
+		if !local || len(s.Overlay.Rules[index].Original) > 0 {
+			continue
+		}
+		if k, ok := canonicalJSONKey(s.Overlay.Rules[index].Value); ok && left[k] > 0 {
+			left[k]--
+		} else {
+			gone = append(gone, slot)
+		}
+	}
+	// An addition that only reads differently now was edited, not removed.
+	edited := 0
+	for _, n := range left {
+		edited += n
+	}
+	for _, slot := range gone[min(edited, len(gone)):] {
+		remove[slot] = true
+	}
+	return omitRuleSlots(s.RulePositions, remove)
+}
+
 func omitRuleSlots(positions []int, remove map[int]bool) []int {
 	kept := make([]int, 0, len(positions))
 	for i, pos := range positions {
@@ -848,11 +932,21 @@ func omitRuleSlots(positions []int, remove map[int]bool) []int {
 	return kept
 }
 
+// Slots of rules that the source removed are not visible, but the rules may
+// return. Each keeps the number of manual rows that preceded it: the rows
+// visible now, such as a local addition, may be gone by then.
+func keepTrailingSlots(positions, saved []int) []int {
+	if len(positions) >= len(saved) {
+		return positions
+	}
+	return append(slices.Clone(positions), saved[len(positions):]...)
+}
+
 // Merge the visible positions observed in the editor with the previous gaps
 // for hidden rules. Never move a visible row to preserve a hidden one.
 func (snap fullSnapshot) withHiddenPositions(visible, saved []int, ruleCount int) []int {
 	if len(snap.hiddenSlots) == 0 {
-		return visible
+		return keepTrailingSlots(visible, saved)
 	}
 	positions := make([]int, len(visible)+len(snap.hiddenSlots))
 	j, lower := 0, 0
@@ -878,11 +972,7 @@ func (snap fullSnapshot) withHiddenPositions(visible, saved []int, ruleCount int
 		}
 		positions[i] = i + lower
 	}
-	for i := len(positions); i < len(saved); i++ {
-		lower = max(lower, saved[i]-i)
-		positions = append(positions, i+lower)
-	}
-	return positions
+	return keepTrailingSlots(positions, saved)
 }
 
 func (s *fullSubscription) removeLocalSlots(kernel map[string]json.RawMessage, index int) {
@@ -963,7 +1053,9 @@ func detachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, pr
 		if err != nil {
 			return 0, &subscriptionOwnershipError{Section: "rules", Ordinal: 1}
 		}
-		pos = positions[0]
+		// Manual rows before the last owned row, not the first: a local rule
+		// pinned to the top must not pull a whole new block above them.
+		pos = positions[len(positions)-1] - (len(positions) - 1)
 		remove := map[int]bool{}
 		for _, i := range positions {
 			remove[i] = true
@@ -997,7 +1089,14 @@ func attachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, po
 	routing := rawObject(kernel["routing"])
 	rules := rawArray(routing, "rules")
 	position = max(0, min(position, len(rules)))
-	if len(snap.Positions) > 0 {
+	contiguous := true
+	for i := range min(len(snap.Positions), len(snap.Rules)) {
+		contiguous = contiguous && snap.Positions[i] == snap.Positions[0]+i
+	}
+	if len(snap.Positions) > 0 && contiguous {
+		position = max(0, min(snap.Positions[0], len(rules)))
+	}
+	if len(snap.Positions) > 0 && !contiguous {
 		for i, r := range snap.Rules {
 			at := position + i
 			if i < len(snap.Positions) {
@@ -1203,6 +1302,7 @@ func recordSubscriptionEdits(before, after document) (string, error) {
 	}
 	kernel := rawObject(b["kernel"])
 	previous := rawObject(a["kernel"])
+	shiftHiddenRules(previous, kernel, old, subs)
 	for i := range subs {
 		s := &subs[i]
 		if !subActive(*s) {
@@ -1350,11 +1450,12 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 			// Capture the absolute slot before the first hide, even for a
 			// subscription imported without explicit rule positions.
 			hiding := p.DisableEdited || p.DisableRemoteRule != nil || p.ToggleRule != nil
-			if s.ID == p.ID && (len(p.AddRule) > 0 || hiding) || len(snap.hiddenSlots) > 0 {
+			leaving := s.ID != target // its place must not depend on the next profile
+			if s.ID == p.ID && (len(p.AddRule) > 0 || hiding) || len(snap.hiddenSlots) > 0 || leaving && len(snap.Rules) > 0 {
 				rules := rawArray(rawObject(kernel["routing"]), "rules")
 				positions, err := ownedRulePositions(rules, snap.Rules)
 				if err != nil {
-					return nil, subscriptionOwnershipFailure(err)
+					return nil, subscriptionOwnershipFailure(&subscriptionOwnershipError{Section: "rules", Ordinal: 1})
 				}
 				positions = snap.withHiddenPositions(positions, s.RulePositions, len(rules))
 				switch p.RulePosition {
@@ -1364,8 +1465,13 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 					}
 					positions = append([]int{0}, positions...)
 				case "end":
-					// The new addition occupies the first unused ordinal, if any.
-					positions = append(positions[:len(snap.slotRules)], len(rules)+len(snap.hiddenSlots))
+					// Slots of rules that the source removed stay behind it, so
+					// that undoing the addition finds them unchanged.
+					n := len(snap.slotRules)
+					positions = slices.Insert(positions, n, len(rules)+len(snap.hiddenSlots))
+					for j := n + 1; j < len(positions); j++ {
+						positions[j]++
+					}
 				}
 				s.RulePositions = positions
 			}
@@ -1639,6 +1745,32 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 // The normal "new rule" editor creates a manual rule. Only edits of remote
 // rules (or explicit overlay additions) are subscription-local. UI operations
 // save one change at a time, so added/deleted/replaced manual rules are exact.
+// withoutOwnedRules removes the subscription's rows, unless some are missing or
+// repeated and the rest cannot be attributed.
+func withoutOwnedRules(rules, owned []json.RawMessage) ([]json.RawMessage, bool) {
+	quota := make(map[string]int, len(owned))
+	for _, r := range owned {
+		k, ok := canonicalJSONKey(r)
+		if !ok {
+			return nil, false
+		}
+		quota[k]++
+	}
+	rest := make([]json.RawMessage, 0, max(0, len(rules)-len(owned)))
+	for _, r := range rules {
+		k, ok := canonicalJSONKey(r)
+		if n, mine := quota[k]; ok && mine {
+			if n == 0 {
+				return nil, false
+			}
+			quota[k]--
+			continue
+		}
+		rest = append(rest, r)
+	}
+	return rest, len(rest)+len(owned) == len(rules)
+}
+
 func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnapshot) []json.RawMessage {
 	manual := manualSubscriptionRules(previous, snap)
 	// A settings-only edit cannot change the manual rows. Keep ownership
@@ -1648,6 +1780,9 @@ func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnap
 	}
 	before := rawArray(rawObject(previous["routing"]), "rules")
 	after := rawArray(rawObject(next["routing"]), "rules")
+	if rest, ok := withoutOwnedRules(after, snap.Rules); ok {
+		return rest // every subscription row is still there: the others are manual
+	}
 	if len(after) == len(before) && len(manual) > 0 {
 		afterSet := make(map[string]bool, len(after))
 		for _, v := range after {
@@ -1695,6 +1830,413 @@ func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnap
 		}
 	}
 	return manual
+}
+
+// Hidden rules and inactive profiles keep their place as a number of manual
+// rows before them. Nothing in the document shows that place, so an edit of
+// the manual rows has to move it, or a restored rule changes its priority.
+func shiftHiddenRules(previous, next map[string]json.RawMessage, old, subs []fullSubscription) {
+	if bytes.Equal(previous["routing"], next["routing"]) {
+		return
+	}
+	var active, now *fullSubscription
+	for i := range old {
+		if subActive(old[i]) {
+			active = &old[i]
+		}
+	}
+	for i := range subs {
+		if subActive(subs[i]) {
+			now = &subs[i]
+		}
+	}
+	// Refreshing, switching or patching a subscription moves its own rows and
+	// settles their places itself. Only a plain rule edit is handled here.
+	if (active == nil) != (now == nil) || active != nil && (active.ID != now.ID ||
+		!sameSnapshotRules(active.Snapshot.Rules, now.Snapshot.Rules) || !sameJSON(rawJSON(active.Overlay), rawJSON(now.Overlay))) {
+		return
+	}
+	before := rawArray(rawObject(previous["routing"]), "rules")
+	after := rawArray(rawObject(next["routing"]), "rules")
+	if active != nil {
+		own := *active // applying the patches records which ones are invalid
+		snap := effectiveSubscription(&own, previous)
+		owned, err := ownedRulePositions(before, snap.Rules)
+		if err != nil {
+			return // ownership is reported by the edit itself
+		}
+		edited := manualRulesForEdit(previous, next, snap)
+		quota := map[string]int{}
+		for _, r := range edited {
+			if k, ok := canonicalJSONKey(r); ok {
+				quota[k]++
+			}
+		}
+		isOwned := make([]bool, len(before))
+		for _, i := range owned {
+			isOwned[i] = true
+		}
+		manual := make([]json.RawMessage, 0, len(before))
+		for i, r := range before {
+			if !isOwned[i] {
+				manual = append(manual, r)
+			}
+		}
+		kept := make([]json.RawMessage, 0, len(after))
+		for _, r := range after {
+			if k, ok := canonicalJSONKey(r); ok && quota[k] > 0 {
+				quota[k]--
+				kept = append(kept, r)
+			}
+		}
+		before, after = manual, kept
+	}
+	shift := manualRowShift(before, after)
+	if shift == nil {
+		return
+	}
+	for i := range subs {
+		s := &subs[i]
+		for _, o := range old {
+			// A draft with its own positions already accounts for its edit.
+			if o.ID != s.ID || !slices.Equal(o.RulePositions, s.RulePositions) {
+				continue
+			}
+			positions := make([]int, len(s.RulePositions))
+			for j, at := range s.RulePositions {
+				positions[j] = j + shift(at-j)
+			}
+			if len(positions) > 0 {
+				s.RulePositions = positions
+			}
+		}
+	}
+}
+
+// manualRowShift maps "n manual rows before" from one list to its edit; nil
+// means nothing moved. Rows are followed by content, then by condition (only
+// the action changed). Rows rewritten in place keep their order inside the
+// stretch between two rows that survived.
+func manualRowShift(before, after []json.RawMessage) func(int) int {
+	at := make([]int, len(before))
+	for i := range at {
+		at[i] = -1
+	}
+	taken := make([]bool, len(after))
+	for pass, key := range []func(json.RawMessage) (string, bool){func(r json.RawMessage) (string, bool) { return canonicalJSONKey(r) }, ruleConditionKey} {
+		where := map[string][]int{}
+		for i, r := range after {
+			if k, ok := key(r); ok && !taken[i] {
+				where[k] = append(where[k], i)
+			}
+		}
+		for i, r := range before {
+			if at[i] >= 0 {
+				continue
+			}
+			if k, ok := key(r); ok && len(where[k]) > 0 {
+				at[i], where[k] = where[k][0], where[k][1:]
+				taken[at[i]] = true
+			}
+		}
+		if pass == 0 {
+			matchRewritten(at, taken, unrelatedRows(before, after, at, taken))
+			if !sameConditions(before, after, at, taken) {
+				matchRewritten(at, taken, sameActions(before, after, rewrittenRows(before, after, at, taken)))
+				pinUnmovedConditions(before, after, at, taken)
+				matchRewritten(at, taken, rewrittenRows(before, after, at, taken))
+			}
+		}
+	}
+	from := make([]int, len(after)) // the old row now at this place, or -1
+	for i := range from {
+		from[i] = -1
+	}
+	for i, to := range at {
+		if to >= 0 {
+			from[to] = i
+		}
+	}
+	changed := len(before) != len(after)
+	for i := range at {
+		changed = changed || at[i] != i
+	}
+	if !changed {
+		return nil
+	}
+	moved := slices.Clone(at)
+	keepUnmovedRows(at)
+	// table[n] is the new number of manual rows before a place that had n. Only
+	// rows that kept their order bound it. Within these bounds it stays behind
+	// every row that preceded it.
+	table := make([]int, len(before)+1)
+	for i, low := 0, 0; i <= len(before); {
+		end := i
+		for end < len(before) && at[end] < 0 {
+			end++
+		}
+		high := len(after)
+		if end < len(before) {
+			high = at[end]
+		}
+		// A place stays behind as many rows as preceded it here: rows that moved
+		// within the list count against rows that moved in, rewritten ones
+		// against new ones. Further new rows were added and count for nothing.
+		table[i] = low
+		for n, in, fresh := i, low, low; n < end; n++ {
+			next := &fresh
+			if moved[n] >= 0 {
+				next = &in
+			}
+			for *next < high && (from[*next] >= 0) != (moved[n] >= 0) {
+				*next++
+			}
+			table[n+1] = table[n]
+			if *next < high {
+				*next++
+				table[n+1] = max(table[n], *next)
+			}
+		}
+		for to := low; to < high; to++ {
+			if n := max(i, from[to]+1); from[to] >= 0 && n <= end {
+				table[n] = max(table[n], to+1)
+			}
+		}
+		for n := i + 1; n <= end; n++ {
+			table[n] = max(table[n], table[n-1])
+		}
+		i, low = end+1, high+1
+	}
+	separateRows(table, moved, len(after))
+	return func(n int) int { return table[max(0, min(n, len(before)))] }
+}
+
+// unrelatedRows accepts rows whose conditions exist on neither other side: such
+// a pair can only be one row rewritten in place.
+func unrelatedRows(before, after []json.RawMessage, at []int, taken []bool) func(i, end, low, high int) bool {
+	was, now := openConditions(before, after, at, taken)
+	return func(i, end, low, high int) bool {
+		for k := range end - i {
+			a, _ := ruleConditionKey(before[i+k])
+			b, _ := ruleConditionKey(after[low+k])
+			if len(now[a]) > 0 || len(was[b]) > 0 {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// rewrittenRows accepts rows whose conditions reappear, if at all, among the
+// same rows. One found elsewhere was moved there instead.
+func rewrittenRows(before, after []json.RawMessage, at []int, taken []bool) func(i, end, low, high int) bool {
+	was, now := openConditions(before, after, at, taken)
+	outside := func(places []int, low, high int) bool {
+		return len(places) > 0 && (places[0] < low || places[len(places)-1] >= high) // ascending
+	}
+	return func(i, end, low, high int) bool {
+		for k := range end - i {
+			a, _ := ruleConditionKey(before[i+k])
+			b, _ := ruleConditionKey(after[low+k])
+			if outside(now[a], low, high) || outside(was[b], i, end) {
+				return false
+			}
+		}
+		return true
+	}
+}
+
+// sameActions narrows a gap to rows that still do the same one by one: their
+// conditions were edited in place, even if one now reads like its neighbour's.
+func sameActions(before, after []json.RawMessage, only func(i, end, low, high int) bool) func(i, end, low, high int) bool {
+	action := func(r json.RawMessage) string {
+		x := rawObject(r)
+		return string(x["action"]) + "|" + string(x["outbound"]) + "|" + string(x["no_resolve"])
+	}
+	return func(i, end, low, high int) bool {
+		for k := range end - i {
+			if action(before[i+k]) != action(after[low+k]) {
+				return false
+			}
+		}
+		return only(i, end, low, high)
+	}
+}
+
+// pinUnmovedConditions matches rows whose condition, used once, kept its place,
+// or that shifted together with the next one. A single shifted condition may be
+// a coincidence of two edits in place.
+func pinUnmovedConditions(before, after []json.RawMessage, at []int, taken []bool) {
+	was, now := openConditions(before, after, at, taken)
+	to := make([]int, len(before)+1)
+	for i := range to {
+		to[i] = -1
+	}
+	for k, places := range was {
+		if places2 := now[k]; len(places) == 1 && len(places2) == 1 {
+			to[places[0]] = places2[0]
+		}
+	}
+	for i := 0; i < len(before); {
+		end := i + 1
+		for to[i] >= 0 && to[end] == to[i]+end-i {
+			end++
+		}
+		if to[i] >= 0 && (to[i] == i || end-i > 1) {
+			for k := i; k < end; k++ {
+				at[k], taken[to[k]] = to[k], true
+			}
+		}
+		i = end
+	}
+}
+
+// openConditions lists where the conditions of the unmatched rows are.
+func openConditions(before, after []json.RawMessage, at []int, taken []bool) (was, now map[string][]int) {
+	was, now = map[string][]int{}, map[string][]int{}
+	for i, r := range before {
+		if k, ok := ruleConditionKey(r); ok && at[i] < 0 {
+			was[k] = append(was[k], i)
+		}
+	}
+	for i, r := range after {
+		if k, ok := ruleConditionKey(r); ok && !taken[i] {
+			now[k] = append(now[k], i)
+		}
+	}
+	return was, now
+}
+
+// sameConditions reports that the rows not matched yet only changed in what
+// they do, apart from rows that were only added or only removed. Then their
+// conditions, each used once, identify them better than their order.
+func sameConditions(before, after []json.RawMessage, at []int, taken []bool) bool {
+	keys := func(rows []json.RawMessage, matched func(int) bool) map[string]bool {
+		out := map[string]bool{}
+		for i, r := range rows {
+			if matched(i) {
+				continue
+			}
+			k, ok := ruleConditionKey(r)
+			if !ok || out[k] {
+				return nil
+			}
+			out[k] = true
+		}
+		return out
+	}
+	was := keys(before, func(i int) bool { return at[i] >= 0 })
+	now := keys(after, func(i int) bool { return taken[i] })
+	if was == nil || now == nil {
+		return false
+	}
+	if len(was) > len(now) {
+		was, now = now, was
+	}
+	for k := range was {
+		if !now[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// separateRows fixes the places that no row crossed, whatever happened on
+// either side: all rows before are still before it, all rows after still after.
+// Other places stay between them.
+func separateRows(table, at []int, rows int) {
+	// last[n]: where the rows after place n begin at the earliest.
+	last := make([]int, len(table))
+	last[len(at)] = rows
+	for n := len(at) - 1; n >= 0; n-- {
+		last[n] = last[n+1]
+		if at[n] >= 0 {
+			last[n] = min(last[n], at[n])
+		}
+	}
+	fixed := make([]bool, len(table))
+	first := 0
+	for n := range table {
+		if n > 0 {
+			first = max(first, at[n-1]+1)
+		}
+		if first <= last[n] {
+			table[n], fixed[n] = max(first, min(table[n], last[n])), true
+		}
+	}
+	for n := 1; n < len(table); n++ {
+		if !fixed[n] {
+			table[n] = max(table[n], table[n-1])
+		}
+	}
+	for n := len(table) - 2; n >= 0; n-- {
+		if !fixed[n] {
+			table[n] = min(table[n], table[n+1])
+		}
+	}
+}
+
+// keepUnmovedRows drops the match of rows that were moved past others, leaving
+// the longest run still in its old order. A hidden rule stays between the
+// neighbours that did not move, as it would had it been visible. On a tie the
+// later places win: a hidden rule then stays behind the manual rows before it.
+func keepUnmovedRows(at []int) {
+	heads := []int{} // heads[k] starts the best run of k+1 rows found so far
+	next := make([]int, len(at))
+	for i := len(at) - 1; i >= 0; i-- {
+		if at[i] < 0 {
+			continue
+		}
+		k := sort.Search(len(heads), func(k int) bool { return at[heads[k]] <= at[i] })
+		next[i] = -1
+		if k > 0 {
+			next[i] = heads[k-1]
+		}
+		if k == len(heads) {
+			heads = append(heads, i)
+		} else {
+			heads[k] = i
+		}
+	}
+	keep := -1
+	if len(heads) > 0 {
+		keep = heads[len(heads)-1]
+	}
+	for i := range at {
+		if i == keep {
+			keep = next[i]
+		} else {
+			at[i] = -1
+		}
+	}
+}
+
+// matchRewritten pairs rows edited in place: as many rows between the same two
+// surviving neighbours as before. Order is the best evidence there; matching by
+// condition first could pair a row with the edit of another one.
+func matchRewritten(at []int, taken []bool, only func(i, end, low, high int) bool) {
+	for i, low := 0, 0; i < len(at); {
+		if at[i] >= 0 {
+			low = at[i] + 1
+			i++
+			continue
+		}
+		end := i
+		for end < len(at) && at[end] < 0 {
+			end++
+		}
+		high := len(taken)
+		if end < len(at) {
+			high = at[end]
+		}
+		if high-low == end-i && !slices.Contains(taken[low:high], true) && only(i, end, low, high) {
+			for ; i < end; i++ {
+				at[i], taken[low] = low, true
+				low++
+			}
+		}
+		i = end
+	}
 }
 
 func ownedRulePositions(all, owned []json.RawMessage) ([]int, error) {

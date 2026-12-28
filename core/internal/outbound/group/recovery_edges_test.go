@@ -245,7 +245,7 @@ func TestSmartPartialManualOnlyAdmitsFastTraffic(t *testing.T) {
 	}
 }
 
-func TestSmartUDPLazyNestedBusyWriteIsNotFailure(t *testing.T) {
+func TestSmartUDPNestedBusyRefusalIsNotFailure(t *testing.T) {
 	clk := newFakeClock()
 	a := newFake("a")
 	child := newAuto(t, Options{Name: "child", Type: TypeSmart, Fixed: "a"}, members(a), clk, nil, nil)
@@ -255,8 +255,9 @@ func TestSmartUDPLazyNestedBusyWriteIsNotFailure(t *testing.T) {
 	if _, err := child.ListenPacket(context.Background()); !errors.Is(err, a.lpErr) {
 		t.Fatal(err)
 	}
-	pc := openSmartUDP(t, parent)
-	_, err := pc.WriteTo([]byte("test"), outbound.Addr{Host: "biz.test", Port: 443})
+	// The load balancer opens lazily, but refuses while nothing below it can
+	// carry UDP, so that a parent may still try another member.
+	_, err := parent.ListenPacket(context.Background())
 	if !errors.Is(err, outbound.ErrNoMember) || parent.st[0].udpRecovery.failures != 0 || lb.st[0].consec != 0 {
 		t.Fatal("lazy denial became transport failure", err, parent.st[0].udpRecovery.failures, lb.st[0].consec)
 	}

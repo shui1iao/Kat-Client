@@ -102,7 +102,7 @@ func TestProcessRuleSetAndReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.sets[0].data.Store(data)
+	e.sets[0].publish(data)
 	if e.NeedsProcess() {
 		t.Fatal("stale dependency")
 	}

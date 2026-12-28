@@ -597,14 +597,17 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	if old != nil && subActive(*old) {
 		snap := prior
-		if len(snap.hiddenSlots) > 0 {
+		if len(snap.hiddenSlots) > 0 || len(snap.Rules) > 0 && len(old.RulePositions) == 0 {
 			// Earlier editor saves sometimes recorded only the visible slots.
+			// A block never edited has none: rules that this refresh removes
+			// would lose their place among the manual ones when they return.
 			rules := rawArray(rawObject(kernelRaw["routing"]), "rules")
 			positions, err := ownedRulePositions(rules, snap.Rules)
-			if err != nil {
+			if err == nil {
+				old.RulePositions = snap.withHiddenPositions(positions, old.RulePositions, len(rules))
+			} else if len(snap.hiddenSlots) > 0 {
 				return nil, subscriptionOwnershipFailure(err)
-			}
-			old.RulePositions = snap.withHiddenPositions(positions, old.RulePositions, len(rules))
+			} // otherwise detaching below reports the same conflict
 		}
 		// Earlier model-2 clients wrote an empty state object when the user
 		// cleared a preference. Only the active projection can confirm that
@@ -900,15 +903,27 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		Updated  int64
 		Interval int64
 	}{}
+	saved := h.savedSets(ctx, old)
+	origins := make(map[string]string, len(sub.SetNames))
+	for origin, name := range sub.SetNames {
+		origins[name] = origin
+	}
 	total := 0
 	for i := range f.RuleSets {
 		rs := &f.RuleSets[i]
 		if !validImportURL(rs.URL) {
 			return nil, resourceError(ctx, "rule_set", i+1, "download", "url_check", "address_refused", nil)
 		}
-		content, updated, err := h.subscriptionResource(ctx, old, rs.URL, rs.Interval.Value(), policy, 16<<20)
+		empty := func(b []byte) bool { return route.EmptySubscriptionSet(*rs, b) }
+		if was, _ := saved.accepted(origins[rs.Name], rs.Name); old != nil && (was.Path != old.Resources[rs.URL].Path || was.Format != rs.Format || was.Behavior != rs.Behavior) {
+			empty = nil // the copy kept for this address is another set's
+		}
+		content, updated, err := h.subscriptionResource(ctx, old, rs.URL, rs.Interval.Value(), policy, 16<<20, empty)
 		if err != nil {
 			return nil, resourceError(ctx, "rule_set", i+1, "download", "connect", "unknown", err)
+		}
+		if ctx.Err() != nil {
+			return nil, requestCanceled()
 		}
 		total += len(content)
 		if total > 96<<20 {
@@ -955,7 +970,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			source, stage = "local", "local_read"
 			content, err = readSubscriptionResource(g.Path, 64<<20)
 		} else {
-			content, _, err = h.subscriptionResource(ctx, old, res.url, 7*24*time.Hour, policy, 64<<20)
+			content, _, err = h.subscriptionResource(ctx, old, res.url, 7*24*time.Hour, policy, 64<<20, nil)
 		}
 		if err != nil {
 			return nil, resourceError(ctx, res.key, 0, source, stage, "unknown", err)
@@ -970,12 +985,29 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		sharedDBBytes[res.key] = content
 	}
 	for i, rs := range f.RuleSets {
-		if _, err := route.ValidateSubscriptionSetWithDependencies(rs, data[fmt.Sprintf("set-%d", i)], route.SubscriptionSetDependencies{GeoIP: f.NeedsGeoIP || kernelRaw["geoip"] != nil, ASN: f.NeedsASN || kernelRaw["asn"] != nil, Geosite: kernelRaw["geosite"] != nil}); err != nil {
+		if ctx.Err() != nil {
+			return nil, requestCanceled()
+		}
+		entries, err := route.ValidateSubscriptionSetWithDependencies(rs, data[fmt.Sprintf("set-%d", i)], route.SubscriptionSetDependencies{GeoIP: f.NeedsGeoIP || kernelRaw["geoip"] != nil, ASN: f.NeedsASN || kernelRaw["asn"] != nil, Geosite: kernelRaw["geosite"] != nil})
+		if err != nil {
 			if p.FullOnly {
 				return nil, resourceError(ctx, "rule_set", i+1, "download", "format_check", "invalid_format", nil)
 			}
 			preview.Issues = append(preview.Issues, subscriptionSetIssues(i+1, err)...)
 			return preview, nil
+		}
+		if entries == 0 {
+			if ctx.Err() != nil {
+				return nil, requestCanceled()
+			}
+			// What subscriptionResource could not settle: never replace rules
+			// by nothing. A set accepted before must be proven empty.
+			if !saved.empty(origins[rs.Name], rs.Name) {
+				if ctx.Err() != nil {
+					return nil, requestCanceled()
+				}
+				return nil, resourceError(ctx, "rule_set", i+1, "download", "format_check", "invalid_format", nil)
+			}
 		}
 	}
 	if ctx.Err() != nil {
@@ -1170,6 +1202,9 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	preview.Format = base.format
 	final := "保留原终局"
 	if subActive(sub) {
+		if len(effective.Positions) > 0 && len(effective.Rules) > 0 {
+			insert = effective.Positions[0]
+		}
 		preview.Changes = append(preview.Changes, fmt.Sprintf("规则插入位置 %d；其它 %d 条规则保持原顺序", insert+1, len(rules)-len(effective.Rules)))
 		if f.Final != "" {
 			final = prevFinal + " → " + f.Final
