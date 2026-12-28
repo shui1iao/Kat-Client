@@ -683,12 +683,12 @@ export function useClient(connectionsVisible = false) {
   const probeAll=()=>run('probe.all',async()=>{
     setProbingAll(true);
     try{
-      const admitted=await core<{id:string}>('probe.all');
+      const admitted=await core<{id?:string}>('probe.all');
       while(mounted.current){
         const s=await refreshStatus();
         if(s.runtime.state!=='running')break;
-        if(s.probe_round?.id!==admitted.id){
-          if(s.probe_round_result?.id===admitted.id)probeOutcomeError(s.probe_round_result);
+        if(!s.probe_round || s.probe_round.id!==admitted.id){
+          if(admitted.id && s.probe_round_result?.id===admitted.id)probeOutcomeError(s.probe_round_result);
           break;
         }
         await new Promise(resolve=>window.setTimeout(resolve,250));
@@ -699,7 +699,7 @@ export function useClient(connectionsVisible = false) {
   const probeAllProgress=status?.probe_round??(probingAll?{done:0,total:statusNodes.filter(n=>!['direct','reject'].includes(n.type)).length,names:statusNodes.map(n=>n.name)}:null);
   const probeGroupProgress:NonNullable<CoreStatus['probe_group_rounds']>=status?.probe_group_rounds??{};
   // Frozen Policies interface: a group operation never globally locks peers.
-  const groupProbing=(name:string)=>busy.has('probe.group:'+name)||!!probeGroupProgress[name];
+  const groupProbing=(name:string)=>busy.has('probe.group:'+name)||Object.hasOwn(probeGroupProgress,name);
   const allNames = useMemo(() => new Set(probeAllProgress?.names), [probeAllProgress?.names]);
   const groupNames = new Set<string>();
   for (const round of Object.values(probeGroupProgress)) for (const name of round?.names ?? []) groupNames.add(name);
@@ -717,13 +717,14 @@ export function useClient(connectionsVisible = false) {
   };
   const probe = (kind: 'node' | 'group', name: string) => run(`probe.${kind}:${name}`, async () => {
     if(kind==='group'){
-      const admitted=await core<{id:string}>('probe.group',{name});
+      const admitted=await core<{id?:string}>('probe.group',{name});
       while(mounted.current){
         const s=await refreshStatus();
         if(s.runtime.state!=='running')break;
-        if(s.probe_group_rounds?.[name]?.id!==admitted.id){
+        const round=s.probe_group_rounds && Object.hasOwn(s.probe_group_rounds,name) ? s.probe_group_rounds[name] : undefined;
+        if(!round || round.id!==admitted.id){
           const outcome=s.probe_group_results?.[name];
-          if(outcome?.id===admitted.id)probeOutcomeError(outcome);
+          if(admitted.id && outcome?.id===admitted.id)probeOutcomeError(outcome);
           break;
         }
         await new Promise(resolve=>window.setTimeout(resolve,250));
@@ -953,7 +954,7 @@ export function useClient(connectionsVisible = false) {
       catch(e){appRestartingRef.current=false;setAppRestarting(false);throw e;}
     },reportOperationError);
   };
-  const trayAPI=useRef<TrayAPI|null>(null);trayAPI.current={blocked:trayBlocked,lifecycleBlocked,restartCore,restartApp,quit:()=>run('window',()=>host('window_action',{action:'quit'}),reportOperationError),mode:m=>edit(d=>{d.client.mode=m;if(m==='global'){const gs=d.kernel.groups??[];if(gs.length&&(!d.client.global_group||!gs.some(g=>g.name===d.client.global_group)))d.client.global_group=gs[0].name;}},reportOperationError),select:selectMember,network:(cmd,enabled)=>os(cmd,{enabled}),show:()=>host('window_action',{action:'show'}),error:reportOperationError};
+  const trayAPI=useRef<TrayAPI|null>(null);trayAPI.current={blocked:trayBlocked,editing:()=>doc.editing,lifecycleBlocked,restartCore,restartApp,quit:()=>run('window',()=>host('window_action',{action:'quit'}),reportOperationError),mode:m=>edit(d=>{d.client.mode=m;if(m==='global'){const gs=d.kernel.groups??[];if(gs.length&&(!d.client.global_group||!gs.some(g=>g.name===d.client.global_group)))d.client.global_group=gs[0].name;}},reportOperationError),select:selectMember,network:(cmd,enabled)=>os(cmd,{enabled}),show:()=>host('window_action',{action:'show'}),error:reportOperationError};
   const trayListenerReady=useRef(false);
   const lastTray=useRef<{state:string;payload:ReturnType<typeof traySnapshot>}|null>(null);
   const trayBlockedNow = trayProjectionBlocked();
@@ -1000,7 +1001,8 @@ export function useClient(connectionsVisible = false) {
     return()=>{live=false;trayListenerReady.current=false;for(const stop of stops.splice(0))stop();void host('tray_sync',{listener_ready:false}).catch(()=>{});};
   },[]);
   useEffect(()=>{if(hasHost())void host('tray_sync',{snapshot:trayPayload,listener_ready:trayListenerReady.current}).catch(()=>{/* native tray errors must not alter confirmed configuration */});},[trayState]);
-  const dbAutoUpdateDays = desktop?.preferences?.routing_db_update_days ?? 7;
+  // Never start a refresh before the host has returned the user's preference.
+  const dbAutoUpdateDays = desktop ? (desktop.preferences.routing_db_update_days ?? 7) : 0;
   const dbAutoAttemptedRef = useRef<Record<string, number>>({});
   useEffect(() => {
     if (!hasHost() || doc.saved === null || dbAutoUpdateDays <= 0) return;

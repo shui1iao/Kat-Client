@@ -132,9 +132,81 @@ func sameResourceData(dir string, data map[string][]byte) bool {
 	return count == len(data)
 }
 
+func resourceVersionDigest(sums map[string][sha256.Size]byte) []byte {
+	names := make([]string, 0, len(sums))
+	for k := range sums {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	hash := sha256.New()
+	for _, k := range names {
+		sum := sums[k]
+		hash.Write([]byte(k))
+		hash.Write([]byte{0})
+		hash.Write(sum[:])
+	}
+	return hash.Sum(nil)
+}
+
+// A damaged cache or another pending candidate can occupy the canonical
+// directory. Duplicate URLs require a reproducible, still content-bound
+// alternative, never a random name whose relationship to the files is lost.
+func ruleSetVersionNames(digest []byte) []string {
+	names := []string{"subscription-" + hex.EncodeToString(digest)}
+	for i := range 16 {
+		alt := sha256.Sum256(append(digest, byte(i)))
+		names = append(names, "subscription-"+hex.EncodeToString(alt[:]))
+	}
+	return names
+}
+
+// Multiple rule sets can use one URL. The URL index proves only one file;
+// for the others verify the original content-addressed version as a whole.
+// Never infer that two responses from a shared URL had identical content.
+func (h *Host) verifyRuleSetVersion(s *fullSubscription, sets []kernel.RuleSetConfig, verified map[string]bool) bool {
+	if s.SourceFile == nil {
+		return false
+	}
+	dir := filepath.Dir(s.SourceFile.Path)
+	if h.resourceDir(s.SourceFile.Path) == "" || filepath.Dir(dir) != h.workspace || safeCacheDir(dir) != nil {
+		return false
+	}
+	source, err := hex.DecodeString(s.SourceFile.SHA256)
+	if err != nil || len(source) != sha256.Size {
+		return false
+	}
+	sums := map[string][sha256.Size]byte{"source.raw": [sha256.Size]byte(source)}
+	var total int
+	for i, rs := range sets {
+		name := "set-" + strconv.Itoa(i)
+		path := filepath.Join(dir, name)
+		// An independent, verified single-resource refresh may have moved
+		// one declaration, but the old file is still part of the version.
+		if !verified[rs.Path] && rs.Path != path {
+			return false
+		}
+		b, err := readSubscriptionResource(path, 16<<20)
+		total += len(b)
+		if err != nil || total > 96<<20 {
+			return false
+		}
+		sums[name] = sha256.Sum256(b)
+	}
+	for _, name := range ruleSetVersionNames(resourceVersionDigest(sums)) {
+		if name == filepath.Base(dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // Reuse immutable, byte-identical accepted resources. Dir ownership is separate
 // from their path: canceling a reused preview must never remove accepted bytes.
 func (h *Host) stageResourceVersion(base document, data map[string][]byte) (dir, owned string, err error) {
+	return h.stageResourceFiles(base, data, false)
+}
+
+func (h *Host) stageResourceFiles(base document, data map[string][]byte, duplicateURL bool) (dir, owned string, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.resourceUsing == nil {
@@ -143,37 +215,41 @@ func (h *Host) stageResourceVersion(base document, data map[string][]byte) (dir,
 	if len(data) == 0 {
 		return "", "", nil
 	}
-	refs, e := h.resourceRefs(base.text, base.format)
-	if e != nil {
-		return "", "", e
-	}
-	for _, name := range refNames(refs) {
-		p := filepath.Join(h.workspace, name)
-		if sameResourceData(p, data) {
-			h.resourceUsing[p]++
-			return p, "", nil
+	if !duplicateURL {
+		refs, e := h.resourceRefs(base.text, base.format)
+		if e != nil {
+			return "", "", e
+		}
+		for _, name := range refNames(refs) {
+			p := filepath.Join(h.workspace, name)
+			if sameResourceData(p, data) {
+				h.resourceUsing[p]++
+				return p, "", nil
+			}
 		}
 	}
-	names := make([]string, 0, len(data))
-	for k := range data {
-		names = append(names, k)
+	sums := make(map[string][sha256.Size]byte, len(data))
+	for k, b := range data {
+		sums[k] = sha256.Sum256(b)
 	}
-	sort.Strings(names)
-	hash := sha256.New()
-	for _, k := range names {
-		sum := sha256.Sum256(data[k])
-		hash.Write([]byte(k))
-		hash.Write([]byte{0})
-		hash.Write(sum[:])
+	digest := resourceVersionDigest(sums)
+	names := []string{"subscription-" + hex.EncodeToString(digest)}
+	if duplicateURL {
+		names = ruleSetVersionNames(digest)
 	}
-	dir = filepath.Join(h.workspace, "subscription-"+hex.EncodeToString(hash.Sum(nil)))
-	if _, e := readPrivate(filepath.Join(dir, acceptedResourceMarker), 128); e == nil && sameResourceData(dir, data) {
-		h.resourceUsing[dir]++
-		return dir, "", nil
-	}
-	if _, e := userio.Lstat(dir); e == nil {
-		unique := sha256.Sum256(append(hash.Sum(nil), []byte(subscriptionID())...))
-		dir = filepath.Join(h.workspace, "subscription-"+hex.EncodeToString(unique[:]))
+	for _, name := range names {
+		dir = filepath.Join(h.workspace, name)
+		if _, e := userio.Lstat(dir); e != nil {
+			break
+		}
+		if _, e := readPrivate(filepath.Join(dir, acceptedResourceMarker), 128); e == nil && sameResourceData(dir, data) {
+			h.resourceUsing[dir]++
+			return dir, "", nil
+		}
+		if !duplicateURL {
+			unique := sha256.Sum256(append(digest, []byte(subscriptionID())...))
+			dir = filepath.Join(h.workspace, "subscription-"+hex.EncodeToString(unique[:]))
+		}
 	}
 	if e := userio.Mkdir(dir, 0700); e != nil {
 		return "", "", e
@@ -407,19 +483,27 @@ func (h *Host) subscriptionLocalBytes(old *fullSubscription, url string, limit i
 	if old == nil {
 		return nil, 0
 	}
-	v, ok := old.Resources[url]
-	if !ok || h.resourceDir(v.Path) == "" || safeCacheDir(filepath.Dir(v.Path)) != nil {
-		return nil, 0
-	}
-	b, e := readSubscriptionResource(v.Path, limit)
-	if e != nil {
-		return nil, 0
-	}
-	hash := sha256.Sum256(b)
-	if hex.EncodeToString(hash[:]) != v.SHA256 {
+	v := old.Resources[url]
+	b := h.verifiedSubscriptionBytes(v, limit)
+	if b == nil {
 		return nil, 0
 	}
 	return b, v.Updated
+}
+
+func (h *Host) verifiedSubscriptionBytes(v subscriptionLocal, limit int64) []byte {
+	if h.resourceDir(v.Path) == "" || safeCacheDir(filepath.Dir(v.Path)) != nil {
+		return nil
+	}
+	b, e := readSubscriptionResource(v.Path, limit)
+	if e != nil {
+		return nil
+	}
+	hash := sha256.Sum256(b)
+	if hex.EncodeToString(hash[:]) != v.SHA256 {
+		return nil
+	}
+	return b
 }
 func (h *Host) subscriptionResource(ctx context.Context, old *fullSubscription, url string, ttl time.Duration, policy *clientegress.Policy, limit int64) ([]byte, int64, error) {
 	b, updated := h.subscriptionLocalBytes(old, url, limit)

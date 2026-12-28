@@ -273,10 +273,10 @@ impl Snapshot {
     }
 
     pub fn menu(&self) -> Vec<Node> {
-        self.menu_with_busy(self.busy, false)
+        self.menu_with_busy(self.busy, false, None)
     }
 
-    fn menu_with_busy(&self, busy: bool, tun_enabled: bool) -> Vec<Node> {
+    fn menu_with_busy(&self, busy: bool, tun_enabled: bool, hidden_service: Option<bool>) -> Vec<Node> {
         let enabled = self.ready && !busy;
         let current_mode = match self.mode.as_str() {
             "rule" => "规则",
@@ -387,7 +387,7 @@ impl Snapshot {
             Node::check(
                 "k3-proxy",
                 "系统代理",
-                enabled && self.proxy_ready,
+                (enabled && self.proxy_ready) || (!busy && hidden_service.is_some()),
                 self.system_proxy,
                 Action::SystemProxy {
                     enabled: !self.system_proxy,
@@ -396,7 +396,8 @@ impl Snapshot {
             Node::check(
                 "k3-tun",
                 self.tun_phase.map_or("TUN", TunPhase::title),
-                enabled && self.tun_ready && self.tun_phase != Some(TunPhase::CleanupPending),
+                !busy && self.tun_phase != Some(TunPhase::CleanupPending)
+                    && ((self.ready && self.tun_ready) || hidden_service.is_some_and(|installed| installed || self.tun)),
                 tun_enabled && self.tun_phase.is_none(),
                 Action::Tun { enabled: !self.tun },
             ),
@@ -435,6 +436,8 @@ pub struct MenuState {
     revision: u64,
     pub listener_ready: bool,
     webview_synced: bool,
+    // Native startup evidence only. Never infer document/mode readiness from ports.
+    hidden_service: Option<bool>,
     pub pending: Option<String>,
     delivery: u64,
     native_busy: bool,
@@ -450,6 +453,7 @@ impl Default for MenuState {
             revision: 1,
             listener_ready: false,
             webview_synced: false,
+            hidden_service: None,
             pending: None,
             delivery: 0,
             native_busy: false,
@@ -503,6 +507,7 @@ impl MenuState {
         if self.webview_synced || (self.snapshot.http_port.is_none() && self.snapshot.socks_port.is_none()) {
             return false;
         }
+        self.hidden_service = None;
         self.snapshot.http_port = None;
         self.snapshot.socks_port = None;
         self.changed();
@@ -510,7 +515,7 @@ impl MenuState {
     }
 
     #[cfg(any(all(windows, feature = "desktop"), test))]
-    pub(crate) fn seed_hidden_ports(&mut self, status: &serde_json::Value) -> bool {
+    pub(crate) fn seed_hidden_ports(&mut self, status: &serde_json::Value, service: Option<bool>) -> bool {
         if self.listener_ready || self.webview_synced || status["runtime"]["state"] != "running" {
             return false;
         }
@@ -518,10 +523,12 @@ impl MenuState {
             return false;
         };
         if ports.http == 0 || ports.socks == 0
-            || (self.snapshot.http_port == Some(ports.http) && self.snapshot.socks_port == Some(ports.socks))
+            || (self.snapshot.http_port == Some(ports.http) && self.snapshot.socks_port == Some(ports.socks)
+                && self.hidden_service == service)
         {
             return false;
         }
+        self.hidden_service = service;
         self.snapshot.http_port = Some(ports.http);
         self.snapshot.socks_port = Some(ports.socks);
         self.changed();
@@ -530,6 +537,7 @@ impl MenuState {
 
     pub fn sync(&mut self, snapshot: Snapshot) {
         // Even a default/empty WebView snapshot supersedes an in-flight native status request.
+        if self.hidden_service.take().is_some() { self.changed(); }
         self.webview_synced = true;
         self.update_snapshot(snapshot);
     }
@@ -584,7 +592,8 @@ impl MenuState {
         }
     }
     pub fn nodes(&self) -> Vec<Node> {
-        self.snapshot.menu_with_busy(self.is_busy(), self.tun_enabled)
+        let hidden = if self.listener_ready { None } else { self.hidden_service };
+        self.snapshot.menu_with_busy(self.is_busy(), self.tun_enabled, hidden)
     }
     pub fn theme(&mut self, theme: &'static str) {
         if self.theme != theme {
@@ -700,6 +709,13 @@ impl MenuState {
         self.sync(snapshot);
     }
 
+    pub fn set_proxy_status(&mut self, enabled: bool) {
+        if self.snapshot.system_proxy != enabled {
+            self.snapshot.system_proxy = enabled;
+            self.changed();
+        }
+    }
+
     pub fn set_tun_status(&mut self, tun: TunStatus) -> bool {
         if self.snapshot.tun == tun.intent && self.snapshot.tun_phase == tun.phase
             && self.tun_enabled == tun.enabled {
@@ -789,6 +805,35 @@ mod tests {
     }
 
     #[test]
+    fn hidden_default_network_controls_admit_only_confirmed_actions() {
+        let mut state = MenuState::default();
+        let cold = state.reply();
+        assert_eq!(state.select_headless(&cold.revision, "k3-proxy").unwrap_err().code, "ACTION_DENIED");
+        let status = serde_json::json!({"runtime":{"state":"running"},"local":{
+            "http":{"host":"127.0.0.1","port":18080,"ready":true},
+            "socks":{"host":"127.0.0.1","port":11080,"ready":true}
+        }});
+        assert!(state.seed_hidden_ports(&status, Some(false)));
+        let revision = state.reply().revision;
+        assert_eq!(state.select_headless(&revision, "k3-tun").unwrap_err().code, "ACTION_DENIED");
+        assert!(state.seed_hidden_ports(&status, Some(true)));
+        state.set_proxy_status(true);
+        state.set_tun_status(TunStatus { intent:false, enabled:false, phase:None });
+        for (id, action) in [("k3-proxy", Action::SystemProxy { enabled:false }),
+                             ("k3-tun", Action::Tun { enabled:true })] {
+            let revision = state.reply().revision;
+            let (token, selected) = state.select_headless(&revision, id).unwrap().expect(id);
+            assert_eq!(selected, action);
+            state.finish_headless(&token);
+        }
+        let revision = state.reply().revision;
+        assert_eq!(state.select_headless(&revision, "k3-mode-global").unwrap_err().code, "ACTION_DENIED");
+        assert!(state.invalidate_hidden_ports());
+        let revision = state.reply().revision;
+        assert_eq!(state.select_headless(&revision, "k3-proxy").unwrap_err().code, "ACTION_DENIED");
+    }
+
+    #[test]
     fn hidden_copy_requires_both_confirmed_ports_and_rejects_stale_revision() {
         let mut state = MenuState::default();
         let cold = state.reply();
@@ -797,16 +842,16 @@ mod tests {
             "http":{"host":"0.0.0.0","port":18080,"ready":true},
             "socks":{"host":"127.0.0.1","port":11080,"ready":false}
         }});
-        assert!(!state.seed_hidden_ports(&status));
+        assert!(!state.seed_hidden_ports(&status, None));
         status["local"]["socks"]["ready"] = true.into();
-        assert!(state.seed_hidden_ports(&status));
+        assert!(state.seed_hidden_ports(&status, None));
         let revision = state.reply().revision;
         let cmd = state.select_copy_proxy(&revision, "k3-copy-ps").unwrap().unwrap();
         assert!(cmd.contains("127.0.0.1:18080") && cmd.contains("127.0.0.1:11080"));
         let mut next = state.snapshot.clone();
         next.http_port = Some(18081);
         state.sync(next);
-        assert!(!state.seed_hidden_ports(&status));
+        assert!(!state.seed_hidden_ports(&status, None));
         assert!(state.select_copy_proxy(&revision, "k3-copy-ps").is_err());
     }
 
@@ -817,7 +862,7 @@ mod tests {
             "http":{"host":"127.0.0.1","port":18080,"ready":true},
             "socks":{"host":"127.0.0.1","port":11080,"ready":true}
         }});
-        assert!(state.seed_hidden_ports(&status));
+        assert!(state.seed_hidden_ports(&status, None));
         state.apply_headless_result(&Action::SystemProxy { enabled: true });
         let old = state.reply().revision;
         assert!(state.invalidate_hidden_ports());
@@ -825,11 +870,11 @@ mod tests {
         let cleared = state.reply().revision;
         assert!(state.select_copy_proxy(&cleared, "k3-copy-ps").unwrap().is_none());
         status["runtime"]["state"] = "stopped".into();
-        assert!(!state.seed_hidden_ports(&status));
+        assert!(!state.seed_hidden_ports(&status, None));
         status["runtime"]["state"] = "running".into();
         status["local"]["http"]["port"] = 18081.into();
         status["local"]["socks"]["port"] = 11081.into();
-        assert!(state.seed_hidden_ports(&status));
+        assert!(state.seed_hidden_ports(&status, None));
         state.apply_headless_result(&Action::RestartCore);
         assert!(state.snapshot.system_proxy);
         let new = state.reply().revision;
@@ -842,7 +887,7 @@ mod tests {
         for snapshot in [fixture(), Snapshot::default()] {
             state.sync(snapshot.clone());
             assert!(!state.invalidate_hidden_ports());
-            assert!(!state.seed_hidden_ports(&status));
+            assert!(!state.seed_hidden_ports(&status, None));
             assert_eq!(state.snapshot, snapshot);
         }
     }

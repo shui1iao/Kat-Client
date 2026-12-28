@@ -128,7 +128,14 @@ func (s *Server) ServeHTTPConnect(tunnelCtx context.Context, client net.Conn, ta
 		return err
 	}
 	defer done()
-	stopTunnel := context.AfterFunc(tunnelCtx, func() { _ = client.Close() })
+	// The HTTP bridge can stop before the kernel. Cancel this tunnel's flow
+	// as well as its client socket: a sniffed first Write blocks on out.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopTunnel := context.AfterFunc(tunnelCtx, func() {
+		cancel()
+		_ = client.Close()
+	})
 	defer stopTunnel()
 
 	ctx = withOriginalTarget(ctx, target)

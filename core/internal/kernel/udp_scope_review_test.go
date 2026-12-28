@@ -31,7 +31,7 @@ func TestReviewUDPUsesAuthorizedCandidateWithoutSecondLookup(t *testing.T) {
 	s.cfg.Limits.DialTimeout = Duration(time.Second)
 	a := &udpAssociation{ctx: ctx, server: s, proxies: map[string]*proxySession{"direct": {name: "direct", pc: clientDirectPacket{pc}, chain: []string{"direct"}}}}
 	d := Address{"node.test", aPort.Port()}
-	a.sendProxy("direct", d, []byte("ok"), d, 0, []netip.AddrPort{aPort})
+	a.sendProxy("direct", d, []byte("ok"), d, 0, []netip.AddrPort{aPort}, false)
 	if m, ok := a.proxies["direct"].pc.(interface{ LocalEndpoints() []string }); !ok || len(m.LocalEndpoints()) == 0 {
 		t.Fatal("direct wrapper lost local socket metadata")
 	}
@@ -210,7 +210,7 @@ func TestUDPSubsecondDeadlines(t *testing.T) {
 	a.rawNative, _ = tx.SyscallConn()
 	target := Address{dst.Addr().String(), dst.Port()}
 	data := []byte("ping")
-	a.sendProxy("proxy", target, data, target, 0, nil)
+	a.sendProxy("proxy", target, data, target, 0, nil, false)
 	if err := a.output(dst, target, data, time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestUDPSubsecondDeadlines(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(timeout * 2)
-	if _, ok := a.sendProxy("proxy", target, data, target, 0, nil); !ok || s.counters.Dropped.Load() != 0 {
+	if _, ok := a.sendProxy("proxy", target, data, target, 0, nil, false); !ok || s.counters.Dropped.Load() != 0 {
 		t.Fatalf("stale write deadlines dropped %d datagrams", s.counters.Dropped.Load())
 	}
 }

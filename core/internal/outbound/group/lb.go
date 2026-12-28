@@ -62,11 +62,12 @@ type stickyEntry struct {
 }
 
 type lbState struct {
-	rr     uint64
-	sticky map[string]stickyEntry
+	rr         uint64
+	fixedEpoch uint64 // non-zero; changing the preference invalidates temporary backup pins
+	sticky     map[string]stickyEntry
 }
 
-func newLBState() *lbState { return &lbState{sticky: map[string]stickyEntry{}} }
+func newLBState() *lbState { return &lbState{fixedEpoch: 1, sticky: map[string]stickyEntry{}} }
 
 // DestinationKey returns the load-balance key of a destination host.
 func DestinationKey(host string) string {
@@ -100,16 +101,20 @@ func (g *autoGroup) lbUpLocked(i int) bool {
 	return g.fallbackUpLocked(i)
 }
 
+func (g *autoGroup) lbEligible(i int, udp bool, allowed func(int) bool) bool {
+	return (!udp || g.members[i].UDP()) && (allowed == nil || allowed(i))
+}
+
 // lbOrderLocked returns the candidate members for one connection (at most
 // maxAttempts). allowed restricts the members considered (nil = all).
 func (g *autoGroup) lbOrderLocked(src netip.Addr, key string, udp bool, now time.Time, allowed func(int) bool) []int {
-	if i, ok := g.fixedHealthyLocked(); ok && (!udp || g.members[i].UDP()) && (allowed == nil || allowed(i)) {
+	if i, ok := g.fixedHealthyLocked(); ok && g.lbEligible(i, udp, allowed) {
 		return []int{i}
 	}
 	var pool []int
 	for _, up := range []bool{true, false} {
 		for i := range g.st {
-			if udp && !g.members[i].UDP() || allowed != nil && !allowed(i) {
+			if !g.lbEligible(i, udp, allowed) {
 				continue
 			}
 			if g.lbUpLocked(i) == up {
@@ -199,6 +204,10 @@ func (g *autoGroup) hrwOrder(pool []int, key string) []int {
 func (g *autoGroup) lbPick(src netip.Addr, key string, udp bool, allowed func(int) bool) []int {
 	g.mu.Lock()
 	defer g.unlock()
+	return g.lbPickLocked(src, key, udp, allowed)
+}
+
+func (g *autoGroup) lbPickLocked(src netip.Addr, key string, udp bool, allowed func(int) bool) []int {
 	now := g.clk.Now()
 	g.useLocked(now)
 	c := g.lbOrderLocked(src, key, udp, now, allowed)
@@ -235,7 +244,7 @@ func (g *autoGroup) lbDialTCP(ctx context.Context, dst outbound.Addr) (net.Conn,
 			return wrapConn(c, g.newObserver(i, dst.Host)), nil
 		}
 		errs = append(errs, err)
-		if !isProbe(ctx) && !isCanceled(ctx) && !errors.Is(err, errProbeDependencyUnready) {
+		if !isProbe(ctx) && !isCanceled(ctx) && !tcpDeclinedOnly(err) {
 			g.realFailure(i, dst.Host, false)
 		}
 		if attempt == 0 && len(cands) == 1 && ctx.Err() == nil {
@@ -266,9 +275,16 @@ func (g *autoGroup) lbListenPacket(ctx context.Context) (outbound.PacketConn, er
 	g.mu.Lock()
 	g.useLocked(g.clk.Now())
 	g.unlock()
+	budget, _ := ctx.Value(lbWriteKey{}).(*lbWriteBudget)
+	if budget == nil && !isProbe(ctx) {
+		// A non-lazy parent may already have tried members during setup.
+		// Its remaining budget belongs to the first datagram only.
+		first, _ := ctx.Value(budgetKey{}).(*dialBudget)
+		budget = &lbWriteBudget{first: first}
+	}
 	p := &lbPacket{
-		g: g, ctx: context.WithoutCancel(ctx), src: outbound.SourceFrom(ctx),
-		subs: map[int]*lbSub{}, route: map[string]int{},
+		g: g, ctx: context.WithoutCancel(ctx), src: outbound.SourceFrom(ctx), budget: budget,
+		subs: map[int]*lbSub{}, route: map[string]lbRoute{},
 		in: make(chan lbDatagram, lbReadQueue), done: make(chan struct{}), wake: make(chan struct{}, 1),
 	}
 	return p, nil
@@ -287,17 +303,28 @@ type lbSub struct {
 	pc outbound.PacketConn
 }
 
+type lbRoute struct {
+	i          int
+	fixedEpoch uint64 // preference at selection, including UDP-ineligible fixed members
+}
+
+// Nested lazy sessions share one writer, including through Smart observers.
+// The holder follows the session, but its counter lives for one WriteTo only.
+type lbWriteKey struct{}
+type lbWriteBudget struct{ first, current *dialBudget }
+
 // lbPacket is one UDP session of a load-balance group. One writer and one
 // reader may use it concurrently (the outbound.PacketConn contract).
 type lbPacket struct {
-	g   *autoGroup
-	ctx context.Context // values only: opening member sessions later
-	src netip.Addr
+	g      *autoGroup
+	ctx    context.Context // values only: opening member sessions later
+	src    netip.Addr
+	budget *lbWriteBudget
 
 	mu          sync.Mutex
 	closed      bool
 	subs        map[int]*lbSub
-	route       map[string]int
+	route       map[string]lbRoute
 	rdl         time.Time
 	readMember  string
 	writeMember string // only accessed by the single packet writer
@@ -314,28 +341,38 @@ type lbPacket struct {
 // MemberFor reports the member the session uses for dst (assigning one when
 // dst is new). The kernel uses it to attribute statistics per member.
 func (p *lbPacket) MemberFor(dst outbound.Addr) string {
-	i, ok := p.assign(DestinationKey(dst.Host))
+	route, ok := p.assign(DestinationKey(dst.Host))
 	if !ok {
 		return ""
 	}
-	return p.g.cfg.members[i]
+	return p.g.cfg.members[route.i]
 }
 
-// assign returns the member for key, choosing one when key is new.
-func (p *lbPacket) assign(key string) (int, bool) {
+// assign returns the route for key, choosing one when key is new.
+func (p *lbPacket) assign(key string) (lbRoute, bool) {
 	p.mu.Lock()
-	if i, ok := p.route[key]; ok {
+	full := len(p.subs) >= lbMaxSubs
+	if route, ok := p.route[key]; ok {
+		i := route.i
 		p.g.mu.Lock()
 		fixed, healthy := p.g.fixedHealthyLocked()
-		keep := (p.g.cfg.fixed == "") || (healthy && i == fixed) || (!healthy && p.g.lbUpLocked(i))
+		// A MemberFor reservation cannot open a 33rd session. An existing
+		// backup stays pinned even if another destination frees a slot.
+		opened := p.subs[i] != nil
+		if !opened && !full && healthy && i == fixed {
+			// The user may have pinned the reserved member after MemberFor.
+			// A fallback from its first open belongs to today's preference.
+			route.fixedEpoch = p.g.lb.fixedEpoch
+		}
+		backup := i != fixed && route.fixedEpoch == p.g.lb.fixedEpoch && (opened || p.g.lbUpLocked(i))
+		keep := (opened || !full) && (backup || fixed < 0 || (healthy && i == fixed) || (!healthy && p.g.lbUpLocked(i)))
 		p.g.mu.Unlock()
 		if keep {
 			p.mu.Unlock()
-			return i, true
+			return route, true
 		}
 		delete(p.route, key)
 	}
-	full := len(p.subs) >= lbMaxSubs
 	open := map[int]bool{}
 	for i := range p.subs {
 		open[i] = true
@@ -345,17 +382,26 @@ func (p *lbPacket) assign(key string) (int, bool) {
 	if full {
 		allowed = func(i int) bool { return open[i] }
 	}
-	c := p.g.lbPick(p.src, key, true, allowed)
-	if len(c) == 0 {
-		return 0, false
+	// Capture the preference together with the pick: a TCP-healthy fixed
+	// member can be skipped before openSub (no UDP, or no free slot).
+	p.g.mu.Lock()
+	c := p.g.lbPickLocked(p.src, key, true, allowed)
+	var route lbRoute
+	if fixed := p.g.cfg.fixedIndex; fixed >= 0 && len(c) > 0 && (c[0] == fixed || !p.g.lbEligible(fixed, true, allowed)) {
+		route.fixedEpoch = p.g.lb.fixedEpoch
 	}
+	p.g.unlock()
+	if len(c) == 0 {
+		return lbRoute{}, false
+	}
+	route.i = c[0]
 	p.mu.Lock()
 	if len(p.route) >= lbRouteCap {
 		clear(p.route)
 	}
-	p.route[key] = c[0]
+	p.route[key] = route
 	p.mu.Unlock()
-	return c[0], true
+	return route, true
 }
 
 func (p *lbPacket) sub(i int) *lbSub {
@@ -378,7 +424,12 @@ func (p *lbPacket) beginOpen() (context.Context, func(), error) {
 	if err := p.writeStateLocked(); err != nil {
 		return nil, nil, err
 	}
-	budget, stop := context.WithTimeout(withDialBudget(p.ctx), lbOpenTimeout)
+	base := p.ctx
+	if p.budget != nil {
+		base = context.WithValue(base, lbWriteKey{}, p.budget)
+		base = context.WithValue(base, budgetKey{}, p.budget.current)
+	}
+	budget, stop := context.WithTimeout(base, lbOpenTimeout)
 	ctx, cancel := context.WithCancelCause(budget)
 	op := &lbOpening{cancel: cancel}
 	p.opening = op
@@ -432,15 +483,16 @@ func (p *lbPacket) armOpenDeadlineLocked() {
 
 // openSub opens a member session for key, trying the next candidates when
 // the assigned member fails.
-func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
+func (p *lbPacket) openSub(key string, route lbRoute) (*lbSub, error) {
 	ctx, finish, err := p.beginOpen()
 	if err != nil {
 		return nil, err
 	}
 	defer finish()
 	tried := map[int]bool{}
-	cands := []int{first}
+	cands := []int{route.i}
 	var errs []error
+	var declined error
 	for len(cands) > 0 {
 		i := cands[0]
 		cands = cands[1:]
@@ -450,14 +502,19 @@ func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
 		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		if len(tried) > 0 && !retryBudget(ctx) {
+		retry := len(errs) > 0
+		if retry && !retryBudget(ctx) {
 			break
 		}
 		tried[i] = true
-		if s := p.sub(i); s != nil {
-			p.setRoute(key, i)
+		route.i = i // retries retain the original fixed preference epoch
+		p.mu.Lock()
+		if s := p.subs[i]; s != nil {
+			p.route[key] = route
+			p.mu.Unlock()
 			return s, nil
 		}
+		p.mu.Unlock()
 		pc, err := p.g.members[i].ListenPacket(ctx)
 		if err == nil {
 			s := &lbSub{i: i, pc: pc}
@@ -480,7 +537,7 @@ func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
 				return old, nil
 			}
 			p.subs[i] = s
-			p.route[key] = i
+			p.route[key] = route
 			p.wg.Add(1)
 			p.mu.Unlock()
 			go p.readLoop(s)
@@ -489,12 +546,21 @@ func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
 		if cause := context.Cause(ctx); cause != nil {
 			return nil, cause
 		}
-		errs = append(errs, err)
-		if !isProbe(ctx) && !errors.Is(err, errProbeDependencyUnready) && !udpTrialBusyOnly(err) {
-			p.g.realFailure(i, "", false)
-		}
-		if len(errs) >= maxAttempts {
-			break
+		if local, attempted := udpAdmission(err); !attempted {
+			if retry {
+				refundUDPRetry(ctx)
+			}
+			if declined == nil {
+				declined = err
+			}
+		} else {
+			errs = append(errs, err)
+			if !local && !isProbe(ctx) {
+				p.g.realFailure(i, "", false)
+			}
+			if len(errs) >= maxAttempts {
+				break
+			}
 		}
 		if len(cands) == 0 {
 			for _, c := range p.g.lbPick(p.src, key, true, func(j int) bool { return !tried[j] }) {
@@ -503,15 +569,12 @@ func (p *lbPacket) openSub(key string, first int) (*lbSub, error) {
 		}
 	}
 	if len(errs) == 0 {
+		if declined != nil {
+			return nil, fmt.Errorf("group %q: %w", p.g.cfg.name, declined)
+		}
 		return nil, noMember(p.g.cfg.name, "UDP")
 	}
 	return nil, fmt.Errorf("group %q: %d member(s) failed: %w", p.g.cfg.name, len(errs), errors.Join(errs...))
-}
-
-func (p *lbPacket) setRoute(key string, i int) {
-	p.mu.Lock()
-	p.route[key] = i
-	p.mu.Unlock()
 }
 
 func (p *lbPacket) readLoop(s *lbSub) {
@@ -537,8 +600,8 @@ func (p *lbPacket) dropSub(s *lbSub) {
 	p.mu.Lock()
 	if p.subs[s.i] == s {
 		delete(p.subs, s.i)
-		for k, i := range p.route {
-			if i == s.i {
+		for k, route := range p.route {
+			if route.i == s.i {
 				delete(p.route, k)
 			}
 		}
@@ -555,14 +618,23 @@ func (p *lbPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 		return 0, state
 	}
 	key := DestinationKey(dst.Host)
-	i, ok := p.assign(key)
+	route, ok := p.assign(key)
 	if !ok {
 		return 0, noMember(p.g.cfg.name, "UDP")
 	}
-	s := p.sub(i)
+	s := p.sub(route.i)
 	if s == nil {
+		// First lazy open owns this datagram's budget until even the
+		// innermost write has returned. Reused children join it too.
+		if b := p.budget; b != nil && b.current == nil {
+			b.current, b.first = b.first, nil
+			if b.current == nil {
+				b.current = &dialBudget{active: 1, total: 1}
+			}
+			defer func() { b.current = nil }()
+		}
 		var err error
-		if s, err = p.openSub(key, i); err != nil {
+		if s, err = p.openSub(key, route); err != nil {
 			return 0, err
 		}
 	}
@@ -573,7 +645,7 @@ func (p *lbPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()
-		if !closed && !isProbe(p.ctx) && !isDeadline(err) && !errors.Is(err, errProbeDependencyUnready) && !udpTrialBusyOnly(err) {
+		if !closed && !isProbe(p.ctx) && !isDeadline(err) && !udpDeclinedOnly(err) {
 			p.g.realFailure(s.i, dst.Host, false)
 		}
 		p.dropSub(s)

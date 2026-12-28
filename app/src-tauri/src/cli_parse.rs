@@ -11,6 +11,7 @@ fn is_lower_hex(s: &str, expected_len: usize) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallHelperCli {
     SetupInstall { pid: u32, stamp: u64, root: String },
+    SetupRecover { pid: u32, stamp: u64 },
     SetupUninstall { pid: u32, stamp: u64 },
     CoreUpdate { pid: u32, stamp: u64, offer: String },
     UpdateFinalize { pid: u32, stamp: u64, tx: String },
@@ -26,7 +27,7 @@ pub enum CliParseFailure {
 
 pub fn parse_install_helper(args: &[String]) -> std::result::Result<InstallHelperCli, CliParseFailure> {
     let valid_shape = (args.len() == 7 && args[0] == "--setup-install" && args[5] == "--root")
-        || (args.len() == 5 && args[0] == "--setup-uninstall")
+        || (args.len() == 5 && matches!(args[0].as_str(), "--setup-uninstall" | "--setup-recover"))
         || (args.len() == 7 && args[0] == "--core-update" && args[5] == "--offer")
         || (args.len() == 7
             && matches!(args[0].as_str(), "--update-finalize" | "--update-rollback")
@@ -48,6 +49,12 @@ pub fn parse_install_helper(args: &[String]) -> std::result::Result<InstallHelpe
             root: args[6].clone(),
         }),
         "--setup-uninstall" => Ok(InstallHelperCli::SetupUninstall { pid, stamp }),
+        "--setup-recover" => {
+            if args[2] != pid.to_string() || args[4] != stamp.to_string() {
+                return Err(CliParseFailure::Identity);
+            }
+            Ok(InstallHelperCli::SetupRecover { pid, stamp })
+        }
         "--core-update" => Ok(InstallHelperCli::CoreUpdate {
             pid,
             stamp,
@@ -157,6 +164,7 @@ pub enum DesktopCli {
     CoreUpdateBridge { digest: String },
     UpdateRollbackBridge { tx: String },
     SetupProbe,
+    SetupRecover,
     SetupRun,
     SetupUninstall,
     SetupInstall { root: String, defer_launch: bool },
@@ -185,6 +193,7 @@ pub fn parse_desktop(args: &[String]) -> Result<DesktopCli> {
             })
         }
         "--setup-probe" if args.len() == 1 => Ok(DesktopCli::SetupProbe),
+        "--setup-recover" if args.len() == 1 => Ok(DesktopCli::SetupRecover),
         "--setup-run" if args.len() == 1 => Ok(DesktopCli::SetupRun),
         "--setup-uninstall" if args.len() == 1 => Ok(DesktopCli::SetupUninstall),
         "--setup-install" if args.len() == 2 => Ok(DesktopCli::SetupInstall {
@@ -279,6 +288,33 @@ mod tests {
         ];
         for (args, expected_err) in invalid_cases {
             assert_eq!(parse_install_helper(&args), Err(expected_err), "args={args:?}");
+        }
+    }
+
+    #[test]
+    fn setup_recovery_accepts_only_the_fixed_bridge_and_helper_shapes() {
+        let desktop = vec_s(&["--setup-recover"]);
+        let helper = vec_s(&["--setup-recover", "--gui", "42", "--stamp", "999"]);
+        assert_eq!(parse_desktop(&desktop), Ok(DesktopCli::SetupRecover));
+        assert_eq!(parse_install_helper(&helper), Ok(InstallHelperCli::SetupRecover { pid: 42, stamp: 999 }));
+        assert_eq!(parse_install_helper(&desktop), Err(CliParseFailure::Shape));
+        assert_eq!(parse_network_service(&helper), Err(CliParseFailure::Shape));
+        assert!(parse_desktop(&helper).is_err());
+        for extra in [vec_s(&["--root", r"C:\Kat"]), vec_s(&["--tx", &"a".repeat(32)]),
+                      vec_s(&["--defer-launch"]), vec_s(&["--setup-install"])] {
+            assert!(parse_desktop(&[desktop.clone(), extra.clone()].concat()).is_err());
+            assert_eq!(parse_install_helper(&[helper.clone(), extra].concat()), Err(CliParseFailure::Shape));
+        }
+        for (i, value) in [(1, "--stamp"), (3, "--gui"), (1, "--root"), (3, "--tx")] {
+            let mut invalid = helper.clone();
+            invalid[i] = value.into();
+            assert_eq!(parse_install_helper(&invalid), Err(CliParseFailure::Shape));
+        }
+        for (i, value) in [(2, "0"), (4, "0"), (2, "+42"), (4, "0999"), (4, "nan"),
+                           (2, "4294967296"), (4, "18446744073709551616")] {
+            let mut invalid = helper.clone();
+            invalid[i] = value.into();
+            assert_eq!(parse_install_helper(&invalid), Err(CliParseFailure::Identity));
         }
     }
 

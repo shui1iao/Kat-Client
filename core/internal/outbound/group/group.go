@@ -853,7 +853,40 @@ func noMember(name, network string) error {
 	return fmt.Errorf("group %q: no usable %s member: %w", name, network, outbound.ErrNoMember)
 }
 
-func isCanceled(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+// A child may join multiple wrapped results. Only skip attribution when
+// every branch declined locally; errors.Is alone would hide real failures.
+func onlyAdmissionErrors(err error, match func(error) bool) bool {
+	for err != nil {
+		if match(err) {
+			return true
+		}
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			err = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			children := e.Unwrap()
+			for _, child := range children {
+				if !onlyAdmissionErrors(child, match) {
+					return false
+				}
+			}
+			return len(children) != 0
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+func tcpDeclinedOnly(err error) bool {
+	return onlyAdmissionErrors(err, func(e error) bool {
+		return e == outbound.ErrNoMember || e == errProbeDependencyUnready
+	})
+}
+
+// Neither explicit cancellation nor the caller's deadline is evidence
+// against a member. A transport timeout with a live caller still is.
+func isCanceled(ctx context.Context) bool { return ctx.Err() != nil }
 
 // clock abstracts time for tests.
 type clock interface {

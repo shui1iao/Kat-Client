@@ -214,7 +214,7 @@ func (e *Engine) match(c *cond, q *query, x *ipInfo) bool {
 	case kProcessName:
 		return q.processStatus == "known" && strings.EqualFold(q.processName, c.s)
 	case kRuleSet:
-		return c.set.data.Load().match(e, q, x)
+		return q.set(c.set).match(e, q, x)
 	case kAnd:
 		for _, s := range c.subs {
 			if !e.match(s, q, x) {
@@ -242,7 +242,7 @@ func (e *Engine) match(c *cond, q *query, x *ipInfo) bool {
 // needsIP reports whether a domain target must be resolved before c can be
 // decided: it contains a destination IP condition without no_resolve that
 // can match now.
-func (e *Engine) needsIP(c *cond) bool {
+func (e *Engine) needsIP(c *cond, q *query) bool {
 	switch c.kind {
 	case kIPCIDR, kIPSuffix:
 		return !c.noResolve
@@ -251,12 +251,12 @@ func (e *Engine) needsIP(c *cond) bool {
 	case kGeoIP:
 		return !c.noResolve && e.geoUsable(c.s)
 	case kRuleSet:
-		return !c.noResolve && c.set.data.Load().needsIP(e)
+		return !c.noResolve && q.set(c.set).needsIP(e, q)
 	case kInline:
-		return c.inline.needsIP(e)
+		return c.inline.needsIP(e, q)
 	case kAnd, kOr, kNot:
 		for _, s := range c.subs {
-			if e.needsIP(s) {
+			if e.needsIP(s, q) {
 				return true
 			}
 		}

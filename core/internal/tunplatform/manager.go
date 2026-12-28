@@ -623,20 +623,68 @@ func (m *Manager) replaceRoutes(ctx context.Context, next []Change, restoring bo
 	if n := countRouteChanges(base); n > MaxWintunRoutes || len(next) > MaxWintunRoutes {
 		return At("route_install", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
 	} else if n+len(toAdd) > MaxWintunRoutes {
-		if err := m.transactRows(ctx, base, restoring); err != nil {
+		// The union cannot fit in one WAL. First coalesce old subnets
+		// under their new covering routes. Keep every parent needed by
+		// the second (split) phase, including on compensation. No bridge
+		// route outside the old or new configuration is ever installed.
+		phase := append([]Change(nil), base...)
+		var later []Change
+		for _, c := range toAdd {
+			p := routePrefix(c)
+			coalesce := false
+			for _, old := range base {
+				if old.Installed.Route != nil && !old.Desired && p.Bits() < int(old.Installed.Route.Prefix) && p.Overlaps(routePrefix(old)) {
+					coalesce = true
+					break
+				}
+			}
+			if coalesce {
+				phase = append(phase, c)
+			} else {
+				later = append(later, c)
+			}
+		}
+		retained := make(map[string]bool)
+		for i, c := range phase {
+			if c.Installed.Route == nil || c.Desired {
+				continue
+			}
+			p := routePrefix(c)
+			for _, add := range later {
+				if p.Overlaps(routePrefix(add)) {
+					phase[i].Desired = true
+					retained[c.ID] = true
+					break
+				}
+			}
+		}
+		// An at-capacity transition may have no room for even one
+		// overlapping parent. Fail before any mutation, never open a gap.
+		if countRouteChanges(phase) > MaxWintunRoutes || len(next)+len(retained) > MaxWintunRoutes {
+			return At("route_install", "JOURNAL_LIMIT", errors.New("insufficient WAL space for overlapping route handover"))
+		}
+		if err := m.transactRows(ctx, phase, restoring); err != nil {
 			return err
 		}
 		base = base[:0]
 		for _, c := range m.journal.Changes {
-			if !isSettledRestoredRoute(c) {
-				base = append(base, c)
+			if isSettledRestoredRoute(c) {
+				continue
 			}
+			if retained[c.ID] {
+				c.Desired = false
+			}
+			base = append(base, c)
 		}
-		if countRouteChanges(base)+len(toAdd) > MaxWintunRoutes {
-			return At("route_install", "JOURNAL_LIMIT", fmt.Errorf("route changes exceed %d", MaxWintunRoutes))
-		}
+		toAdd = later
 	}
 	return m.transactRows(ctx, append(base, toAdd...), restoring)
+}
+
+func routePrefix(c Change) netip.Prefix {
+	r := c.Installed.Route
+	ip, _ := netip.ParseAddr(r.Destination)
+	return netip.PrefixFrom(ip, int(r.Prefix))
 }
 
 func routeChanges() []Change {
@@ -707,20 +755,30 @@ func (m *Manager) transactRows(ctx context.Context, desired []Change, restoring 
 	}
 	var observed []Observation
 	var first error
-	// Routes first during withdrawal. Stable sort keeps interface/address setup
-	// ordering during prepare; all rows have already been durably written ahead.
-	order := make([]Change, 0, len(desired))
+	// Make before break on replacement. Ordinary withdrawal (disable,
+	// suspend) still removes routes first, before interface settings.
+	var withdraw, keep []Change
+	replacing := false
 	for _, c := range desired {
 		if !c.Desired && c.Installed.Route != nil {
-			order = append(order, c)
+			withdraw = append(withdraw, c)
+			continue
+		}
+		keep = append(keep, c)
+		if c.Desired && c.Installed.Route != nil {
+			replacing = true
 		}
 	}
-	for _, c := range desired {
-		if c.Desired || c.Installed.Route == nil {
-			order = append(order, c)
-		}
+	var order []Change
+	if replacing {
+		order = append(keep, withdraw...)
+	} else {
+		order = append(withdraw, keep...)
 	}
 	for _, c := range order {
+		if replacing && first != nil && !c.Desired && c.Installed.Route != nil {
+			return first
+		}
 		stage = "os_read"
 		if err := ctx.Err(); err != nil {
 			return err
@@ -769,6 +827,9 @@ func (m *Manager) transactRows(ctx context.Context, desired []Change, restoring 
 				first = At(stage, "", e)
 			}
 			continue
+		}
+		if c.Desired && c.Installed.Route != nil && !reflect.DeepEqual(v, &c.Installed) {
+			return errors.New("route installation readback mismatch")
 		}
 		observed = append(observed, Observation{ID: c.ID, Current: v})
 	}

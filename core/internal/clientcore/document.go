@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -321,6 +322,10 @@ func encodedJSONStringLen(s string) int {
 }
 
 func fastUniqueJSON(b []byte) (handled bool, err error) {
+	return fastUniqueKeys(b, false)
+}
+
+func fastUniqueKeys(b []byte, fold bool) (handled bool, err error) {
 	if !utf8.Valid(b) {
 		return true, errors.New("UTF-8 required")
 	}
@@ -464,7 +469,9 @@ func fastUniqueJSON(b []byte) (handled bool, err error) {
 					if c == '"' {
 						break
 					}
-					if c == '\\' || c < 0x20 {
+					// Lowercase ASCII keys need no folding. Route aliases and
+					// escaped keys through the decoded-token path below.
+					if c == '\\' || c < 0x20 || (fold && (c >= utf8.RuneSelf || c >= 'A' && c <= 'Z')) {
 						return false, nil
 					}
 					i++
@@ -591,7 +598,11 @@ func fastUniqueJSON(b []byte) (handled bool, err error) {
 
 // Reject duplicate keys before UI and kernel decoders can disagree.
 func uniqueJSON(b []byte) error {
-	if handled, err := fastUniqueJSON(b); handled {
+	return uniqueJSONKeys(b, false)
+}
+
+func uniqueJSONKeys(b []byte, fold bool) error {
+	if handled, err := fastUniqueKeys(b, fold); handled {
 		return err
 	}
 	if !utf8.Valid(b) {
@@ -621,6 +632,15 @@ func uniqueJSON(b []byte) error {
 					return e
 				}
 				s, ok := k.(string)
+				if fold {
+					// Same equivalence classes as encoding/json struct fields.
+					s = strings.Map(func(r rune) rune {
+						for next := unicode.SimpleFold(r); next > r; next = unicode.SimpleFold(r) {
+							r = next
+						}
+						return unicode.SimpleFold(r)
+					}, s)
+				}
 				if !ok || seen[s] {
 					return errors.New("duplicate key")
 				}

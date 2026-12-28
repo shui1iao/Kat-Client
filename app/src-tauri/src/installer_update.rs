@@ -45,74 +45,46 @@ mod tests {
 pub fn gui_running() -> Error { Error::new("INSTALL_GUI_RUNNING", "已安装的 Kat 正在运行，请正常退出后运行新版 Kat Setup 安装程序") }
 pub fn rollback_failed() -> Error { Error::new("INSTALL_ROLLBACK_FAILED", "服务变更失败且恢复未完成，已保留回滚副本，请勿继续安装并查看诊断记录") }
 
-// Attempt each independent restore even if an earlier one failed. Keep the first
-// failure for the fixed two-stage report; the caller must retain work on error.
-#[cfg(any(windows, test))]
-pub(crate) fn recover_uninstall(
-    registration: impl FnOnce() -> Result<()>,
-    apps: impl FnOnce() -> Result<()>,
-    binding: impl FnOnce() -> Result<()>,
-    moved: Vec<(std::path::PathBuf, std::path::PathBuf)>,
-    restart: impl FnOnce() -> Result<()>,
-) -> Result<()> {
-    let mut outcome = Ok(());
-    let mut record = |stage: &str, result: Result<()>| {
-        if outcome.is_ok() {
-            outcome = result.map_err(|e| at(stage, e));
+// Compile the same transaction (including all filesystem/replay logic) on Linux.
+// Only the native Windows boundary is replaced for deterministic interruption tests.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "windows/uninstall_tx.rs"]
+mod uninstall_tx;
+
+#[test]
+fn uninstall_deletes_service_last_and_keeps_failed_rollback_material() {
+    let driver = include_str!("windows/uninstall_tx.rs");
+    let native = include_str!("windows/uninstall_native.rs");
+    let run = driver.split_once("fn execute(").unwrap().1;
+    let (_, after_stage) = run.split_once("stage_registry(").unwrap();
+    let (_, after_intent) = after_stage.split_once("mark(dir, Phase::Deleting)").unwrap();
+    let (_, after_delete) = after_intent.split_once("delete_service(").unwrap();
+    assert!(after_delete.contains("Phase::Committed"));
+    assert!(native.contains("RegDeleteKeyTransactedW("));
+    assert!(native.contains("CommitTransaction("));
+    assert!(native.contains("SERVICE_NOTIFY_DELETE_PENDING"));
+    assert!(native.contains("MOVEFILE_WRITE_THROUGH"));
+    for source in [driver, native] {
+        for forbidden in ["remove_dir_all(", "RegDeleteTree", "TerminateProcess(", "std::process::id()"] {
+            assert!(!source.contains(forbidden));
         }
-    };
-    record("recover_registration", registration());
-    record("recover_apps", apps());
-    record("recover_binding", binding());
-    for (src, dst) in moved.into_iter().rev() {
-        record(
-            "recover_files",
-            std::fs::rename(dst, src).map_err(|e| Error::io("INSTALL_REMOVE", &e)),
-        );
     }
-    record("recover_restart", restart());
-    outcome
 }
 
 #[test]
-fn uninstall_recovery_continues_after_registry_and_file_failures() {
-    use std::{cell::RefCell, fs};
-    let dir = std::env::temp_dir().join(format!("kat-uninstall-test-{}", std::process::id()));
-    fs::create_dir(&dir).unwrap();
-    let restored = dir.join("app");
-    let blocked = dir.join("missing-parent").join("service");
-    let backup = dir.join("service.bak");
-    fs::write(dir.join("app.bak"), b"app").unwrap();
-    fs::write(&backup, b"service").unwrap();
-    let calls = RefCell::new(Vec::new());
-    let fail = |stage| {
-        calls.borrow_mut().push(stage);
-        Err(Error::new("INSTALL_REGISTRATION", "injected"))
-    };
-    let error = recover_uninstall(
-        || fail("registration"),
-        || fail("apps"),
-        || fail("binding"),
-        vec![(restored.clone(), dir.join("app.bak")), (blocked, backup.clone())],
-        || {
-            assert_eq!(fs::read(&restored).unwrap(), b"app");
-            fail("restart")
-        },
-    ).unwrap_err();
-    assert!(error.message.starts_with("stage=recover_registration;"));
-    assert_eq!(*calls.borrow(), ["registration", "apps", "binding", "restart"]);
-    assert_eq!(fs::read(backup).unwrap(), b"service");
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn uninstall_deletes_service_last_and_keeps_failed_rollback_directory() {
-    let code = include_str!("windows/installer.rs").split_once("fn uninstall_application(").unwrap().1;
-    let (_, commit) = code.split_once("super::install_location::write(None)?").unwrap();
-    let (_, rollback) = commit.split_once("DeleteService(service.0)").unwrap();
-    let (_, recovery) = rollback.split_once("recover_uninstall(").unwrap();
-    assert!(recovery.find("return Err(crate::installer_update::rollback_errors").unwrap()
-        < recovery.find("remove_dir_all").unwrap());
+fn uninstall_shortcuts_follow_the_durable_outcome() {
+    let bridge = include_str!("windows/setup_bridge.rs");
+    let links = include_str!("windows/shortcuts.rs");
+    let (_, run) = bridge.split_once("let (mut links, foreign) = if uninstall {").unwrap();
+    let (before, after) = run.split_once("service_client::setup_elevate(").unwrap();
+    assert!(before.trim_start().starts_with("(crate::installed_handoff::ShortcutPending::new(), false)"));
+    assert!(!before.contains("after_removal"));
+    let (failed, ok) = after.split_once("links.commit();").unwrap();
+    assert!(failed.find("links.rollback()").unwrap() < failed.find("strip_prefix(\"removed:\")").unwrap());
+    assert!(failed.contains("after_removal(None, Some(receipt))"));
+    assert!(ok.contains("after_removal(Some(&app_root), None)"));
+    assert!(links.contains("super::install_location::read(),Ok(None)"));
+    assert!(links.contains("identity::require_normal_user()?"));
 }
 
 // Only frozen stages and allowlisted codes are forwarded; never original messages/paths.
@@ -179,7 +151,7 @@ impl FailureActions{
  #[test]fn production_driver_faults_restore_complete_original_actions(){for fail in ["read-actions","checkpoint","suppress","stop","recover-network","replace","configure","start","none"]{let old=original();let mut i=Install{old:old.clone(),current:old.clone(),durable:None,fail,events:vec![]};let result=run(&mut i);assert_eq!(result.is_ok(),fail=="none");assert_eq!(i.current,old,"{fail}");if ["read-actions","checkpoint"].contains(&fail){assert!(!i.events.contains(&"suppress"));}}}
  #[test]fn restore_failure_retains_snapshot_and_is_never_success(){let old=original();let mut i=Install{old:old.clone(),current:old.clone(),durable:None,fail:"restore-actions",events:vec![]};assert!(matches!(run(&mut i),Err(UpdateFailure::Recovery{..})));assert_eq!(i.current,old.suppressed());assert!(i.durable.is_some());i.fail="none";i.recover().unwrap();assert_eq!(i.current,old);}
  #[test]fn interrupted_transaction_reenters_saved_restore_even_if_network_rollback_fails(){let old=original();let mut i=Install{old:old.clone(),current:old.clone(),durable:None,fail:"none",events:vec![]};i.prepare().unwrap();i.stop().unwrap();let raw=i.durable.clone();let mut restarted=Install{old:serde_json::from_slice(raw.as_ref().unwrap()).unwrap(),current:i.current,durable:raw,fail:"rollback-network",events:vec![]};assert!(restarted.recover().is_err());assert_eq!(restarted.current,old);}
- #[test]fn native_transaction_checkpoint_and_finally_restore_order(){let inst=include_str!("windows/installer.rs");let tx=include_str!("windows/update_install.rs");let scm=include_str!("windows/scm.rs");let stop=inst.split("fn stop(&mut self)").nth(1).unwrap().split("fn replace").next().unwrap();assert!(stop.find("mark(&self.dir").unwrap()<stop.find("suppress_failure_actions").unwrap());assert!(stop.find("suppress_failure_actions").unwrap()<stop.find("stop_release").unwrap());let start=inst.split("fn start(&mut self)").nth(1).unwrap().split("fn recover").next().unwrap();assert!(start.find("restore_failure_actions").unwrap()<start.find("commit_setup").unwrap());assert!(tx.contains("self.old_failure_actions=Some(scm::failure_actions(service)?);self.save(dir)"));assert!(tx.contains("let restored=if !service.0.is_null(){self.restore_failure_actions(&service)}"));assert!(tx.contains("match (operation,restored)"));assert!(scm.contains("External failure actions change retained"));assert!(scm.contains("failure_actions(service)?!=*value"));assert!(!scm.contains("SERVICE_CONFIG_FAILURE_ACTIONS_FLAG"));}
+ #[test]fn native_transaction_checkpoint_and_finally_restore_order(){let inst=include_str!("windows/installer.rs");let tx=include_str!("windows/update_install.rs");let scm=include_str!("windows/scm.rs");let stop=inst.split("fn stop(&mut self)").nth(1).unwrap().split("fn replace").next().unwrap();assert!(stop.find("mark(&self.dir").unwrap()<stop.find("suppress_failure_actions").unwrap());assert!(stop.find("suppress_failure_actions").unwrap()<stop.find("stop_release").unwrap());let start=inst.split("fn start(&mut self)").nth(1).unwrap().split("fn recover").next().unwrap();assert!(start.find("restore_failure_actions").unwrap()<start.find("commit_setup").unwrap());let snapshot=tx.split("fn snapshot_failure_actions").nth(1).unwrap().split("fn suppress_failure_actions").next().unwrap();assert!(snapshot.find("scm::failure_actions(service)?").unwrap()<snapshot.find("SC_ACTION_REBOOT").unwrap());assert!(snapshot.find("SC_ACTION_REBOOT").unwrap()<snapshot.find("self.old_failure_actions=Some(actions);self.save(dir)").unwrap());assert!(tx.contains("let restored=if !service.0.is_null(){self.restore_failure_actions(&service)}"));assert!(tx.contains("match (operation,restored)"));assert!(scm.contains("External failure actions change retained"));assert!(scm.contains("failure_actions(service)?!=*value"));assert!(!scm.contains("SERVICE_CONFIG_FAILURE_ACTIONS_FLAG"));}
 }
 
 // These values are on disk: only a persisted Finalizing decision may be replayed

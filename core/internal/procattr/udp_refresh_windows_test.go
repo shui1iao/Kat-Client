@@ -11,6 +11,15 @@ import (
 
 func activeRefresh(t *testing.T) (Query, Identity) {
 	t.Helper()
+	// The previous worker can publish its buffered result before releasing
+	// its slot. A busy pool intentionally skips the speculative lookup.
+	until := time.Now().Add(time.Second)
+	for len(refreshSlot) != 0 || len(tupleSlots) != 0 {
+		if time.Now().After(until) {
+			t.Fatal("previous tuple worker still holds a slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	q, id := retryUDPQuery()
 	q.Refresh = &UDPRefreshGate{}
 	q.lookupDuration = 15 * time.Millisecond

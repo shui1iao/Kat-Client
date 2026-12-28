@@ -39,11 +39,26 @@ func (d DNSEndpoint) socket() string {
 // Only a registered endpoint can obtain the narrow IPv6 DNS exception. Ordinary
 // Policy.Control still rejects all non-loopback IPv6 when business IPv6 is off.
 func (p *Policy) dnsDial(ctx context.Context, network string, d DNSEndpoint, state *dnsRevision) (net.Conn, error) {
-	if state.life.Err() != nil {
-		return nil, context.Canceled
+	sw, _ := ctx.Value(dnsSwitchKey{}).(*Switch)
+	admit := func() error {
+		if state.life.Err() != nil {
+			return context.Canceled
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if sw != nil {
+			if current, _, frozen := sw.PolicySnapshot(); frozen || current != p {
+				return errors.New("physical egress fenced")
+			}
+		}
+		if !p.Ready() {
+			return errors.New("physical lease unavailable")
+		}
+		return nil
 	}
-	if !p.Ready() {
-		return nil, errors.New("physical lease unavailable")
+	if err := admit(); err != nil {
+		return nil, err
 	}
 	registered := false
 	for _, ep := range state.options.DNS {
@@ -67,9 +82,9 @@ func (p *Policy) dnsDial(ctx context.Context, network string, d DNSEndpoint, sta
 		o.IPv4 = &index
 	}
 	bind := platformBind(o)
-	control := func(ctx context.Context, n, address string, raw syscall.RawConn) error {
-		if !p.Ready() {
-			return errors.New("physical lease unavailable")
+	control := func(_ context.Context, n, address string, raw syscall.RawConn) error {
+		if err := admit(); err != nil {
+			return err
 		}
 		if address != d.socket() || n != family {
 			p.Fail()

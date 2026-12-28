@@ -18,7 +18,7 @@ type memberState struct {
 	openCount        int
 	openUntil        time.Time
 	observationEpoch uint64
-	suspectHosts     map[string]time.Time
+	suspectHosts     map[string]*time.Time // immutable; pointer identifies the exact failure even on tied timestamps
 	udpRecovery      udpRecovery
 	samples          []latencySample
 	recovery         recovery
@@ -57,6 +57,7 @@ type autoGroup struct {
 	passiveBucket int64
 	siteFlightSeq uint64
 	exploring     string
+	exploreFlight uint64 // independent of the evictable site entry
 	random        func() float64
 	allRetry      time.Time
 	halfOpen      bool
@@ -433,7 +434,7 @@ func (g *autoGroup) useLocked(now time.Time) {
 	case TypeURLTest, TypeFallback, TypeLoadBalance:
 		// A member that cannot be measured keeps a round incomplete. Traffic
 		// must not turn that into back-to-back probes of the whole pool.
-		if !g.hasRound || now.Sub(g.lastRound) >= g.cfg.interval && now.Sub(g.roundEnd) >= min(g.cfg.interval, incompleteRoundRetry) {
+		if (!g.hasRound || now.Sub(g.lastRound) >= g.cfg.interval) && (g.roundEnd.IsZero() || now.Sub(g.roundEnd) >= min(g.cfg.interval, incompleteRoundRetry)) {
 			g.triggerRoundLocked()
 		}
 	case TypeSmart:
@@ -447,25 +448,16 @@ func (g *autoGroup) useLocked(now time.Time) {
 	}
 }
 
-func (g *autoGroup) acceptStartupSuccessLocked(i int, r ProbeSample) {
+func (g *autoGroup) acceptStartupSuccessLocked(i int, r ProbeSample) bool {
 	if r.At.IsZero() || r.Err != nil || g.closed || g.startupDone || !g.cfg.head {
-		return
+		return false
 	}
 	s := &g.st[i]
-	if !s.probeAt.IsZero() && !r.At.After(s.probeAt) {
-		return
+	if (!s.probeAt.IsZero() && !r.At.After(s.probeAt)) || !g.addProbeLocked(i, r) {
+		return false
 	}
-	if r.versioned && r.observationEpoch != s.observationEpoch {
-		return
-	}
-	if !r.Started.IsZero() && r.Started.Before(s.healthAt) {
-		return
-	}
-	if g.cfg.kind == TypeFallback {
-		s.probeFailures = 0
-	}
-	g.addProbeLocked(i, r)
 	g.startupSelectBestLocked(r.At)
+	return true
 }
 
 type bgPrepKey struct{}
@@ -535,7 +527,7 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 	g.mu.Unlock()
 
 	res := make([]ProbeSample, len(g.members))
-	var streamed atomic.Bool
+	streamed := false // protected by g.mu
 	var wg sync.WaitGroup
 	jobs := make(chan int)
 	for range min(probeConcurrency, len(g.members)) {
@@ -547,9 +539,8 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 				res[i] = r
 				if progressiveStartup && r.Err == nil && !r.At.IsZero() && ctx.Err() == nil {
 					g.mu.Lock()
-					if ctx.Err() == nil && !g.closed && !g.startupDone {
-						g.acceptStartupSuccessLocked(i, r)
-						streamed.Store(true)
+					if ctx.Err() == nil && g.acceptStartupSuccessLocked(i, r) {
+						streamed = true
 					}
 					g.unlock()
 				}
@@ -579,31 +570,33 @@ func (g *autoGroup) runRound(ctx context.Context, done chan struct{}) {
 			}
 		}
 		g.acceptSamplesLocked(res)
-		// A warm automatic check can be fully measured even if newer
-		// traffic superseded individual samples (e.g. active LB sessions).
-		// Advance only the schedule, never reapply stale health evidence.
-		if g.hasRound && g.cfg.kind != TypeSmart {
-			var end time.Time
-			for _, r := range res {
-				if r.At.IsZero() {
-					end = time.Time{}
-					break
-				}
-				end = maxTime(end, r.At)
+		// Exactly one job per member. Streaming or a newer traffic epoch
+		// can supersede a measured result without undoing the measurement.
+		// Only accepted samples above count as fresh health/ranking evidence.
+		var end time.Time
+		for _, r := range res {
+			if r.At.IsZero() {
+				end = time.Time{} // admission/dependency failure, not a target result
+				break
 			}
-			g.lastRound = maxTime(g.lastRound, end)
+			end = maxTime(end, r.At)
 		}
-		if first && g.cfg.head && streamed.Load() {
-			g.hasRound = true
+		if first && streamed && !end.IsZero() {
 			g.lastRound = maxTime(g.lastRound, g.clk.Now())
 			g.startupSelectBestLocked(g.lastRound)
-			g.markCompleteLocked()
 			if g.cfg.kind != TypeSmart || !g.cfg.hasDamping {
 				g.gate.evidence = g.evidence
 				for _, el := range g.sitesElementsLocked() {
 					el.gate.evidence = g.evidence
 				}
 			}
+		}
+		if !end.IsZero() && g.cfg.head && !g.completeRound {
+			g.hasRound = true
+			g.lastRound = maxTime(g.lastRound, end)
+			g.markCompleteLocked()
+		} else if g.hasRound && g.cfg.kind != TypeSmart {
+			g.lastRound = maxTime(g.lastRound, end)
 		}
 		if g.cfg.kind == TypeSmart && g.cold {
 			g.coldRetryAt = g.clk.Now().Add(firstRecoveryDelay)
@@ -803,8 +796,8 @@ func (g *autoGroup) scheduleFallbackConfirmationLocked() {
 	g.retryStop = g.clk.AfterFunc(5*time.Second, g.retryStartup)
 }
 
-// Smart UDP checks eligibility and limits actual attempts at reservation
-// time; all other paths return at most maxAttempts eligible members.
+// UDP may need to look past local denials to find maxAttempts actual opens.
+// Smart additionally checks UDP eligibility at reservation time.
 func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int {
 	fixed, fixedOK := g.fixedHealthyLocked()
 	g.observeFixedLocked(fixedOK, triggerReselect)
@@ -842,7 +835,9 @@ func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int
 	case TypeSmart:
 		order = g.smartOrderLocked(host, now)
 	}
-	if fixedOK {
+	// A Smart site order already applied the pin, including its local
+	// cooldown and single-flight trial. Never reinsert it by global health.
+	if fixedOK && (g.cfg.kind != TypeSmart || host == "") {
 		order = orderCurrent(order, fixed)
 	}
 	if udp && g.cfg.kind == TypeSmart {
@@ -854,7 +849,7 @@ func (g *autoGroup) candidatesLocked(host string, udp bool, now time.Time) []int
 			continue
 		}
 		out = append(out, i)
-		if len(out) == maxAttempts {
+		if !udp && len(out) == maxAttempts {
 			break
 		}
 	}
@@ -911,7 +906,7 @@ func (g *autoGroup) awaitFirst(ctx context.Context) error {
 	prepared, _ := ctx.Value(preparedProbeKey{}).(bool)
 	// Desktop background targets retain the fast permission of their
 	// preflight. Manual preparation and ordinary probe dials never get it.
-	allowFast := g.cfg.head && (ctx.Value(bgPrepKey{}) != nil || ctx.Value(fastTrafficKey{}) != nil || (smart && prepared))
+	allowFast := g.cfg.head && (ctx.Value(bgPrepKey{}) != nil || ctx.Value(fastTrafficKey{}) != nil || prepared)
 	g.mu.Lock()
 	// Stopping background probing after a valid bootstrap must not
 	// invalidate the existing hot traffic path.
@@ -1037,7 +1032,7 @@ func (g *autoGroup) DialTCP(ctx context.Context, dst outbound.Addr) (net.Conn, e
 			return wrapConn(c, g.newObserver(i, dst.Host)), nil
 		}
 		errs = append(errs, err)
-		if !isProbe(ctx) && !isCanceled(ctx) && !errors.Is(err, errProbeDependencyUnready) {
+		if !isProbe(ctx) && !isCanceled(ctx) && !tcpDeclinedOnly(err) {
 			g.realFailure(i, dst.Host, (g.cfg.kind == TypeURLTest || g.cfg.kind == TypeFallback) && serverRefused(g.members[i], err))
 		}
 	}
@@ -1063,6 +1058,7 @@ func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, erro
 	if e := g.awaitFirst(waitCtx); e != nil {
 		return nil, e
 	}
+	ctx = withDialBudget(ctx)
 	g.mu.Lock()
 	now := g.clk.Now()
 	g.useLocked(now)
@@ -1070,22 +1066,29 @@ func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, erro
 	cands := g.candidatesLocked("", true, now)
 	g.unlock()
 	var errs []error
-	busy := false
+	var declined error
 	for _, i := range cands {
-		if len(errs) == maxAttempts || ctx.Err() != nil {
+		retry := len(errs) != 0
+		if len(errs) == maxAttempts || ctx.Err() != nil || (retry && !retryBudget(ctx)) {
 			break
 		}
 		var pc outbound.PacketConn
 		var err error
+		attempted := true
 		if g.cfg.kind == TypeSmart {
-			var attempted bool
 			pc, err, attempted = g.smartListenPacket(ctx, i)
-			if !attempted {
-				busy = busy || udpTrialBusyOnly(err)
-				continue // skipped members don't consume an attempt
-			}
 		} else {
 			pc, err = g.members[i].ListenPacket(ctx)
+			_, attempted = udpAdmission(err)
+		}
+		if !attempted {
+			if retry {
+				refundUDPRetry(ctx)
+			}
+			if declined == nil {
+				declined = err
+			}
+			continue
 		}
 		if err == nil {
 			return pc, nil
@@ -1094,8 +1097,8 @@ func (g *autoGroup) ListenPacket(ctx context.Context) (outbound.PacketConn, erro
 	}
 	if len(errs) == 0 {
 		if len(cands) == 0 || ctx.Err() == nil {
-			if busy {
-				return nil, fmt.Errorf("group %q: %w", g.cfg.name, errUDPTrialBusy)
+			if declined != nil {
+				return nil, fmt.Errorf("group %q: %w", g.cfg.name, declined)
 			}
 			return nil, noMember(g.cfg.name, "UDP")
 		}
@@ -1186,6 +1189,9 @@ func (g *autoGroup) realFailure(i int, host string, refused bool) {
 			g.triggerRoundLocked()
 		}
 	case TypeSmart:
+		if g.closed {
+			return
+		}
 		s.healthAt = now
 		s.observationEpoch++
 		g.smartFailLocked(i, now)
@@ -1216,6 +1222,9 @@ func (g *autoGroup) realSuccess(i int, host string, ttfb time.Duration, hasTTFB 
 		g.st[i].probeOK = true
 		g.st[i].recovery.observe(true, now)
 	case TypeSmart:
+		if g.closed {
+			return
+		}
 		g.st[i].healthAt = now
 		g.st[i].observationEpoch++
 		g.smartSuccessLocked(i, ttfb, hasTTFB, now)
@@ -1434,6 +1443,9 @@ func (g *autoGroup) SetFixed(name string) error {
 		if i < 0 {
 			return fmt.Errorf("fixed target is not a member")
 		}
+	}
+	if g.lb != nil && g.cfg.fixed != name {
+		g.lb.fixedEpoch++
 	}
 	g.cfg.fixed = name
 	g.cfg.fixedIndex = i

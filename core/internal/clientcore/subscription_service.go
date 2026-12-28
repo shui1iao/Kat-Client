@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,20 +60,55 @@ type fullSubscription struct {
 	PriorFinal     string                                `json:"prior_final,omitempty"`
 }
 type fullSnapshot struct {
-	Outbounds []json.RawMessage `json:"outbounds"`
-	Groups    []json.RawMessage `json:"groups"`
-	Rules     []json.RawMessage `json:"rules"`
-	RuleSets  []json.RawMessage `json:"rule_sets"`
-	Final     string            `json:"final,omitempty"`
-	Positions []int             `json:"-"`
-	GeoIP     json.RawMessage   `json:"geoip,omitempty"`
-	ASN       json.RawMessage   `json:"asn,omitempty"`
+	Outbounds   []json.RawMessage `json:"outbounds"`
+	Groups      []json.RawMessage `json:"groups"`
+	Rules       []json.RawMessage `json:"rules"`
+	RuleSets    []json.RawMessage `json:"rule_sets"`
+	Final       string            `json:"final,omitempty"`
+	Positions   []int             `json:"-"`
+	slotRules   []json.RawMessage // immutable remote origins in full order; nil for additions
+	localSlots  map[int]int       // patch-only slot -> overlay index (addition or missing origin)
+	hiddenSlots map[int]bool
+	GeoIP       json.RawMessage `json:"geoip,omitempty"`
+	ASN         json.RawMessage `json:"asn,omitempty"`
 }
 
 // Only new subscription snapshots use [] for empty lists. Do not normalize
 // decoded snapshots: reading a preexisting source must not rewrite its bytes.
 func newFullSnapshot() fullSnapshot {
 	return fullSnapshot{Outbounds: []json.RawMessage{}, Groups: []json.RawMessage{}, Rules: []json.RawMessage{}, RuleSets: []json.RawMessage{}}
+}
+
+// Rebind patches before deriving slots. The same complete slot order must
+// be used to project the preview and to restore a patch after a reload.
+func refreshProjection(old, sub *fullSubscription, prior fullSnapshot, kernelRaw map[string]json.RawMessage, rulesChanged bool) fullSnapshot {
+	if rulesChanged && len(sub.Overlay.Rules) > 0 {
+		// An absent original had no ordinal in the preceding snapshot.
+		// A hide or content edit follows that occurrence when it returns.
+		// Keep an explicit move when the prior snapshot establishes it,
+		// or position is the only change carried by a visible patch.
+		previous := subscriptionRuleOrigins(old)
+		sub.Overlay.Rules = slices.Clone(sub.Overlay.Rules)
+		if len(sub.RulePositions) > 0 {
+			rebaseAdditions(prior, sub)
+		}
+		for i, origin := range subscriptionRuleOrigins(sub) {
+			p := &sub.Overlay.Rules[i]
+			if origin < 0 {
+				continue
+			}
+			returning := previous[i] < 0 && (p.Disabled || p.Deleted || !sameJSON(p.Original, p.Value))
+			if returning || previous[i] == p.Position {
+				p.Position = origin
+			}
+		}
+	}
+	effective := effectiveSubscription(sub, kernelRaw)
+	if rulesChanged && len(sub.RulePositions) > 0 {
+		sub.RulePositions = refreshedRulePositions(prior, effective, sub.RulePositions)
+		effective.Positions = omitRuleSlots(sub.RulePositions, effective.hiddenSlots)
+	}
+	return effective
 }
 
 func sameSnapshotRules(a, b []json.RawMessage) bool {
@@ -88,7 +124,8 @@ type subscriptionPending struct {
 	Format                 DocumentFormat
 	Refresh                bool
 	Created                time.Time
-	activation             *fullSubscription // Original inactive declaration, for commit-time verification only.
+	activation             *fullSubscription   // Original inactive declaration, for commit-time verification only.
+	ruleSets               []subscriptionLocal // Preview digests per staged file, not per distinct URL.
 }
 type subscriptionPreview struct {
 	Token             string         `json:"token,omitempty"`
@@ -554,8 +591,36 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	// Only the active profile is projected into the runtime graph.
 	insert := -1
+	var prior fullSnapshot
+	if old != nil && (subActive(*old) || len(old.RulePositions) > 0) {
+		prior = effectiveSubscription(old, kernelRaw)
+	}
 	if old != nil && subActive(*old) {
-		snap := effectiveSubscription(old, kernelRaw)
+		snap := prior
+		if len(snap.hiddenSlots) > 0 {
+			// Earlier editor saves sometimes recorded only the visible slots.
+			rules := rawArray(rawObject(kernelRaw["routing"]), "rules")
+			positions, err := ownedRulePositions(rules, snap.Rules)
+			if err != nil {
+				return nil, subscriptionOwnershipFailure(err)
+			}
+			old.RulePositions = snap.withHiddenPositions(positions, old.RulePositions, len(rules))
+		}
+		// Earlier model-2 clients wrote an empty state object when the user
+		// cleared a preference. Only the active projection can confirm that
+		// absence; an empty state by itself also means inherit the default.
+		if len(old.State) != 0 {
+			current := make(map[string]json.RawMessage)
+			for _, g := range rawArray(kernelRaw, "groups") {
+				current[rawName(g)] = g
+			}
+			for _, projected := range snap.Groups {
+				name := rawName(projected)
+				if state := old.State[name]; state != nil && current[name] != nil {
+					preserveGroupClears(state, groupState(current[name]), groupState(projected))
+				}
+			}
+		}
 		var err error
 		insert, err = detachSubscription(kernelRaw, snap, old.PriorFinal)
 		if err != nil {
@@ -640,10 +705,12 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	for _, s := range f.RuleSets {
 		sub.SetNames[s.Name] = allocate(s.Name, oldSets, setTaken)
 	}
+	declaredNodes := make(map[string]bool, len(f.Outbounds))
 	for i := range f.Outbounds {
 		o := &f.Outbounds[i]
 		original := o.Name
 		o.Name = remap(o.Name)
+		declaredNodes[o.Name] = true
 		if o.Name != original {
 			o.FilterName = original
 		}
@@ -652,8 +719,15 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	remoteGroups := map[string]json.RawMessage{}
 	selectionChanged := false
 	oldGroups := map[string]json.RawMessage{}
+	oldDeclared := map[string]bool{}
+	type providerChoice struct{ name, fixed string }
+	var providerChoices []providerChoice
 	if old != nil {
+		for _, node := range old.Snapshot.Outbounds {
+			oldDeclared[rawName(node)] = true
+		}
 		for _, g := range old.Snapshot.Groups {
+			oldDeclared[rawName(g)] = true
 			oldGroups[rawName(g)] = g
 		}
 		for name, state := range old.State {
@@ -750,6 +824,18 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 				if q.Fixed == m {
 					g.Fixed = m
 					foundFixed = true
+				}
+			}
+			if !foundFixed && len(kept) > 0 && providerMembers(*g) && old.State[g.Name]["fixed"] != nil {
+				if oldDeclared[q.Fixed] && !declaredNodes[q.Fixed] {
+					// A lost subscription target must not become a provider
+					// preference, even if a provider now supplies the same name.
+					sub.State[g.Name]["fixed"] = rawJSON("")
+				} else if foundSelected && subActive(sub) {
+					// A local filter may include a declared node excluded by
+					// the remote filter. Verify it alongside provider members.
+					providerChoices = append(providerChoices, providerChoice{g.Name, q.Fixed})
+					continue
 				}
 			}
 			if !foundSelected || !foundFixed {
@@ -900,7 +986,11 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	// Unique private version directory; a rejected/canceled preview removes only
 	// this version. Previously accepted versions remain valid for backups/flows.
-	dir, ownedDir, err := h.stageResourceVersion(base, data)
+	urls := make(map[string]bool, len(localSources))
+	for _, source := range localSources {
+		urls[source.URL] = true
+	}
+	dir, ownedDir, err := h.stageResourceFiles(base, data, len(urls) < len(localSources))
 	if err != nil {
 		return nil, resourceError(ctx, "resource_stage", 0, "cache", "stage_create", "file_io", err)
 	}
@@ -934,9 +1024,13 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 	sub.Resources = map[string]subscriptionLocal{}
-	for file, meta := range localSources {
+	ruleSets := make([]subscriptionLocal, len(f.RuleSets))
+	for i := range f.RuleSets {
+		file := fmt.Sprintf("set-%d", i)
+		meta := localSources[file]
 		sum := sha256.Sum256(data[file])
-		sub.Resources[meta.URL] = subscriptionLocal{Path: filepath.Join(dir, file), SHA256: hex.EncodeToString(sum[:]), Updated: meta.Updated, Interval: meta.Interval}
+		ruleSets[i] = subscriptionLocal{Path: filepath.Join(dir, file), SHA256: hex.EncodeToString(sum[:]), Updated: meta.Updated, Interval: meta.Interval}
+		sub.Resources[meta.URL] = ruleSets[i]
 	}
 	if rawBytes := data["source.raw"]; len(rawBytes) > 0 && dir != "" {
 		sum := sha256.Sum256(rawBytes)
@@ -971,11 +1065,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	for _, s := range f.RuleSets {
 		sub.Snapshot.RuleSets = append(sub.Snapshot.RuleSets, rawJSON(s))
 	}
-	var prevFinal string
-	_ = json.Unmarshal(routing["final"], &prevFinal)
-	if prevFinal == "" {
-		prevFinal = "direct"
-	}
+	prevFinal := subscriptionManualFinal(routing)
 	sub.Snapshot.Final = f.Final
 	if dir != "" {
 		snapBytes, _ := json.Marshal(sub.Snapshot)
@@ -1004,11 +1094,11 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	// The snapshot is the remote declaration; selection and field patches are
 	// separate. A new inactive profile cannot change MATCH or any live object.
-	if old == nil {
-		sub.PriorFinal = prevFinal
-	}
-	effective := effectiveSubscription(&sub, kernelRaw)
+	rulesChanged := old != nil && !sameSnapshotRules(old.Snapshot.Rules, sub.Snapshot.Rules)
+	effective := refreshProjection(old, &sub, prior, kernelRaw, rulesChanged)
+	hasManual := subActive(sub) && len(rules) > 0
 	if subActive(sub) {
+		sub.PriorFinal = prevFinal
 		attachSubscription(kernelRaw, effective, insert)
 	}
 	rules = rawArray(rawObject(kernelRaw["routing"]), "rules")
@@ -1101,8 +1191,17 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		sort.Strings(f.Ignored)
 		preview.Changes = append(preview.Changes, "未导入本机/其它非路由字段："+strings.Join(f.Ignored, ", "))
 	}
+	for _, choice := range providerChoices {
+		members, err := kernel.PreviewSourceGroup(candidate.config, choice.name, "", group.Options{})
+		if err != nil || !slices.Contains(members, choice.fixed) {
+			selectionChanged = true
+			preview.Changes = append(preview.Changes, "无法确认组内手动选择的成员仍可用，接纳后可能改用其它成员："+choice.name)
+		}
+	}
 	preview.NeedsConfirmation = old == nil || selectionChanged
-	if old != nil && len(rules) > len(sub.Snapshot.Rules) && !sameSnapshotRules(old.Snapshot.Rules, sub.Snapshot.Rules) {
+	// Count manual rows after detaching the old projection, before hidden
+	// remote rows can cancel them out of a simple length comparison.
+	if rulesChanged && (hasManual || len(rules) > len(sub.Snapshot.Rules)) {
 		preview.NeedsConfirmation = true
 	}
 	// A stable in-place refresh does not change manual precedence. Name remaps,
@@ -1118,7 +1217,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 				preview.NeedsConfirmation = true
 			}
 		}
-		if old.Snapshot.Final != sub.Snapshot.Final {
+		if old.Snapshot.Final != sub.Snapshot.Final || len(old.Snapshot.Rules) > 0 && len(sub.Snapshot.Rules) == 0 {
 			preview.NeedsConfirmation = true
 		}
 	}
@@ -1153,7 +1252,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			userio.RemoveAll(prior.Dir)
 		}
 	}
-	h.fullPending = &subscriptionPending{Token: preview.Token, Base: base.text, Text: text, Dir: ownedDir, ID: id, Format: base.format, Created: time.Now(), Refresh: true}
+	h.fullPending = &subscriptionPending{Token: preview.Token, Base: base.text, Text: text, Dir: ownedDir, ID: id, Format: base.format, Created: time.Now(), Refresh: true, ruleSets: ruleSets}
 	h.fullCandidates[id] = h.fullPending
 	keep = true
 	return preview, nil
@@ -1186,6 +1285,15 @@ func (h *Host) subscriptionCandidateLocked(text string, format DocumentFormat) (
 	}
 	if latest == nil && (matched || h.expiredFullTexts[sha256.Sum256([]byte(text))]) {
 		return nil, fail("candidate_expired", "subscription", "候选已失效，请重新预览")
+	}
+	// Recheck the approved bytes, including reused and inactive versions.
+	// Format validation alone cannot detect a different, still-valid route.
+	if latest != nil {
+		for i, rs := range latest.ruleSets {
+			if b := h.verifiedSubscriptionBytes(rs, 16<<20); len(b) == 0 {
+				return nil, resourceError(context.Background(), "rule_set", i+1, "cache", "cache_verify", "invalid_format", nil)
+			}
+		}
 	}
 	return latest, nil
 }
@@ -1623,6 +1731,15 @@ func (h *Host) readSubscription(raw json.RawMessage) (any, *Error) {
 	return reply, nil
 }
 
+func subscriptionManualFinal(routing map[string]json.RawMessage) string {
+	var final string
+	_ = json.Unmarshal(routing["final"], &final)
+	if final == "" {
+		return "direct"
+	}
+	return final
+}
+
 func snapshotIsEmpty(s fullSnapshot) bool {
 	return len(s.Outbounds) == 0 && len(s.Groups) == 0 && len(s.Rules) == 0 && len(s.RuleSets) == 0 && s.Final == "" && len(s.GeoIP) == 0 && len(s.ASN) == 0
 }
@@ -1688,7 +1805,8 @@ func (h *Host) prepareSubscriptionActivation(s *fullSubscription, current kernel
 	// Resource declarations are cache references, not proof that the content
 	// still exists. Check provenance where available, then parse the actual
 	// dependencies with the same validators as a downloaded preview.
-	for url := range s.Resources {
+	verified := make(map[string]bool, len(s.Resources))
+	for url, local := range s.Resources {
 		limit := int64(16 << 20)
 		if url == subscriptionGeoURL || url == subscriptionASNURL {
 			limit = 64 << 20
@@ -1696,14 +1814,20 @@ func (h *Host) prepareSubscriptionActivation(s *fullSubscription, current kernel
 		if b, _ := h.subscriptionLocalBytes(s, url, limit); len(b) == 0 {
 			return invalid()
 		}
+		verified[local.Path] = true
 	}
 	cfg := kernel.Config{GeoIP: current.GeoIP, ASN: current.ASN, Geosite: current.Geosite}
+	unverified := false
 	for _, raw := range s.Snapshot.RuleSets {
 		var rs kernel.RuleSetConfig
 		if json.Unmarshal(raw, &rs) != nil || rs.Name == "" || rs.Path == "" {
 			return invalid()
 		}
+		unverified = unverified || !verified[rs.Path]
 		cfg.RuleSets = append(cfg.RuleSets, rs)
+	}
+	if unverified && len(s.Resources) > 0 && !h.verifyRuleSetVersion(s, cfg.RuleSets, verified) {
+		return invalid()
 	}
 	if raw := s.Snapshot.GeoIP; len(raw) != 0 {
 		var g kernel.GeoIPConfig

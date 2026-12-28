@@ -137,8 +137,18 @@ func (r *Runtime) writeReply(pkts [][]byte, retry *ringRetry, closed, revoked <-
 		default:
 		}
 		r.lockWrite()
-		if !current() || (guard != nil && !guard.BeginWrite()) {
+		if !current() {
 			r.writeMu.Unlock()
+			return net.ErrClosed
+		}
+		if guard != nil && !guard.BeginWrite() {
+			r.writeMu.Unlock()
+			// A mandatory proof can start between probes. Leave the writer
+			// before waiting, then revalidate both source and mapping for
+			// this same unsent fragment. Never reset the ring budget.
+			if gate, ok := guard.(interface{ WaitWrite() bool }); ok && gate.WaitWrite() {
+				continue
+			}
 			return net.ErrClosed
 		}
 		if active != nil && i == 0 && yields == 0 {

@@ -2,13 +2,167 @@ package anytls
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"testing"
 	"testing/synctest"
 	"time"
 )
+
+// Force each download path separately. The consumer has left the stream's
+// queue, but its write to the client is blocked when the inline upload fails.
+func TestInlineFailureInFlightPSH(t *testing.T) {
+	for _, mode := range []string{"read", "queued", "direct", "partial", "empty_fin", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				raw, peer := net.Pipe()
+				finish := make(chan error, 1)
+				bw := wrapBufferedWriteConn(delayedOpeningConn{raw, finish})
+				s := newSession(&Outbound{}, bw.asNetConn(), bw, nil, nil)
+				s.reserved = 1
+				st := newStream(s, 1)
+				s.streams[1] = st
+				s.start()
+				app, dst := net.Pipe()
+				defer func() {
+					close(finish)
+					app.Close()
+					dst.Close()
+					peer.Close()
+					st.Close()
+					s.wg.Wait()
+				}()
+				upload := make(chan error, 1)
+				go func() { _, err := st.Write([]byte("body")); upload <- err }()
+				if _, err := io.CopyN(io.Discard, peer, headerSize+4); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "direct" || mode == "partial" {
+					go st.WriteTo(dst)
+					synctest.Wait()
+				}
+				frame := appendFrame(nil, cmdPSH, 1, []byte("hello"))
+				switch mode {
+				case "partial":
+					frame = frame[:len(frame)-1]
+				case "empty_fin":
+					frame = appendFrame(nil, cmdFIN, 1, nil)
+				case "refused":
+					frame = appendFrame(nil, cmdSYNACK, 1, []byte("no"))
+				default:
+					frame = appendFrame(frame, cmdFIN, 1, nil)
+				}
+				if _, err := peer.Write(frame); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if mode == "read" {
+					go io.Copy(dst, struct{ io.Reader }{st})
+				} else if mode == "queued" {
+					go st.WriteTo(dst)
+				}
+				synctest.Wait()
+				if st.inBytes != 0 || st.sinkActive != (mode == "direct") || !st.writing {
+					t.Fatalf("unexpected handoff: queue=%d direct=%v upload=%v", st.inBytes, st.sinkActive, st.writing)
+				}
+				finish <- io.ErrClosedPipe
+				err := <-upload
+				want := mode == "read" || mode == "queued" || mode == "direct"
+				if !errors.Is(err, io.ErrClosedPipe) || CanDrainReply(err) != want {
+					t.Fatalf("upload err=%v drain=%v, want %v", err, CanDrainReply(err), want)
+				}
+				if want {
+					var got [5]byte
+					if _, e := io.ReadFull(app, got[:]); e != nil || string(got[:]) != "hello" {
+						t.Fatalf("download: %q %v", got, e)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A fresh DialTCP can return with the opening still flushing. Queue the
+// first application PSH behind it, then fail only after the peer replies.
+func TestQueuedFirstUploadReply(t *testing.T) {
+	psh := appendFrame(nil, cmdPSH, 1, []byte("hello"))
+	fin := appendFrame(nil, cmdFIN, 1, nil)
+	reply := append(psh, fin...)
+	for _, tc := range []struct {
+		name    string
+		reply   []byte
+		cause   error
+		drain   bool
+		readErr error
+	}{
+		{"fin", reply, io.ErrClosedPipe, true, nil},
+		{"psh", psh, io.ErrClosedPipe, true, io.ErrClosedPipe},
+		{"empty_fin", fin, io.ErrClosedPipe, false, nil},
+		{"partial", psh[:len(psh)-1], io.ErrClosedPipe, false, nil},
+		{"silent", nil, io.ErrClosedPipe, false, nil},
+		{"cancel", reply, context.Canceled, false, nil},
+		{"close", reply, net.ErrClosed, false, nil},
+		{"deadline", reply, os.ErrDeadlineExceeded, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				raw, peer := net.Pipe()
+				finish := make(chan error, 1)
+				bw := wrapBufferedWriteConn(delayedOpeningConn{raw, finish})
+				s := newSession(&Outbound{}, bw.asNetConn(), bw, nil, nil)
+				s.reserved = 1
+				st, opening, err := s.openStream([]byte("target"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.start()
+				defer func() { close(finish); peer.Close(); st.Close(); s.wg.Wait() }()
+				readWire := func(want []byte) {
+					t.Helper()
+					got := make([]byte, len(want))
+					if _, e := io.ReadFull(peer, got); e != nil || !bytes.Equal(got, want) {
+						t.Fatalf("wire=%x err=%v, want %x", got, e, want)
+					}
+				}
+				readWire(opening.wire)
+				var n int
+				var writeErr error
+				go func() { n, writeErr = st.Write([]byte("first")) }()
+				synctest.Wait()
+				if len(s.queue) != 1 || s.queue[0] != &st.wreq {
+					t.Fatal("first upload not queued behind opening")
+				}
+				finish <- nil
+				readWire(appendFrame(nil, cmdPSH, st.id, []byte("first")))
+				if tc.reply != nil {
+					if _, err := peer.Write(tc.reply); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+				}
+				switch tc.cause {
+				case net.ErrClosed:
+					st.Close()
+				case os.ErrDeadlineExceeded:
+					st.SetWriteDeadline(time.Now())
+				}
+				finish <- tc.cause
+				synctest.Wait()
+				if n != 0 || !errors.Is(writeErr, tc.cause) || CanDrainReply(writeErr) != tc.drain {
+					t.Fatalf("Write=%d, %v drain=%v; want 0, %v drain=%v", n, writeErr, CanDrainReply(writeErr), tc.cause, tc.drain)
+				}
+				if tc.drain {
+					if got, e := io.ReadAll(st); string(got) != "hello" || !errors.Is(e, tc.readErr) {
+						t.Fatalf("reply=%q err=%v, want hello and %v", got, e, tc.readErr)
+					}
+				}
+			})
+		})
+	}
+}
 
 func TestWriteToDuringSplitFrame(t *testing.T) {
 	for _, end := range []string{"fin", "deadline", "close"} {

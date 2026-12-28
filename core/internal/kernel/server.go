@@ -507,9 +507,14 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 	s.counters.Dials.Add(1)
 	defer func() { s.dialSlots.release(); s.counters.Dials.Add(-1) }()
 	f := flowOf(parent)
-	if !s.networkPolicy() && !outbound.PublicTargetOnly(ctx) {
-		// override_destination: an IP target becomes the sniffed domain.
+	fast := !s.networkPolicy() && !outbound.PublicTargetOnly(ctx)
+	if fast {
+		// Preserve override_destination, but net.Dialer cannot apply Kat's
+		// hosts or split DNS even when the default resolver is system.
 		a = sniffTarget(parent, a)
+		fast = !s.dns.overridesSystemName(a.Host)
+	}
+	if fast {
 		f.route(0, []string{"direct"})
 		dialStart := time.Now()
 		c, e := s.directDialer().DialContext(ctx, "tcp", a.String())
@@ -538,6 +543,7 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 		if origIP, err := netip.ParseAddr(orig.Host); err == nil && !origIP.Unmap().IsLoopback() && host != origIP.Unmap().String() {
 			proxyCtx = withSniffOrigTarget(parent, host, outbound.Addr{Host: origIP.Unmap().String(), Port: a.Port})
 		}
+		proxyCtx = withDirectLeafCandidates(proxyCtx, host, d)
 		return s.dialProxy(proxyCtx, start, d.Outbound, host, a.Port)
 	}
 	if !outbound.PublicTargetCandidatesOK(ctx, d.Candidates) {
@@ -557,7 +563,13 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 		return nil, errBlocked
 	}
 	dialStart := time.Now()
-	c, ip, e := direct.DialCandidates(ctx, allowed, a.Port, s.plainDialer().DialContext, nil, nil)
+	// Use the same complete socket admission as the built-in direct hop.
+	// Control alone cannot register a connection for later revocation.
+	dial := s.plainDialer().DialContext
+	if eg := s.cfg.clientEgress; eg != nil && eg.DialContext != nil {
+		dial = eg.DialContext
+	}
+	c, ip, e := direct.DialCandidates(ctx, allowed, a.Port, dial, nil, nil)
 	if e == nil {
 		f.setDialMs(nonNegMS(time.Since(dialStart)))
 		f.dialIPs(d.Candidates, ip)

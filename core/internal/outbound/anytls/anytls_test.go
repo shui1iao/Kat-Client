@@ -318,21 +318,92 @@ func TestTLSModesAgainstSelfSigned(t *testing.T) {
 
 func TestWrongPasswordFailsFast(t *testing.T) {
 	cert, ks := katFixture(t)
-	o := newTestOutbound(t, baseOptions(ks.addr, "wrong-password", &outbound.TLSOptions{PinSHA256: cert.pin}), &countingDialer{})
-	start := time.Now()
-	_, e := o.DialTCP(ctxTimeout(t, 5*time.Second), tcpEchoServer(t))
-	if e == nil {
-		t.Fatal("wrong password accepted")
+	const wrong = "wrong-password"
+	tcp, accepted := countedTCPEchoServer(t)
+	udp, received := countedUDPEchoServer(t, "echo:")
+	o := newTestOutbound(t, baseOptions(ks.addr, wrong, &outbound.TLSOptions{PinSHA256: cert.pin}), &countingDialer{})
+	probe := []byte("auth probe")
+	checkError := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil {
+			return
+		}
+		if strings.Contains(err.Error(), wrong) || strings.Contains(err.Error(), testPassword) {
+			t.Fatal("error leaks password")
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("timeout is not an authentication rejection")
+		}
 	}
-	if el := time.Since(start); el > 4*time.Second {
-		t.Fatalf("wrong password took %v", el)
+	// A fresh stream can be returned before authentication completes. Even
+	// if the first local write succeeds, no payload may pass either way.
+	checkRejected := func(t *testing.T, start time.Time, n int, err error) {
+		t.Helper()
+		checkError(t, err)
+		if n != 0 || err == nil {
+			t.Fatalf("wrong password accepted: read %d bytes, err=%v", n, err)
+		}
+		var se *sessionError
+		if !errors.As(err, &se) {
+			t.Fatalf("expected server session rejection, not a setup error: %v", err)
+		}
+		if el := time.Since(start); el > 4*time.Second {
+			t.Fatalf("wrong password took %v", el)
+		}
+		t.Logf("wrong password rejected in %v: %v", time.Since(start).Round(time.Millisecond), err)
+		waitIdle(t, o, 0)
 	}
-	if strings.Contains(e.Error(), "wrong-password") || strings.Contains(e.Error(), testPassword) {
-		t.Fatal("error leaks password")
+	t.Run("TCP", func(t *testing.T) {
+		start := time.Now()
+		c, err := o.DialTCP(ctxTimeout(t, 5*time.Second), tcp)
+		var n int
+		if err == nil {
+			defer c.Close()
+			c.SetDeadline(start.Add(5 * time.Second))
+			written, we := c.Write(probe)
+			checkError(t, we)
+			t.Logf("TCP probe: local write=%d, err=%v", written, we)
+			n, err = c.Read(make([]byte, 64))
+		}
+		checkRejected(t, start, n, err)
+	})
+	t.Run("UoT", func(t *testing.T) {
+		start := time.Now()
+		pc, err := o.ListenPacket(ctxTimeout(t, 5*time.Second))
+		var n int
+		if err == nil {
+			defer pc.Close()
+			pc.SetWriteDeadline(start.Add(5 * time.Second))
+			pc.SetReadDeadline(start.Add(5 * time.Second))
+			written, we := pc.WriteTo(probe, udp)
+			checkError(t, we)
+			t.Logf("UoT probe: local write=%d, err=%v", written, we)
+			n, _, err = pc.ReadFrom(make([]byte, 64))
+		}
+		checkRejected(t, start, n, err)
+	})
+	if accepted.Load() != 0 || received.Load() != 0 {
+		t.Fatal("unauthenticated traffic reached an echo server")
 	}
-	t.Logf("wrong password rejected in %v: %v", time.Since(start).Round(time.Millisecond), e)
-	if _, e = o.ListenPacket(ctxTimeout(t, 5*time.Second)); e == nil {
-		t.Fatal("UoT with wrong password accepted")
+	// Positive control on the same server, certificate and destinations.
+	good := newTestOutbound(t, baseOptions(ks.addr, testPassword, &outbound.TLSOptions{PinSHA256: cert.pin}), &countingDialer{})
+	c, err := good.DialTCP(ctxTimeout(t, 5*time.Second), tcp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = echoRoundTrip(c, probe); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	waitIdle(t, good, 1)
+	pc, err := good.ListenPacket(ctxTimeout(t, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	udpRoundTrip(t, pc, udp, probe, "echo:")
+	if accepted.Load() != 1 || received.Load() != 1 {
+		t.Fatalf("echo traffic: TCP accepts=%d UDP packets=%d, want 1/1", accepted.Load(), received.Load())
 	}
 }
 
@@ -793,6 +864,10 @@ func TestDeadIdleSessionsSkipped(t *testing.T) {
 		conns = append(conns, c)
 	}
 	for _, c := range conns {
+		// Confirm each opening before returning its carrier to the pool.
+		if e := echoRoundTrip(c, []byte("before idle")); e != nil {
+			t.Fatal(e)
+		}
 		c.Close()
 	}
 	waitIdle(t, o, 3)
@@ -805,9 +880,10 @@ func TestDeadIdleSessionsSkipped(t *testing.T) {
 		t.Fatal(e)
 	}
 	c.Close()
-	if n := o.sessionsCreated.Load(); n != 4 {
-		t.Fatalf("sessions created %d, want 4", n)
+	if n, d := o.sessionsCreated.Load(), under.n.Load(); n != 4 || d != 4 {
+		t.Fatalf("sessions created %d, dials %d, want 4/4", n, d)
 	}
+	waitIdle(t, o, 1)
 }
 
 type discardDeadlineConn struct{}

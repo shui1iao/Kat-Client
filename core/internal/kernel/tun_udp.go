@@ -26,15 +26,18 @@ type tunNATKey struct {
 	binding string
 }
 type tunUDPState struct {
-	a        *udpAssociation
-	c        net.Conn
-	t        tunstack.Flow
-	owner    procattr.Identity
-	refresh  procattr.UDPRefreshGate
-	dnsBusy  atomic.Bool
-	mu       sync.Mutex
-	sessions map[tunNATKey]*tunNATSession
-	pcWG     sync.WaitGroup
+	a             *udpAssociation
+	c             net.Conn
+	t             tunstack.Flow
+	owner         procattr.Identity
+	refresh       procattr.UDPRefreshGate
+	replyDeadline func(netip.AddrPort, procattr.Identity) time.Time // Windows tuple cache only
+	ownerUntil    time.Time                                         // written under both mu and proofMu; either suffices for reads
+	dnsBusy       atomic.Bool
+	mu            sync.Mutex
+	proofMu       sync.RWMutex // only owner proofs fence device submissions, not table lookups
+	sessions      map[tunNATKey]*tunNATSession
+	pcWG          sync.WaitGroup
 }
 type tunNATSession struct {
 	u           *tunUDPState
@@ -50,10 +53,11 @@ type tunNATSession struct {
 	metaShared  bool
 	metaPeer    netip.AddrPort
 	metaUnvis   bool
-	last        atomic.Int64
+	last        udpActivity
 	closed      atomic.Bool
 	closeOnce   sync.Once
 	replyMu     sync.Mutex // serializes revocation with one non-waiting device submission
+	ownerLocked bool       // under replyMu, from a successful BeginWrite to EndWrite
 	revoked     chan struct{}
 	sendMu      sync.Mutex // terminal record waits for the one sender's accounting
 	endCode     string     // routeMu protects the first failure; later success cannot erase it
@@ -114,6 +118,9 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 	ctx, cancel := context.WithCancel(ctx)
 	a := &udpAssociation{server: s, ctx: ctx, cancel: cancel, source: t.Source.Addr(), queue: make(chan queuedPacket, s.cfg.Limits.UDPQueue)}
 	u := &tunUDPState{a: a, c: c, t: t, sessions: map[tunNATKey]*tunNATSession{}}
+	if runtime.GOOS == "windows" {
+		u.replyDeadline = procattr.UDPReplyDeadline
+	}
 	a.tunSend = u.send
 	maxActivity(a)
 	// Only this sender can create sessions. Cancellation interrupts ingress;
@@ -135,7 +142,7 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 		idle := s.cfg.Limits.UDPIdle.value()
 		b := make([]byte, 65535)
 		for {
-			deadline := time.Unix(0, a.activity.Load()).Add(idle)
+			deadline := a.activity.deadline(idle)
 			if u.dnsBusy.Load() || len(a.queue) > 0 {
 				deadline = time.Now().Add(idle)
 			}
@@ -150,7 +157,7 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 				dst = t.Destination
 			}
 			if e != nil {
-				if timeoutError(e) && (time.Since(time.Unix(0, a.activity.Load())) < idle || u.dnsBusy.Load() || len(a.queue) > 0) && ctx.Err() == nil {
+				if timeoutError(e) && (a.activity.active(idle) || u.dnsBusy.Load() || len(a.queue) > 0) && ctx.Err() == nil {
 					continue
 				}
 				reader <- e
@@ -206,10 +213,40 @@ func (v *tunNATSession) BeginWrite() bool {
 		v.replyMu.Unlock()
 		return false
 	}
+	// Admission preceded encoding and possibly a ring wait. Recheck at
+	// every probe, including retries and later fragments. Never wait for
+	// a proof under the device writer: revocation takes proofMu first.
+	if v.u != nil {
+		v.ownerLocked = v.u.proofMu.TryRLock()
+		if v.ownerLocked && !v.u.proofLive() {
+			v.EndWrite()
+			return false
+		}
+		if !v.ownerLocked && !v.u.refresh.PermitReply() {
+			v.replyMu.Unlock()
+			return false
+		}
+	}
 	return true
 }
 
-func (v *tunNATSession) EndWrite() { v.replyMu.Unlock() }
+// WaitWrite runs only after a refused probe, outside the device writer.
+// Completion of the bounded owner proof is not itself a grant: re-run
+// BeginWrite on every attempt, even if the previous owner was unchanged.
+func (v *tunNATSession) WaitWrite() bool {
+	if v.closed.Load() || v.u == nil {
+		return false
+	}
+	return v.replyCurrent()
+}
+
+func (v *tunNATSession) EndWrite() {
+	if v.ownerLocked {
+		v.u.proofMu.RUnlock()
+		v.ownerLocked = false
+	}
+	v.replyMu.Unlock()
+}
 
 func (v *tunNATSession) revoke() bool {
 	v.replyMu.Lock()
@@ -245,12 +282,29 @@ func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) {
 	// may overlap a live positive only until lookup closes its refresh gate.
 	// Mark revoked mappings before releasing readers; never close/join under mu.
 	u.mu.Lock()
+	u.proofMu.Lock()
 	old, id := u.owner, lookup()
 	u.owner = id
-	if old.Status == "" || old.Status == id.Status && old.PID == id.PID && old.Stamp == id.Stamp {
+	if u.replyDeadline != nil {
+		u.ownerUntil = u.replyDeadline(u.t.Source, id)
+	}
+	if old.Status == "" || sameUDPOwner(old, id) {
+		u.proofMu.Unlock()
 		u.mu.Unlock()
 		return
 	}
+	u.retireLocked(id)
+	u.proofMu.Unlock()
+	u.mu.Unlock()
+	u.closePC()
+	u.pcWG.Wait() // called by the only session creator, never its readers
+}
+
+func sameUDPOwner(old, id procattr.Identity) bool {
+	return old.Status == id.Status && old.PID == id.PID && old.Stamp == id.Stamp
+}
+
+func (u *tunUDPState) retireLocked(id procattr.Identity) {
 	flowstats.OwnerChange.Add(1)
 	revoked := id
 	if id.Status == "known" {
@@ -262,10 +316,8 @@ func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) {
 		}
 		v.f.tunIdentity(revoked)
 	}
-	u.mu.Unlock()
-	u.closePC()
-	u.pcWG.Wait() // called by the only session creator, never its readers
 }
+
 func (v *tunNATSession) failure(target Address, code string, e error) {
 	v.routeMu.Lock()
 	if v.endCode == "" {
@@ -284,6 +336,13 @@ func (u *tunUDPState) packetContext(ctx context.Context, p packet) context.Conte
 	t := u.t
 	if ip, e := netip.ParseAddr(p.target.Host); e == nil {
 		t.Destination = netip.AddrPortFrom(ip.Unmap(), p.target.Port)
+		// A TUN sourceConn retains the first destination as its LocalAddr.
+		// Project this datagram's original tuple, not a sniffed target, into in_port.
+		if im := inboundMetaOf(ctx); im != nil && im.typ == "tun" && im.local != t.Destination {
+			m := *im
+			m.local, m.port = t.Destination, t.Destination.Port()
+			ctx = context.WithValue(ctx, inMetaKey{}, &m)
+		}
 	}
 	ctx = context.WithValue(ctx, tunFlowKey{}, t)
 	return context.WithValue(withOriginalTarget(ctx, p.target), packetProcessKey{}, &packetProcess{})
@@ -335,11 +394,28 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 	defer func() {
 		maxActivity(a)
 		if idle > 0 {
-			_ = u.c.SetReadDeadline(time.Unix(0, a.activity.Load()).Add(idle))
+			_ = u.c.SetReadDeadline(a.activity.deadline(idle))
 		}
 		u.dnsBusy.Store(false)
 	}()
 	ctx = u.packetContext(ctx, p)
+	// Even an unknown owner can have a live mapping. Fence its replies
+	// before querying, including when the next occupant sends only DNS.
+	u.checkOwner(func() procattr.Identity {
+		if p.target.Port == 53 && len(u.sessions) == 0 {
+			return u.owner // DNS alone never creates an outbound mapping
+		}
+		if runtime.GOOS == "windows" && u.owner.Status == "known" {
+			for _, v := range u.sessions {
+				if !v.closed.Load() {
+					proof := ctx.Value(packetProcessKey{}).(*packetProcess)
+					proof.activeUDP, proof.refresh = u.owner.UDPContinuity(), &u.refresh
+					break
+				}
+			}
+		}
+		return processIdentity(ctx, "udp", p.target)()
+	})
 	if p.target.Port == 53 {
 		// One real query is one DNS activity/record. No empty association row.
 		f, fctx := s.newFlow(ctx, "udp", Address{})
@@ -353,21 +429,6 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 			f.end("ok")
 		}
 		return
-	}
-	lookup := processIdentity(ctx, "udp", p.target)
-	if runtime.GOOS != "windows" || u.owner.Status != "known" {
-		u.identity(lookup())
-	} else {
-		u.checkOwner(func() procattr.Identity {
-			for _, v := range u.sessions {
-				if !v.closed.Load() {
-					proof := ctx.Value(packetProcessKey{}).(*packetProcess)
-					proof.activeUDP, proof.refresh = u.owner.UDPContinuity(), &u.refresh
-					break
-				}
-			}
-			return lookup()
-		})
 	}
 	candidates, name, host, rule, e := s.routeUDP(ctx, p.target, a.source)
 	if e != nil {
@@ -599,14 +660,7 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 	}()
 	return v, nil
 }
-func (v *tunNATSession) touch() {
-	now := time.Now().UnixNano()
-	for old := v.last.Load(); now > old; old = v.last.Load() {
-		if v.last.CompareAndSwap(old, now) {
-			break
-		}
-	}
-}
+func (v *tunNATSession) touch()    { v.last.touch(time.Now()) }
 func (v *tunNATSession) metadata() { v.metadataForce(false) }
 
 func (v *tunNATSession) metadataForce(force bool) {
@@ -648,15 +702,55 @@ func (v *tunNATSession) metadataForce(force bool) {
 	v.f.mu.Unlock()
 }
 
+func (u *tunUDPState) proofLive() bool {
+	if u.replyDeadline == nil {
+		return true
+	}
+	now := time.Now()
+	return now.Before(u.ownerUntil) && now.UnixNano() < u.ownerUntil.UnixNano()
+}
+
 // Only an early scan of this source's still-live positive can bypass the
-// sender. Expiry, contrary evidence and all mandatory lookups take the fence.
+// sender. Downlink traffic can keep a mapping alive indefinitely even if
+// the new local occupant never sends. Reprove expiry outside the writer.
 func (v *tunNATSession) replyCurrent() bool {
-	if v.u.refresh.PermitReply() {
+	u := v.u
+	if u.refresh.PermitReply() {
 		return !v.closed.Load()
 	}
-	v.u.mu.Lock()
-	defer v.u.mu.Unlock()
-	return !v.closed.Load()
+	u.mu.Lock()
+	if v.closed.Load() || u.proofLive() {
+		u.mu.Unlock()
+		return !v.closed.Load()
+	}
+	u.proofMu.Lock()
+	// Only the original trusted tuple is evidence. An EIF peer cannot
+	// supply an owner, and a reply never changes the sender's rule identity.
+	q := procattr.Query{Network: "udp", Source: u.t.Source, Destination: u.t.Destination, Target: u.t.Destination, ActiveUDP: u.owner.UDPContinuity()}
+	id := lookupTUNApplication(u.a.ctx, q)
+	if sameUDPOwner(u.owner, id) {
+		u.ownerUntil = u.replyDeadline(q.Source, id)
+		// An ordinary owner-match miss has its own bounded cache lifetime.
+		// A busy/late lookup can also return unknown/0/0 but grants none.
+		if u.proofLive() {
+			u.proofMu.Unlock()
+			u.mu.Unlock()
+			return !v.closed.Load()
+		}
+	}
+	u.retireLocked(id)
+	// A reader cannot join itself. Close exactly the retired snapshot,
+	// not mappings a later sender may register once mu is released.
+	retired := make([]*tunNATSession, 0, len(u.sessions))
+	for _, s := range u.sessions {
+		retired = append(retired, s)
+	}
+	u.proofMu.Unlock()
+	u.mu.Unlock()
+	for _, s := range retired {
+		s.close()
+	}
+	return false
 }
 
 func (v *tunNATSession) read() string {
@@ -666,7 +760,7 @@ func (v *tunNATSession) read() string {
 	b := make([]byte, 65535)
 	var armedDeadline time.Time
 	for {
-		targetDeadline := time.Unix(0, v.last.Load()).Add(idle)
+		targetDeadline := v.last.deadline(idle)
 		if armedDeadline.IsZero() || targetDeadline.Sub(armedDeadline) > idle/4 || time.Until(armedDeadline) < idle/4 {
 			armedDeadline = targetDeadline
 			_ = v.pc.SetReadDeadline(armedDeadline)
@@ -676,7 +770,7 @@ func (v *tunNATSession) read() string {
 			if timeoutError(e) {
 				// Expiry cannot race an in-flight send or its activity refresh.
 				v.sendMu.Lock()
-				active := time.Since(time.Unix(0, v.last.Load())) < idle && !v.closed.Load() && a.ctx.Err() == nil
+				active := v.last.active(idle) && !v.closed.Load() && a.ctx.Err() == nil
 				if !active {
 					v.close()
 				}

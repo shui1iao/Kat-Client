@@ -58,6 +58,34 @@ func ephemeralPort(key string) bool {
 	return e == nil && port == "0"
 }
 
+// OwnsListener checks the live binding, not the generation's original
+// addresses: a failed same-port swap can leave the generation without a socket.
+func (s *Server) OwnsListener(listen string) bool {
+	s.bindMu.RLock()
+	defer s.bindMu.RUnlock()
+	e := s.tcpEntries[listenKey(listen)]
+	return e != nil && !e.closed.Load()
+}
+
+// DialClientSOCKS pins the owned listener until the mixed bridge's loopback
+// connect completes. Never forward to a new owner of a displaced socket.
+func (s *Server) DialClientSOCKS(ctx context.Context, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" {
+		return nil, net.ErrClosed
+	}
+	s.bindMu.RLock()
+	defer s.bindMu.RUnlock()
+	e := s.tcpEntries[addr]
+	if e == nil {
+		e = s.tcpEntries["0.0.0.0:"+port]
+	}
+	if e == nil || e.closed.Load() {
+		return nil, net.ErrClosed
+	}
+	return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
+}
+
 // refEntry returns the generation bound to e with one reference taken, or
 // nil when e no longer accepts.
 func (k *core) refEntry(e *tcpEntry) (*Server, int) {
@@ -380,59 +408,44 @@ func logSinkChanged(a, b *LogOptions) bool {
 func (k *core) commit(g *Server, p *plan) error { return k.commitContext(context.Background(), g, p) }
 func (k *core) commitContext(caller context.Context, g *Server, p *plan) (err error) {
 	// Commit consumes the prepared candidate, even if admission is canceled.
+	var displaced []*tcpEntry
 	defer func() {
 		if err != nil {
-			p.abort()
+			p.abort() // Close every candidate socket before restoring any old address.
+			for _, old := range displaced {
+				if e := k.restoreListener(old); e != nil {
+					err = &prepareError{"bind_tcp", errors.Join(err, fmt.Errorf("restore %s: %w", old.key, e))}
+				}
+			}
 			g.closeGenerationResources()
 		}
 	}()
-	// Commit admission is the linearization point: state.install is the first
-	// fallible publication (it restores itself on failure). No cancellation
-	// checks after admission: complete the generation and acknowledge success.
+	// No cancellation checks after admission: either finish or roll back.
 	if e := caller.Err(); e != nil {
 		return e
 	}
-	// The last fallible operations happen before any generation/binding changes.
+	// Complete every same-port host swap before publishing any state file.
+	for newKey, spec := range p.rebindTCP {
+		if old := k.tcpEntries[spec.oldKey]; old != nil {
+			k.bindMu.Lock()
+			old.closed.Store(true)
+			delete(k.tcpEntries, spec.oldKey)
+			k.bindMu.Unlock()
+			_ = old.ln.Close()
+			<-old.done
+			displaced = append(displaced, old)
+		}
+		ln, e := net.Listen("tcp", spec.newListen)
+		if e != nil {
+			return &prepareError{"bind_tcp", e}
+		}
+		p.newTCP[newKey] = ln
+	}
+	// Last fallible operation. install undoes its own partial renames.
 	if p.state != nil {
 		if e := p.state.install(); e != nil {
 			return &prepareError{"stats", e}
 		}
-	}
-
-	// Execute deferred same-port host swaps (e.g. 127.0.0.1:P <-> 0.0.0.0:P)
-	// before mutating the active generation so any bind failure can cleanly roll back.
-	for newKey, spec := range p.rebindTCP {
-		old := k.tcpEntries[spec.oldKey]
-		if old == nil {
-			ln, err := net.Listen("tcp", spec.newListen)
-			if err != nil {
-				return &prepareError{"bind_tcp", err}
-			}
-			p.newTCP[newKey] = ln
-			continue
-		}
-		oldBind := old.bind.Load()
-		old.closed.Store(true)
-		_ = old.ln.Close()
-		<-old.done
-		ln, err := net.Listen("tcp", spec.newListen)
-		if err != nil {
-			// Best-effort restore previous listener before returning error.
-			if restoredLn, rerr := net.Listen("tcp", spec.oldKey); rerr == nil {
-				restored := &tcpEntry{key: spec.oldKey, ln: restoredLn, done: make(chan struct{})}
-				restored.bind.Store(oldBind)
-				k.bindMu.Lock()
-				k.tcpEntries[spec.oldKey] = restored
-				k.bindMu.Unlock()
-				k.accepts.Add(1)
-				go k.acceptLoop(restored)
-			}
-			return &prepareError{"bind_tcp", err}
-		}
-		k.bindMu.Lock()
-		delete(k.tcpEntries, spec.oldKey)
-		k.bindMu.Unlock()
-		p.newTCP[newKey] = ln
 	}
 
 	prev := k.gen.Load()
@@ -511,6 +524,26 @@ func (k *core) commitContext(caller context.Context, g *Server, p *plan) (err er
 	if prev != nil {
 		prev.supersede()
 	}
+	return nil
+}
+
+// restoreListener runs under reloadMu. If another process took the address,
+// leave the key absent so a later reload cannot reuse a closed listener.
+func (k *core) restoreListener(old *tcpEntry) error {
+	ln, err := net.Listen("tcp", old.key)
+	if err != nil {
+		return err
+	}
+	e := &tcpEntry{key: old.key, ln: ln, done: make(chan struct{})}
+	e.bind.Store(old.bind.Load())
+	if old.tfo {
+		e.tfo = setListenerTFO(ln, true) == nil
+	}
+	k.bindMu.Lock()
+	k.tcpEntries[e.key] = e
+	k.bindMu.Unlock()
+	k.accepts.Add(1)
+	go k.acceptLoop(e)
 	return nil
 }
 

@@ -84,15 +84,102 @@ class Regression(unittest.TestCase):
         self.assertIn('installed_size_kib(root,runtime)?',arp)
         self.assertIn('"DisplayIcon","EstimatedSize"',arp)
         self.assertIn('super::installed_app::register(&self.root,&self.runtime)?',install)
-        self.assertIn('super::installed_app::unregister()?',install)
-        self.assertIn('fnunregister()->Result<()>{restore(&Snapshot(None))}',re.sub(r'\s+', '', arp))
-        self.assertIn('super::installed_app::restore(&apps)',install)
+        self.assertIn('super::update_install::uninstall_tx::run(',install)
+        tx=re.sub(r'\s+', '', (S/'src/windows/uninstall_tx.rs').read_text())
+        native=re.sub(r'\s+', '', (S/'src/windows/uninstall_native.rs').read_text())
+        self.assertIn('installed_app::snapshot(root)?',native)
+        self.assertIn('(APPS,j.apps.is_some())',native)
+        self.assertIn('RegDeleteKeyTransactedW(HKEY_LOCAL_MACHINE',native)
+        self.assertIn('RollbackTransaction(',native)
+        self.assertIn('CommitTransaction(',native)
+        self.assertLess(tx.index('stage_registry(&j)?'),tx.index('delete_service(s)?'))
+        self.assertLess(tx.index('delete_service(s)?'),tx.index('commit_registry(tx)?'))
         self.assertNotIn('WriteRegStr',script) # no duplicate/elevated NSIS authority
     def test_05_no_move_and_normal_token_checks_remain(self):
         self.assertIn('crate::install_location::select(p.to_str(),r)?',bridge)
         self.assertLess(bridge.index('crate::install_location::select('),bridge.index('service_client::setup_elevate('))
         self.assertIn('identity::require_normal_user()?',bridge)
         self.assertIn('RequestExecutionLevel user',script)
+    def test_09_probe_offer_is_exclusive_to_incomplete_legacy_discovery(self):
+        probe=bridge.split('if args == ["--setup-probe"] {',1)[1].split('if recover {',1)[0]
+        self.assertRegex(probe,r'install_location::discover\(\)\.inspect_err\(\|e\|\s*\{\s*offer_recovery = e.code == "INSTALL_DISCOVERY";\s*\}\)\?;')
+        self.assertEqual(bridge.count('offer_recovery = '),2) # initial false + discover errors only
+        self.assertIn('let mut offer_recovery = false;',bridge)
+        self.assertIn('Err(_) if offer_recovery => return Some(PROBE_RECOVERY_OFFER)',bridge)
+        self.assertIn('Some(p) => ("update", p)',probe)
+        self.assertIn('None => ("new", install_location::default_root()?)',probe)
+        self.assertNotRegex(probe,r'begin_gate|service_client::|installed_handoff::|prepare_with_desktop')
+    def test_10_only_explicit_interactive_yes_runs_one_terminal_recovery(self):
+        defs=dict(re.findall(r'^!define (\w+) (\d+)$',script,re.M))
+        offer=defs['PROBE_RECOVERY_OFFER'];done=defs['SETUP_RECOVERED_ONLY']
+        self.assertIn(f'const PROBE_RECOVERY_OFFER: i32 = {offer};',bridge)
+        self.assertEqual(len({'0','1','2',offer,done}),5)
+        gui=script.split('Function SetupGUIInit',1)[1].split('FunctionEnd',1)[0]
+        body=gui.split('--setup-probe\' $Result',1)[1].split('probe_result_ok:',1)[0]
+        self.assertEqual(script.count('--setup-recover'),1)
+        self.assertIn('MB_YESNO|MB_DEFBUTTON2',body)
+        self.assertIn('/SD IDNO IDYES recover_only',body)
+        self.assertIn('仅尝试恢复上次中断的操作',body)
+        self.assertIn('请重新运行安装程序',body)
+        self.assertNotRegex(body,r'Finish|--setup-(install|shortcuts|run)|\$INSTDIR|\$ProbeRoot')
+        # Follow the actual guard and quit instructions, stopping at the normal state reader.
+        lines=[line.strip() for line in body.splitlines() if line.strip() and not line.strip().startswith(';')]
+        def route(probe, silent=False, update=False, yes=False, recovery='0'):
+            pc=0;result=probe;events=[];status=None
+            for _ in range(len(lines)+1):
+                line=lines[pc];pc+=1;op,*args=line.split();jump='0'
+                if op=='IfErrors' and result is None:jump=args[0]
+                elif op=='IfSilent' and silent:jump=args[0]
+                elif op=='StrCmp':
+                    a,b,equal,*different=args
+                    value={'$Result':result,'$AppUpdate':str(int(update))}[a]
+                    jump=equal if value==defs.get(b[2:-1],b) else (different or ['0'])[0]
+                elif op=='MessageBox' and 'MB_YESNO' in line:
+                    events.append('prompt')
+                    if yes:jump=args[-1]
+                elif op=='MessageBox':events.append('notice')
+                elif op=='ExecWait':
+                    self.assertEqual(line,r'''ExecWait '"$PLUGINSDIR\payload\kat-desktop.exe" --setup-recover' $Result''')
+                    events.append('recover');result=recovery
+                elif op=='Call':self.assertEqual(args,['ShowBridgeFeedback']);events.append('error')
+                elif op=='SetErrorLevel':status=defs.get(args[0][2:-1],args[0])
+                elif op=='Quit':return events,status
+                elif not (op.endswith(':') or op in ['IfErrors','IfSilent','ClearErrors','StrCpy']):self.fail(line)
+                if jump in ('probe_result_ok','probe_read_error'):return events,jump
+                if jump!='0':pc=lines.index(jump+':')
+            self.fail('unexpected loop')
+        self.assertEqual(route('0'),([], 'probe_result_ok'))
+        self.assertEqual(route(None),([], 'probe_read_error'))
+        for failure in ['1','2','999']:
+            self.assertEqual(route(failure,yes=True),(['error'],'1'))
+        for silent,update in [(True,False),(True,True),(False,True)]:
+            self.assertEqual(route(offer,silent,update,yes=True),(['error'],'1'))
+        self.assertEqual(route(offer),(['prompt'],'1'))
+        for failure in [None,'1','2','999']:
+            self.assertEqual(route(offer,yes=True,recovery=failure),(['prompt','recover','error'],'2'))
+        self.assertEqual(route(offer,yes=True),(['prompt','recover','notice'],done))
+    def test_11_recovery_uses_fixed_helper_and_report_without_handoff(self):
+        self.assertIn('let recover = args == ["--setup-recover"];',bridge)
+        self.assertLess(bridge.index('identity::require_normal_user()?'),bridge.index('if recover {'))
+        self.assertRegex(bridge,r'if recover \{\s*let _session = super::update_handoff::Session::begin_gate\(\)\?;\s*let result = service_client::setup_recover\(\);')
+        recovery=bridge.split('if recover {',1)[1].split('return result;',1)[0]
+        self.assertIn('e.code == "UPDATE_RECOVERY_COMPLETED"',recovery)
+        self.assertIn('e.message.strip_prefix("removed:")',recovery)
+        self.assertIn('shortcuts::after_removal(None, Some(receipt))',recovery)
+        self.assertNotRegex(recovery,r'prepare_with_desktop|setup_elevate|installed_handoff')
+        client=(S/'src/windows/service_client.rs').read_text()
+        self.assertIn('InstallerRequest::SetupRecover => (true, "--setup-recover", None)',client)
+        self.assertIn('.join("kat-install-helper.exe")',client)
+        self.assertIn('"{} --gui {} --stamp {}{}"',client)
+        direct=client.split('pub fn setup_recover()',1)[1].split('#[cfg(test)]',1)[0]
+        self.assertIn('elevate_inner(InstallerRequest::SetupRecover)',direct)
+        self.assertIn('spawn_elevated_installer(request,&report_path)?',direct)
+        self.assertIn('finish_elevated_installer(p,&report_path)',direct)
+        self.assertNotRegex(direct,r'handoff|run_bridge_elevation|BridgeListener')
+        helper=(S/'src/bin/install-helper.rs').read_text()
+        call=helper.index('InstallHelperCli::SetupRecover { .. } => installer::recover_setup(pid, stamp)')
+        self.assertLess(helper.index('UserResultWriter::capture(pid, stamp)'),call)
+        self.assertLess(call,helper.index('report_exit(&result, writer.write('))
 def compile_runner():
     E.mkdir(exist_ok=True);(E/'analysis').mkdir(exist_ok=True);(E/'bin').mkdir(exist_ok=True)
     block=script[script.index(' FileReadUTF16LE $0 $Existing'):script.index(' StrCmp $INSTDIR "" probe_read_error')]

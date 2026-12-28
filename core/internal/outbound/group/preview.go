@@ -129,5 +129,8 @@ func (g *autoGroup) previewUpLocked(i int) bool {
 	if limit == 0 {
 		limit = 1
 	}
-	return (!s.probed || s.probeOK) && s.consec < limit && s.recovery.ready(g.clk.Now())
+	// ready commits a down -> up transition. Leave that transition (and
+	// Smart's associated epoch reset) for the real selection path.
+	r := s.recovery
+	return (!s.probed || s.probeOK) && s.consec < limit && r.ready(g.clk.Now())
 }

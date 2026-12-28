@@ -85,14 +85,21 @@ fn require_elevated() -> Result<()> {
 
 pub fn install(uninstall: bool, gui_pid: u32, gui_stamp: u64) -> InstallerRun {
     let mut fw_err = None;
-    let res = install_common(uninstall, gui_pid, gui_stamp, None, false, &mut fw_err);
+    let res = install_common(uninstall, gui_pid, gui_stamp, None, false, false, &mut fw_err);
     (res, fw_err)
 }
 
 pub fn setup(uninstall: bool, gui_pid: u32, gui_stamp: u64, requested: Option<&str>) -> InstallerRun {
     let mut fw_err = None;
-    let res = install_common(uninstall, gui_pid, gui_stamp, requested, true, &mut fw_err);
+    let res = install_common(uninstall, gui_pid, gui_stamp, requested, true, false, &mut fw_err);
     (res, fw_err)
+}
+
+/// Full Setup only. No caller-supplied root, record, transaction id or continuation.
+pub fn recover_setup(gui_pid: u32, gui_stamp: u64) -> InstallerRun {
+    let mut fw_err = None;
+    let result = install_common(false, gui_pid, gui_stamp, None, true, true, &mut fw_err);
+    (result, fw_err)
 }
 
 fn record_fw(slot: &mut Option<FirewallRuleError>, err: FirewallRuleError) {
@@ -107,6 +114,7 @@ fn install_common(
     gui_stamp: u64,
     requested: Option<&str>,
     setup: bool,
+    recovery_only: bool,
     fw_err: &mut Option<FirewallRuleError>,
 ) -> Result<()> {
     require_elevated()?;
@@ -143,7 +151,34 @@ fn install_common(
     let dir = security::journal_dir()?;
     let recovery_token = super::service_acl::ordinary_token(caller.0, &user.sid)?;
     if setup {
-        super::update_install::clear_or_recover_before_setup(&dir, &recovery_token, user.session, gui_pid)?;
+        let recovered = super::update_install::clear_or_recover_before_setup(
+            &dir, &recovery_token, user.session, gui_pid, recovery_only, uninstall, || {
+                // Staging normally verifies the bytes; recovery never stages. Read and hash
+                // all pinned inputs from the ordinary user's handles before changing state.
+                let payload = Payload::open(source, &recovery_token)?;
+                for (name, (mut file, size)) in payload.inputs {
+                    let (hash, bytes) = crate::crypto_io::sha256_reader(
+                        &mut file, size, "INSTALL_PACKAGE", "INSTALL_PACKAGE",
+                    )?;
+                    if bytes != size || payload.hashes.get(&name) != Some(&hash) {
+                        return Err(package_error());
+                    }
+                }
+                if unsafe { WaitForSingleObject(caller.0, 0) } != WAIT_TIMEOUT {
+                    return Err(Error::new("INSTALL_IDENTITY", "发起恢复的普通用户进程已退出"));
+                }
+                Ok(())
+            },
+        )?;
+        if recovery_only || recovered {
+            return if recovery_only && recovered {
+                Ok(())
+            } else if recovered {
+                Err(Error::new("UPDATE_RECOVERY_COMPLETED", "上次操作已恢复，请重新运行安装程序"))
+            } else {
+                Err(Error::new("UPDATE_NO_TRANSACTION", "没有可恢复的安装事务"))
+            };
+        }
     } else {
         super::update_install::recover_before_new(&dir, &recovery_token, user.session)?;
     }
@@ -1145,174 +1180,9 @@ fn uninstall_application(
     } else {
         validate_owned_root(root, registration.as_ref())?;
     }
-    let apps = super::installed_app::snapshot(root)?;
-    let service_root = if registration.as_ref().is_some_and(|r| r.schema == 2) {
-        runtime
-    } else {
-        root
-    };
-    let manager = scm::manager(SC_MANAGER_CONNECT)?;
-    let service = ScHandle(unsafe { OpenServiceW(manager.0, wide(scm::NAME).as_ptr(), SERVICE_ALL_ACCESS) });
-    if service.0.is_null() && unsafe { GetLastError() } != ERROR_SERVICE_DOES_NOT_EXIST {
-        return Err(Error::new("SCM_ACCESS", "无法打开已安装服务"));
-    }
-    let binding_path = dir.join("binding.json");
-    if !service.0.is_null() || binding_path.exists() {
-        security::verify_protected(dir)?;
-        security::verify_protected(&binding_path)?;
-        let b: Binding = ownership::load(&binding_path)?
-            .ok_or_else(|| Error::new("INSTALL_BINDING", "服务绑定记录缺失"))?;
-        if b.schema != 1 || b.sid != sid {
-            return Err(Error::new("INSTALL_BINDING", "服务归属于其他系统用户"));
-        }
-    }
-    let running = if service.0.is_null() {
-        false
-    } else {
-        scm::verify_configuration(&service, service_root)?;
-        scm::verify_protection(&service)?;
-        scm::state(&service)?.dwCurrentState == SERVICE_RUNNING
-    };
-    super::update_handoff::helper_request_gui_stop(gui_pid, gui_stamp, "uninstall", None)?;
-    let mut work = Vec::new();
-    let roots = if registration.as_ref().is_some_and(|r| r.schema == 2) {
-        vec![
-            (root, crate::installer_files::APP_FILES),
-            (runtime, crate::installer_files::LEGACY_RUNTIME_FILES),
-        ]
-    } else {
-        vec![(root, crate::installer_files::LEGACY_FILES)]
-    };
-    for (i, (base, _)) in roots.iter().enumerate() {
-        let p = base.join(format!(".kat-uninstall-{}-{}", std::process::id(), i));
-        if let Err(e) = secure_create(&p, true, false).and_then(|_| {
-            secure_create(&p.join("network"), true, false)?;
-            Ok(())
-        }) {
-            for w in &work {
-                let _ = std::fs::remove_dir_all(w);
-            }
-            return Err(e);
-        }
-        work.push(p);
-    }
-    let stopped = (|| {
-        if !service.0.is_null() {
-            scm::stop(&service)?;
-        }
-        super::update_install::ensure_target_processes_stopped(root, dir, sid, caller_session, gui_pid)?;
-        if ["core-tun-journal-v2.json", "core-tun-journal-v2.next", "core-tun-journal-v2.json.next"]
-            .iter()
-            .any(|n| dir.join(n).exists())
-        {
-            super::elevated::require_recovered()?;
-        }
-        if ["network-journal.json", "network-journal.next", "network-journal.json.next"]
-            .iter()
-            .any(|n| dir.join(n).exists())
-        {
-            return Err(Error::new("RECOVERY_PENDING", "卸载前请先恢复网络状态"));
-        }
-        Ok::<_, Error>(())
-    })();
-    if let Err(e) = stopped {
-        for w in work {
-            let _ = std::fs::remove_dir_all(w);
-        }
-        if running {
-            if let Err(r) = scm::start(&service) {
-                return Err(crate::installer_update::rollback_errors(
-                    &crate::installer_update::at("uninstall_stop", e),
-                    &crate::installer_update::at("recover_restart", r),
-                ));
-            }
-        }
-        return Err(e);
-    }
-    let mut moved = Vec::new();
-    let backup = dir.join(format!("binding-uninstall-{}", std::process::id()));
-    let mut binding_moved = false;
-    let mut registration_changed = false;
-    let mut apps_changed = false;
-    let mut operation_phase = "uninstall_files";
-    let operation = (|| {
-        for (idx, (base, files)) in roots.iter().enumerate() {
-            for &n in *files {
-                let src = base.join(n);
-                let dst = work[idx].join(n);
-                if src.exists() {
-                    security::no_reparse(&src)?;
-                    std::fs::rename(&src, &dst).map_err(|e| Error::io("INSTALL_REMOVE", &e))?;
-                    moved.push((src, dst));
-                }
-            }
-        }
-        if binding_path.exists() {
-            operation_phase = "uninstall_binding";
-            if !matches!(std::fs::symlink_metadata(&backup), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
-                return Err(Error::new("INSTALL_BINDING", "必须保留上一次卸载恢复备份"));
-            }
-            std::fs::rename(&binding_path, &backup).map_err(|e| Error::io("INSTALL_BINDING", &e))?;
-            binding_moved = true;
-        }
-        operation_phase = "uninstall_apps";
-        apps_changed = true;
-        super::installed_app::unregister()?;
-        operation_phase = "uninstall_registration";
-        registration_changed = true;
-        super::install_location::write(None)?;
-        // Deletion is irreversible. Only best-effort cleanup may follow it.
-        if !service.0.is_null() {
-            operation_phase = "uninstall_delete";
-            if unsafe { DeleteService(service.0) } == 0 {
-                return Err(Error::new("SCM_DELETE", "无法删除已安装服务"));
-            }
-        }
-        Ok(())
-    })();
-    if let Err(e) = operation {
-        let recovery = crate::installer_update::recover_uninstall(
-            || if registration_changed { super::install_location::write(registration.as_ref()) } else { Ok(()) },
-            || if apps_changed { super::installed_app::restore(&apps) } else { Ok(()) },
-            || if binding_moved {
-                std::fs::rename(&backup, &binding_path).map_err(|e| Error::io("INSTALL_BINDING", &e))
-            } else { Ok(()) },
-            moved,
-            || if running { scm::start(&service) } else { Ok(()) },
-        );
-        if let Err(r) = recovery {
-            return Err(crate::installer_update::rollback_errors(
-                &crate::installer_update::at(operation_phase, e),
-                &r,
-            ));
-        }
-        for w in work {
-            let _ = std::fs::remove_dir_all(w);
-        }
-        return Err(e);
-    }
-    if binding_moved && std::fs::remove_file(backup).is_err() {
-        cleanup_warning();
-    }
-    if let Err(fw) = super::firewall::remove_core_udp_inbound() {
-        record_fw(fw_err, fw);
-    }
-    if super::update_install::remove_uninstalled_metadata(root).is_err() {
-        cleanup_warning();
-    }
-    for w in work {
-        if std::fs::remove_dir_all(w).is_err() {
-            cleanup_warning();
-        }
-    }
-    for (base, _) in &roots {
-        let _ = std::fs::remove_dir(base.join("network"));
-    }
-    drop(_pins);
-    for (base, _) in roots {
-        let _ = std::fs::remove_dir(base);
-    }
-    Ok(())
+    super::update_install::uninstall_tx::run(
+        root, runtime, dir, sid, caller_session, gui_pid, gui_stamp, _pins, fw_err, registration,
+    )
 }
 
 fn cleanup_warning() {

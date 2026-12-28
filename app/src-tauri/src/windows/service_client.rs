@@ -5,7 +5,7 @@ use crate::{
         run_bridge_elevation, BridgeBoundary, BridgeOutcome, BridgePoll, BridgeRequest, Prepare,
     },
 };
-use super::{scm,pipe,identity::{self,Handle},security,network::{NetworkController,SwitchStatus,ServiceStatus,NetworkStatus,reported_tun},update_handoff::{self,BridgeListener}};
+use super::{scm,pipe,identity::{self,Handle},security,network::{BaseRecovery,NetworkController,SwitchStatus,ServiceStatus,NetworkStatus,reported_tun},update_handoff::{self,BridgeListener}};
 use crate::tun_diagnostics::{Stage,Change,Phase,Detail,Snapshot,Log};
 use std::{time::Duration,sync::atomic::Ordering};use serde_json::{json,Value};
 // This is only a local rejection of a known-untrusted GUI location, not an
@@ -93,11 +93,12 @@ impl NetworkController {
   if uninstall{crate::lifecycle::ensure_service_uninstall_allowed(self.has_owned_tun_session(),store)?;}
   self.ensure_core_mutation_settled().await?;
   if !uninstall{let exe=std::env::current_exe().map_err(|e|Error::io("HOST_PATH",&e))?;if security::same_path(exe.parent().unwrap_or(std::path::Path::new("")),&identity::install_root()?){return Err(crate::installer_update::gui_running());}}
+  self.cancel_base_recovery();
   proxy_restore_and_tun(self).await?;
   tokio::task::spawn_blocking(move||elevate(uninstall)).await.map_err(|_|Error::new("INSTALL_INTERRUPTED","Installer was interrupted"))??;self.status_unlocked().await
  }
  
- pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static,phase:impl Fn(&SwitchStatus)+Send+Sync+'static){
+ pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static,phase:impl Fn(bool)+Send+Sync+'static){
   let mut retained=(0u32,0u32);loop{tokio::time::sleep(Duration::from_secs(1)).await;
    let days=crate::safe_archive::retention_days();
    if let Ok((_,true,pid))=scm::query(){if retained!=(pid,days){if self.tun_service(ServiceRequest::LogRetention{days}).await.is_ok(){retained=(pid,days);}}}
@@ -107,6 +108,7 @@ impl NetworkController {
   let attempt=self.tun_attempt.fetch_add(1,Ordering::SeqCst).wrapping_add(1);
   security::require_installed()?;
   let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
+  let guard=self.enable_fallback_guard();
   let launch=core.begin_startup_elevation().await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::CoreHandover));
   let _control=control.lock().await;
   let _lock=self.operation.lock().await;
@@ -134,6 +136,8 @@ impl NetworkController {
    admission?;
    return self.status_unlocked().await;
   }
+  self.base_recovery.lock().unwrap().take();
+  self.proxy_declined.store(false,Ordering::SeqCst);
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
   self.desired_tun.store(true,Ordering::SeqCst);self.tun_safety_stop.store(false,Ordering::SeqCst);
   let result=async{
@@ -153,6 +157,7 @@ impl NetworkController {
   if result.as_ref().is_err_and(|e|e.code=="WAITING_NETWORK"){self.tun_engaged.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return self.status_unlocked().await;}
   if result.as_ref().is_err_and(|e|e.code=="RECOVERY_PENDING"){self.desired_tun.store(false,Ordering::SeqCst);*self.tun_error.lock().unwrap()=None;return Err(result.unwrap_err());}
   if let Err(e)=&result{
+   self.arm_failed_enable(e,guard);
    self.tun_failure(Phase::ExplicitEnable,e,Stage::EnablePrepare);
    self.tun_safety_stop.store(true,Ordering::SeqCst);*self.tun_error.lock().unwrap()=Some(e.code.clone());
    if let Err(recovery)=self.tun_failed_base_unlocked().await.map_err(|e|crate::tun_diagnostics::failure(e,Stage::BaseRecovery)){self.tun_failure(Phase::Cleanup,&recovery,Stage::Cleanup);return Err(recovery);}
@@ -160,11 +165,24 @@ impl NetworkController {
   result?;self.status_unlocked().await
  }
 }
-async fn proxy_restore_and_tun(n:&NetworkController)->Result<()>{let p=super::proxy::restore();let t=n.tun_disable_unlocked().await;p?;t}
+async fn proxy_restore_and_tun(n:&NetworkController)->Result<()>{let p=n.restore_proxy_unlocked();let t=n.tun_disable_unlocked().await;p?;t}
 
-fn spawn_elevated_installer(uninstall:bool,setup:bool,root:Option<&str>,report_path:&std::path::Path)->Result<Handle>{use windows_sys::Win32::{UI::{Shell::*,WindowsAndMessaging::*},System::Threading::*,Foundation::*};use std::os::windows::ffi::OsStrExt;
+enum InstallerRequest<'a> {
+    Service { uninstall: bool },
+    SetupInstall(&'a str),
+    SetupUninstall,
+    SetupRecover,
+}
+
+fn spawn_elevated_installer(request:InstallerRequest<'_>,report_path:&std::path::Path)->Result<Handle>{use windows_sys::Win32::{UI::{Shell::*,WindowsAndMessaging::*},System::Threading::*,Foundation::*};use std::os::windows::ffi::OsStrExt;
+ let (setup, action, root) = match request {
+     InstallerRequest::Service { uninstall } => (false, if uninstall { "--uninstall" } else { "--install" }, None),
+     InstallerRequest::SetupInstall(root) => (true, "--setup-install", Some(root)),
+     InstallerRequest::SetupUninstall => (true, "--setup-uninstall", None),
+     InstallerRequest::SetupRecover => (true, "--setup-recover", None),
+ };
  let exe=std::env::current_exe().map_err(|e|Error::io("INSTALL_PATH",&e))?;let helper=if setup{exe.parent().ok_or_else(||Error::new("INSTALL_PATH","无效的安装引导路径"))?.join("kat-install-helper.exe")}else{let r=super::install_location::read()?.ok_or_else(||Error::new("INSTALL_REGISTRATION","请先使用 Kat Setup 安装程序"))?;let p=super::install_location::service_root()?.join("kat-network-service.exe");if r.schema==2{security::verify_approved(&r,&p,"kat-network-service.exe")?;}p};
- let path:Vec<u16>=helper.as_os_str().encode_wide().chain(Some(0)).collect();let verb=identity::wide("runas");let action=match(setup,uninstall){(true,true)=>"--setup-uninstall",(true,false)=>"--setup-install",(false,true)=>"--uninstall",(false,false)=>"--install"};
+ let path:Vec<u16>=helper.as_os_str().encode_wide().chain(Some(0)).collect();let verb=identity::wide("runas");
  let suffix=if let Some(root)=root{crate::install_location::validate(root)?;format!(" --root \"{root}\"")}else{String::new()};
  let args=identity::wide(&format!("{} --gui {} --stamp {}{}",action,std::process::id(),identity::process_stamp(unsafe{GetCurrentProcess()})?,suffix));
  let mut info=SHELLEXECUTEINFOW::default();info.cbSize=std::mem::size_of_val(&info)as u32;info.fMask=SEE_MASK_NOCLOSEPROCESS|SEE_MASK_NOASYNC;info.lpVerb=verb.as_ptr();info.lpFile=path.as_ptr();info.lpParameters=args.as_ptr();info.nShow=SW_SHOWNORMAL;info.hwnd=identity::uac_owner();
@@ -211,7 +229,12 @@ impl BridgeBoundary for SetupBridgeBoundary<'_>{
  fn open_bridge_listener(&mut self)->Result<Self::Listener>{BridgeListener::open()}
  fn spawn_uac_helper(&mut self)->Result<(Self::Helper,u32,u64)>{
   use windows_sys::Win32::System::Threading::GetProcessId;
-  let p=spawn_elevated_installer(self.uninstall,true,self.root,&self.report_path)?;
+  let request = match (self.uninstall, self.root) {
+      (false, Some(root)) => InstallerRequest::SetupInstall(root),
+      (true, None) => InstallerRequest::SetupUninstall,
+      _ => return Err(Error::new("INSTALL_ARGS", "Invalid setup request")),
+  };
+  let p=spawn_elevated_installer(request,&self.report_path)?;
   let pid=unsafe{GetProcessId(p.0)};
   let stamp=identity::process_stamp(p.0)?;
   if pid==0||stamp==0{return Err(Error::new("INSTALL_IDENTITY","Cannot query elevated installer identity"));}
@@ -232,10 +255,12 @@ pub fn setup_elevate(uninstall:bool,root:Option<&str>)->Result<BridgeOutcome<Han
  Ok(run_bridge_elevation(&mut boundary,if uninstall{"uninstall"}else{"client"},None))
 }
 
-fn elevate(uninstall:bool)->Result<()>{elevate_inner(uninstall,false,None)}
-fn elevate_inner(uninstall:bool,setup:bool,root:Option<&str>)->Result<()>{
+// Recovery never opens a handoff listener or asks a running GUI to stop.
+pub fn setup_recover()->Result<()>{elevate_inner(InstallerRequest::SetupRecover)}
+fn elevate(uninstall:bool)->Result<()>{elevate_inner(InstallerRequest::Service { uninstall })}
+fn elevate_inner(request:InstallerRequest<'_>)->Result<()>{
  let report_path=identity::workspace()?.join(crate::installer_result::RESULT_FILE);
- let p=spawn_elevated_installer(uninstall,setup,root,&report_path)?;
+ let p=spawn_elevated_installer(request,&report_path)?;
  finish_elevated_installer(p,&report_path)
 }
 

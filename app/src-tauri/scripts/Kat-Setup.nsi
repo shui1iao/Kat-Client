@@ -139,6 +139,10 @@ Function .onInstSuccess
  StrCmp $AppUpdate 1 0 +2
  Call FinishRun
 FunctionEnd
+; A probe hint is not proof of a journal. It can ONLY offer a separate request.
+!define PROBE_RECOVERY_OFFER 20
+; Not Setup success (0), user refusal (1) or recovery failure (2).
+!define SETUP_RECOVERED_ONLY 21
 ; A real wizard HWND exists before any bridge feedback can be shown.
 Function SetupGUIInit
  Delete "$PLUGINSDIR\payload\kat-setup-result.txt"
@@ -146,6 +150,28 @@ Function SetupGUIInit
  ExecWait '"$PLUGINSDIR\payload\kat-desktop.exe" --setup-probe' $Result
  IfErrors probe_read_error
  StrCmp $Result 0 probe_result_ok
+ StrCmp $Result ${PROBE_RECOVERY_OFFER} 0 probe_failed
+ IfSilent probe_failed
+ StrCmp $AppUpdate 1 probe_failed
+ MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONEXCLAMATION|MB_SETFOREGROUND "检测到 Kat 网络服务，但无法验证旧版安装。上次安装或卸载可能中断。$\r$\n$\r$\n是否请求 Windows 授权，仅尝试恢复上次中断的操作？恢复后本次向导会退出，不会继续安装。选择“否”将直接退出，不作更改。" /SD IDNO IDYES recover_only
+ SetErrorLevel 1
+ Quit
+ recover_only:
+ ; The probe offer writes no feedback or state. No path or transaction is passed.
+ ClearErrors
+ ExecWait '"$PLUGINSDIR\payload\kat-desktop.exe" --setup-recover' $Result
+ IfErrors recovery_failed
+ StrCmp $Result 0 recovered_only
+ recovery_failed:
+ StrCpy $BridgeMessage "无法确认上次中断的操作已恢复。本次安装已停止，请保留诊断信息。"
+ Call ShowBridgeFeedback
+ SetErrorLevel 2
+ Quit
+ recovered_only:
+ MessageBox MB_OK|MB_ICONINFORMATION|MB_SETFOREGROUND "上次中断的操作已恢复。本次未执行新安装。请重新运行安装程序。"
+ SetErrorLevel ${SETUP_RECOVERED_ONLY}
+ Quit
+ probe_failed:
  StrCpy $BridgeMessage "无法安全读取安装状态，操作已停止，不会选择其它默认位置。"
  Call ShowBridgeFeedback
  SetErrorLevel 1

@@ -86,8 +86,15 @@ func TestUDPPathMTUDiscoveryIPv4AndIPv6(t *testing.T) {
 		return pkt
 	}
 
+	// Mirror the non-batched device pump, including returned ICMP replies.
+	dispatch := func(raw []byte) {
+		if reply := r.dispatchPacket(raw); len(reply) != 0 {
+			r.writeRawPacket(reply)
+		}
+	}
+
 	// 1. Oversized IPv4 UDP with DF=1 -> ICMPv4 Frag-Needed (MTU=1420)
-	r.dispatchPacket(buildV4UDP(1450, true))
+	dispatch(buildV4UDP(1450, true))
 
 	mu.Lock()
 	if len(written) != 1 {
@@ -107,7 +114,7 @@ func TestUDPPathMTUDiscoveryIPv4AndIPv6(t *testing.T) {
 	}
 
 	// 2. Oversized IPv4 UDP with DF=0 -> forwarded normally
-	r.dispatchPacket(buildV4UDP(1450, false))
+	dispatch(buildV4UDP(1450, false))
 	select {
 	case n := <-handled:
 		if n != 1450 {
@@ -138,7 +145,7 @@ func TestUDPPathMTUDiscoveryIPv4AndIPv6(t *testing.T) {
 		cs6 = 0xffff
 	}
 	binary.BigEndian.PutUint16(u6[6:8], cs6)
-	r.dispatchPacket(pkt6)
+	dispatch(pkt6)
 
 	mu.Lock()
 	if len(written) != 2 {
@@ -166,7 +173,7 @@ func TestUDPPathMTUDiscoveryIPv4AndIPv6(t *testing.T) {
 		t.Fatalf("expected fragmented IPv6 input: %v", err)
 	}
 	for i := len(frags) - 1; i >= 0; i-- {
-		r.dispatchPacket(frags[i])
+		dispatch(frags[i])
 	}
 	select {
 	case n := <-handled:

@@ -162,7 +162,7 @@ func (r *Runtime) icmpPacket4(pkt ipPacket) bool {
 		TOS:         pkt.tos,
 		DF:          pkt.df,
 	}
-	r.admitICMP(req, body)
+	r.admitICMPEpoch(req, body, pkt.reassembled, pkt.fragment)
 	return true
 }
 
@@ -194,11 +194,15 @@ func (r *Runtime) icmpPacket6(pkt ipPacket) bool {
 		Sequence:    binary.BigEndian.Uint16(pkt.payload[6:8]),
 		TTL:         pkt.ttl,
 	}
-	r.admitICMP(req, body)
+	r.admitICMPEpoch(req, body, pkt.reassembled, pkt.fragment)
 	return true
 }
 
 func (r *Runtime) admitICMP(req ICMPEchoRequest, body []byte) {
+	r.admitICMPEpoch(req, body, false, fragmentStamp{})
+}
+
+func (r *Runtime) admitICMPEpoch(req ICMPEchoRequest, body []byte, reassembled bool, stamp fragmentStamp) {
 	hook, ok := r.cfg.Ingress.(ICMPIngress)
 	if !ok {
 		r.dropped.Add(1)
@@ -211,7 +215,7 @@ func (r *Runtime) admitICMP(req ICMPEchoRequest, body []byte) {
 		return
 	}
 	req.Epoch = r.cfg.Epoch()
-	if req.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
+	if reassembled && !r.fragmentCurrent(stamp, req.Epoch) || req.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
 		r.dropped.Add(1)
 		r.mu.Unlock()
 		return

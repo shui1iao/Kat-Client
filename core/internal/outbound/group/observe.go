@@ -166,6 +166,14 @@ func (c *obsConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// Fragments advance the relay's idle deadline, not first-byte health or
+// payload accounting. Keep ordinary Read/Write observation intact.
+func (c *obsConn) SetReadProgress(fn func()) {
+	if f, ok := c.Conn.(interface{ SetReadProgress(func()) }); ok {
+		f.SetReadProgress(fn)
+	}
+}
+
 // Preserve diagnostic evidence through nested Smart/health observers
 // without exposing the inner socket or changing its error semantics.
 func (c *obsConn) SSReadIssue(err error) (issue, origin string) {
@@ -219,7 +227,8 @@ func (p *obsPacket) LocalEndpoints() []string { return outbound.LocalEndpoints(p
 
 func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 	n, err := p.PacketConn.WriteTo(b, dst)
-	if err != nil && p.busy != nil && udpTrialBusyOnly(err) {
+	declined := udpDeclinedOnly(err)
+	if declined && p.busy != nil {
 		p.mu.Lock()
 		unused := !p.sent && !p.closed
 		p.mu.Unlock()
@@ -227,7 +236,7 @@ func (p *obsPacket) WriteTo(b []byte, dst outbound.Addr) (int, error) {
 			p.busy()
 		}
 	}
-	if err != nil && !isDeadline(err) && !udpTrialBusyOnly(err) {
+	if err != nil && !isDeadline(err) && !declined {
 		p.mu.Lock()
 		closed := p.closed
 		p.mu.Unlock()

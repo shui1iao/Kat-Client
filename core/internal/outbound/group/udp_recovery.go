@@ -6,35 +6,30 @@ import (
 	"time"
 
 	"github.com/shui1iao/Kat/internal/outbound"
+	"github.com/shui1iao/Kat/internal/outbound/direct"
+	"github.com/shui1iao/Kat/internal/outbound/socks5"
 )
 
 // Preserve ErrNoMember for callers, but don't turn a child's local admission
 // decision into a transport failure at every level of a nested policy.
 var errUDPTrialBusy = fmt.Errorf("UDP recovery pending: %w", outbound.ErrNoMember)
 
-// A group may wrap or join errors from several attempts. A genuine failed
-// attempt alongside a busy sibling must still count as a transport failure.
 func udpTrialBusyOnly(err error) bool {
-	for err != nil {
-		if err == errUDPTrialBusy {
-			return true
-		}
-		switch e := err.(type) {
-		case interface{ Unwrap() error }:
-			err = e.Unwrap()
-		case interface{ Unwrap() []error }:
-			children := e.Unwrap()
-			for _, child := range children {
-				if !udpTrialBusyOnly(child) {
-					return false
-				}
-			}
-			return len(children) != 0
-		default:
-			return false
-		}
-	}
-	return false
+	return onlyAdmissionErrors(err, func(e error) bool { return e == errUDPTrialBusy })
+}
+
+func udpDeclinedOnly(err error) bool {
+	return onlyAdmissionErrors(err, func(e error) bool {
+		return e == errUDPTrialBusy || e == outbound.ErrRejected || e == direct.ErrBlocked ||
+			e == errProbeDependencyUnready || e == outbound.ErrNoMember || e == outbound.ErrUDPUnsupported
+	})
+}
+
+// Health and budget answer different questions: a local UDP refusal isn't
+// a transport fault, but any completed SOCKS5 setup still costs an attempt.
+func udpAdmission(err error) (declined, attempted bool) {
+	declined = udpDeclinedOnly(err)
+	return declined, !declined || socks5.UDPAssociated(err)
 }
 
 // Smart UDP recovery is driven solely by real sessions. The group lock protects
@@ -72,8 +67,8 @@ func (g *autoGroup) smartListenPacket(ctx context.Context, i int) (outbound.Pack
 	g.mu.Unlock()
 
 	pc, err := g.members[i].ListenPacket(ctx)
-	busy := udpTrialBusyOnly(err)
-	if err != nil && !busy && !ignoredFailure(ctx, err) {
+	declined, attempted := udpAdmission(err)
+	if err != nil && !declined && !ignoredFailure(ctx, err) {
 		g.udpResult(i, epoch, false)
 	} else if trial {
 		g.mu.Lock()
@@ -83,16 +78,14 @@ func (g *autoGroup) smartListenPacket(ctx context.Context, i int) (outbound.Pack
 			// cancellation are not failures, but cannot block all future trials.
 			// A busy child never opened a transport: release the permit
 			// without renewing the parent's already elapsed lease.
-			if !busy {
+			if !declined {
 				r.retryAt = g.clk.Now().Add(recoveryDelay(r.failures - 1))
 			}
 		}
 		g.mu.Unlock()
 	}
 	if err != nil {
-		// A child that only declined its own trial opened nothing: it must not
-		// use up the attempts meant for the members ranked after it.
-		return nil, err, !busy
+		return nil, err, attempted
 	}
 	return &obsPacket{PacketConn: pc, clk: g.clk,
 		report: func(ok bool) { g.udpResult(i, epoch, ok) },

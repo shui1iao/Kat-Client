@@ -192,3 +192,24 @@ func TestUDPRefreshPublicationFencesAndCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestUDPReplyDeadlineUnknownDoesNotCoverFailedQuery(t *testing.T) {
+	isolatedTupleCache(t, func(t *testing.T) {
+		q, _ := retryUDPQuery()
+		negative := ownerFailure("unknown")
+		storeUDPTuple(q, negative)
+		deadline := UDPReplyDeadline(q.Source, negative)
+		if deadline.Sub(time.Now()) != udpTupleCacheTTL {
+			t.Fatal(deadline)
+		}
+		for _, stage := range []failureStage{stageTupleBusy, stageTupleTimeout, stageCanceled, stageOwnerTable, stageRecheckTable} {
+			if !UDPReplyDeadline(q.Source, negative.at(stage)).IsZero() {
+				t.Fatal("failed query inherited cached negative", stage)
+			}
+		}
+		time.Sleep(udpTupleCacheTTL)
+		if !UDPReplyDeadline(q.Source, negative).IsZero() {
+			t.Fatal("extended expired negative")
+		}
+	})
+}

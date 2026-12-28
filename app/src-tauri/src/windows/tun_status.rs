@@ -11,6 +11,14 @@ pub struct SwitchStatus {
 }
 
 impl SwitchStatus {
+    pub(super) fn confirm_proxy_enable(&self) -> Result<()> {
+        if self.enabled && self.error.is_none() {
+            return Ok(());
+        }
+        Err(Error::new(self.error.as_deref().unwrap_or("PROXY_READBACK"),
+                       "系统代理开启未确认，请检查网络状态"))
+    }
+
     fn cleaning(&self) -> bool {
         self.state == "cleanup_pending" || (self.cleanup_pending && self.state != "error")
     }
@@ -97,7 +105,91 @@ pub(super) fn reported_tun(s: &Value) -> SwitchStatus {
 // (five seconds) or a long operation. Fast readers never renew the timestamp.
 const TUN_FRESH: Duration = Duration::from_secs(3);
 
+// Owned by operation, not by the TUN journal. A failed fallback must outlive
+// the display cache without claiming the tunnel is still cleaning up.
+pub(super) struct BaseRecovery {
+    pub(super) guard: Result<super::proxy::FallbackGuard>,
+    pub(super) remaining: u8,
+    pub(super) error: Option<String>,
+}
+
+// Scoped to the replacement startup future, never inherited by the monitor,
+// the crash watcher, or a suspended old operation on the same runtime thread.
+tokio::task_local! { static REPLACEMENT: (Result<super::proxy::FallbackGuard>, bool); }
+
 impl NetworkController {
+    pub(super) fn enable_fallback_guard(&self) -> Result<super::proxy::FallbackGuard> {
+        // TUN-only replacement has not written a proxy yet. When startup
+        // already installed one, the journal and the pre-UAC state must match.
+        if let Ok((guard, false)) = REPLACEMENT.try_with(Clone::clone) { return guard; }
+        super::proxy::fallback_guard()
+    }
+
+    pub(super) fn base_error(&self) -> Option<String> {
+        self.base_recovery.lock().unwrap().as_ref()?.error.clone()
+    }
+
+    pub(super) fn cancel_base_recovery(&self) {
+        self.base_recovery.lock().unwrap().take();
+        self.proxy_declined.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn fallback_allowed(&self) -> bool {
+        !self.quit_waiting.load(std::sync::atomic::Ordering::SeqCst)
+            && (self.lifecycle.allow_crash_recovery()
+                || (REPLACEMENT.try_with(|_| ()).is_ok()
+                    && self.lifecycle.snapshot() == (false, true, false, false)))
+    }
+
+    // A lifecycle veto uses the existing CORE_BUSY code, but unlike a full
+    // admission queue it must never schedule a later automatic write.
+    pub(super) fn ensure_fallback_allowed(&self) -> Result<()> {
+        if self.fallback_allowed() { return Ok(()); }
+        self.stop_base_retries();
+        Err(Error::new("CORE_BUSY", "退出或重启期间不恢复代理"))
+    }
+
+    pub(super) fn stop_base_retries(&self) {
+        if let Some(task) = self.base_recovery.lock().unwrap().as_mut() {
+            task.remaining = 0;
+        }
+    }
+
+    pub(super) fn remember_proxy(&self, status: &SwitchStatus) {
+        // A failed restore can leave the redirect installed. The next action
+        // must target OFF; this is not confirmation of a successful enable.
+        *self.last_proxy.lock().unwrap() = Some(status.enabled);
+    }
+
+    pub(crate) fn proxy_snapshot(&self) -> Option<bool> {
+        *self.last_proxy.lock().unwrap()
+    }
+
+    pub(super) fn recheck_proxy(&self) {
+        if let Ok(enabled) = super::proxy::enabled() {
+            *self.last_proxy.lock().unwrap() = Some(enabled);
+        }
+    }
+
+    pub(super) fn restore_proxy_unlocked(&self) -> Result<()> {
+        let result = super::proxy::restore();
+        if result.is_ok() {
+            self.remember_proxy(&SwitchStatus::off());
+        } else {
+            self.recheck_proxy();
+        }
+        result
+    }
+
+    pub(crate) fn project_tray(&self, tray: &mut crate::tray_controls::MenuState) -> bool {
+        let before = tray.revision();
+        tray.set_tun_status(self.tun_snapshot().tray_status());
+        if let Some(enabled) = self.proxy_snapshot() {
+            tray.set_proxy_status(enabled);
+        }
+        before != tray.revision()
+    }
+
     pub(super) fn remember_tun(&self, tun: &SwitchStatus) {
         *self.last_tun.lock().unwrap() = Some((std::time::Instant::now(), tun.clone()));
     }
@@ -120,7 +212,7 @@ impl NetworkController {
         let fresh = cached
             .filter(|(at, t)| t.intent == desired && at.elapsed() <= TUN_FRESH)
             .map(|(_, t)| t);
-        let error = self.tun_error.lock().unwrap().clone();
+        let error = self.tun_error.lock().unwrap().clone().or_else(|| self.base_error());
         let mut tun = if let Some(err) = error {
             SwitchStatus::error(&err)
         } else if engaged && !desired {

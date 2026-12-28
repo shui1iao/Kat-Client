@@ -218,6 +218,7 @@ func (r *Runtime) TCPListenPort6() uint16 {
 func (r *Runtime) Quiesce() {
 	r.mu.Lock()
 	r.paused = true
+	r.reasm.reset()
 	for _, c := range r.udpSources {
 		c.carry = false
 		c.cancel()

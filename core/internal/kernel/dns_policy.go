@@ -84,6 +84,18 @@ func (r DNSRule) matches(name string) bool {
 	}
 	return false
 }
+
+// Test for a policy hit before applying Kat's stricter DNS name syntax.
+// Unmatched names (including underscores) remain the OS resolver's concern.
+func (r *internalDNS) overridesSystemName(host string) bool {
+	if r == nil || len(r.hosts) == 0 && len(r.rules) == 0 {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	_, hosted := r.host(name)
+	return hosted || r.policy(name) != r
+}
+
 func (r *internalDNS) policy(name string) *internalDNS {
 	for _, p := range r.rules {
 		if p.rule.matches(name) {
@@ -487,7 +499,7 @@ func (s *Server) respectRulesDial(ctx context.Context, network, addr string) (ne
 			}
 			return &udpPacketConnAdapter{pc: pc, dst: target}, nil
 		}
-		return ob.DialTCP(ctx, target)
+		return ob.DialTCP(withDirectLeafCandidates(ctx, host, d), target)
 	default:
 		// Direct: dial physically using candidates already resolved via bootstrapLookupNoProxy
 		dialFn := (&net.Dialer{}).DialContext
@@ -540,13 +552,38 @@ func (s *Server) closeDNS() {
 	s.directDNS.close()
 	s.bootstrapDNS.close()
 }
-func (s *Server) directLookup(ctx context.Context, host string) ([]netip.Addr, error) {
-	if isDNSNoProxy(ctx) || isBootstrapDNS(ctx) {
-		return s.bootstrapLookupNoProxy(ctx, host)
+
+type directLeafKey struct{}
+type directLeafAnswer struct {
+	host string
+	ips  []netip.Addr
+}
+
+// A TCP group may pick direct at dial time. Keep the domain for real
+// proxies and bind only a direct leaf to the addresses chosen by routing.
+func withDirectLeafCandidates(ctx context.Context, host string, d route.Decision) context.Context {
+	if len(d.DirectLeafCandidates) == 0 {
+		return ctx
 	}
+	return context.WithValue(ctx, directLeafKey{}, directLeafAnswer{host, d.DirectLeafCandidates})
+}
+
+func (s *Server) directLookup(ctx context.Context, host string) ([]netip.Addr, error) {
 	var ips []netip.Addr
 	var e error
-	if s.directDNS != nil {
+	// Underlay carriers have their own bootstrap role even if their host
+	// coincides with the client's target. Never pin the carrier address.
+	if isBootstrapDNS(ctx) {
+		return s.bootstrapLookupNoProxy(ctx, host)
+	}
+	if target, ok := ctx.Value(directLeafKey{}).(directLeafAnswer); ok && target.host == host {
+		if isDNSNoProxy(ctx) {
+			return target.ips, nil // respect_rules TCP used bootstrap for the decision
+		}
+		ips = target.ips
+	} else if isDNSNoProxy(ctx) {
+		return s.bootstrapLookupNoProxy(ctx, host)
+	} else if s.directDNS != nil {
 		ips, e = s.directDNS.lookup(ctx, host)
 		ips, e = s.realDNSAnswer(ips, e)
 	} else {

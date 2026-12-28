@@ -86,20 +86,20 @@ func (r *Runtime) dropUDPIngress() {
 	flowstats.IngressDrop.Add(1)
 }
 
-func (r *Runtime) handleUDP(pkt ipPacket) {
+func (r *Runtime) handleUDP(pkt ipPacket) []byte {
 	if len(pkt.payload) < 8 || len(pkt.payload)-8 > 65527 {
 		r.dropped.Add(1)
-		return
+		return nil
 	}
 	srcPort := binary.BigEndian.Uint16(pkt.payload[0:2])
 	dstPort := binary.BigEndian.Uint16(pkt.payload[2:4])
 	if !pkt.src.IsValid() || !pkt.dst.IsValid() || srcPort == 0 || dstPort == 0 {
 		r.dropped.Add(1)
-		return
+		return nil
 	}
 	if !verifyUDPChecksum(pkt) {
 		r.dropped.Add(1)
-		return
+		return nil
 	}
 	f := Flow{
 		Source:      netip.AddrPortFrom(pkt.src, srcPort),
@@ -116,8 +116,9 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 		// A reassembled IPv6 datagram is not an oversized wire packet.
 		needPTB := (pkt.ver == 6 && !pkt.reassembled) || (pkt.ver == 4 && pkt.df)
 		if needPTB {
+			r.dropped.Add(1)
 			r.mu.Lock()
-			ok := !r.stopping && !r.paused && r.cfg.Admitting() && r.ctx.Err() == nil
+			ok := !r.stopping && !r.paused && r.cfg.Admitting() && r.ctx.Err() == nil && (!pkt.reassembled || r.fragmentCurrent(pkt.fragment, r.cfg.Epoch()))
 			r.mu.Unlock()
 			if ok {
 				var origData []byte
@@ -129,11 +130,11 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 					origData = flat
 				}
 				if reply, built := ICMPPacketTooBig(pkt.raw[:pkt.hdrLen], pkt.payload[:8], origData, uint16(UDPMTU), r.packetID.Add(1)); built {
-					r.writeRawPacket(reply)
+					// The pump owns the batch retry budget, including ICMP feedback.
+					return reply
 				}
 			}
-			r.dropped.Add(1)
-			return
+			return nil
 		}
 	}
 
@@ -143,18 +144,18 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 	if r.stopping || r.paused || !r.cfg.Admitting() || r.ctx.Err() != nil {
 		r.dropped.Add(1)
 		r.mu.Unlock()
-		return
+		return nil
 	}
 	f.Epoch = r.cfg.Epoch()
-	if f.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
+	if pkt.reassembled && !r.fragmentCurrent(pkt.fragment, f.Epoch) || f.Epoch != r.cfg.Epoch() || !r.cfg.Admitting() {
 		r.dropped.Add(1)
 		r.mu.Unlock()
-		return
+		return nil
 	}
 	if r.udpQueuedBytes+int64(n) > udpQueuedByteLimit {
 		r.dropUDPIngress()
 		r.mu.Unlock()
-		return
+		return nil
 	}
 	k := sourceKey{f.Source, f.Epoch}
 	c := r.udpSources[k]
@@ -175,7 +176,7 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 			if evictedVictim == nil {
 				r.dropUDPIngress()
 				r.mu.Unlock()
-				return
+				return nil
 			}
 			delete(r.udpSources, evictedVictim.key)
 			evictedVictim.quotaHandedOver = true
@@ -235,6 +236,7 @@ func (r *Runtime) handleUDP(pkt ipPacket) {
 	if evictedVictim != nil {
 		_ = evictedVictim.Close()
 	}
+	return nil
 }
 
 // DatagramCurrent fences a second queue (the kernel sender) as well as DNS.

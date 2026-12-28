@@ -1,9 +1,11 @@
 package clientcore
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/shui1iao/Kat/internal/outbound/group"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -127,6 +129,21 @@ func groupDiff(remote, current json.RawMessage) map[string]json.RawMessage {
 	}
 	return diff
 }
+
+// Missing keys inherit remote defaults. Empty values persist explicit clears.
+func preserveGroupClears(state, current, prior map[string]json.RawMessage) {
+	if state["fixed"] == nil && current["fixed"] == nil && prior["fixed"] != nil {
+		state["fixed"] = rawJSON("")
+	}
+	if state["priority"] == nil && current["priority"] == nil && prior["priority"] != nil {
+		state["priority"] = json.RawMessage(`{}`)
+	}
+}
+
+func providerMembers(g group.Options) bool {
+	return g.IncludeAll || g.IncludeAllProviders || len(g.Use) > 0
+}
+
 func captureSubscriptionSettings(s *fullSubscription, kernel map[string]json.RawMessage) {
 	if s.Overlay.Groups == nil {
 		s.Overlay.Groups = map[string]map[string]json.RawMessage{}
@@ -141,7 +158,10 @@ func captureSubscriptionSettings(s *fullSubscription, kernel map[string]json.Raw
 	for _, r := range s.Snapshot.Groups {
 		name := rawName(r)
 		if current := groups[name]; current != nil {
-			s.State[name] = groupState(current)
+			state := groupState(current)
+			preserveGroupClears(state, state, groupState(r))
+			preserveGroupClears(state, state, s.State[name])
+			s.State[name] = state
 			patch := groupDiff(r, current)
 			priorInvalid := false
 			for _, entry := range s.Overlay.Invalid {
@@ -173,7 +193,7 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 	captureSubscriptionSettings(s, kernel)
 	routing := rawObject(kernel["routing"])
 	current := rawArray(routing, "rules")
-	s.RulePositions = nil
+	var positions []int
 	manualQuota := make(map[string]int, len(manualRules))
 	for _, manual := range manualRules {
 		if k, ok := canonicalJSONKey(manual); ok {
@@ -190,16 +210,18 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 			manualQuota[k]--
 			continue
 		}
-		s.RulePositions = append(s.RulePositions, i)
+		positions = append(positions, i)
 		filteredCurrent = append(filteredCurrent, r)
 		curKeys = append(curKeys, k)
 		curValid = append(curValid, ok)
 	}
+	ruleCount := len(current)
 	current = filteredCurrent
 	// Manual edits elsewhere must not turn an existing patch (including a
 	// disabled local addition) back into a diff inferred from visible rows.
 	if s.Model == 2 && len(s.Overlay.Rules) > 0 {
 		if effective := effectiveSubscription(s, kernel); sameSnapshotRules(effective.Rules, current) {
+			s.RulePositions = effective.withHiddenPositions(positions, s.RulePositions, ruleCount)
 			return
 		}
 	}
@@ -289,6 +311,13 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		}
 	}
 	s.Overlay.Rules = patches
+	if len(patches) > 0 {
+		snap := effectiveSubscription(s, kernel)
+		if len(snap.Rules) == len(positions) {
+			positions = snap.withHiddenPositions(positions, s.RulePositions, ruleCount)
+		}
+	}
+	s.RulePositions = positions
 }
 func validOverlayRefs(raw json.RawMessage, names, sets map[string]bool) bool {
 	m := rawObject(raw)
@@ -388,6 +417,7 @@ func remoteRulePatch(s *fullSubscription, n int) *subscriptionRulePatch {
 func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessage) fullSnapshot {
 	snap := s.Snapshot
 	snap.Positions = s.RulePositions
+	snap.slotRules = s.Snapshot.Rules
 	snap.Groups = append([]json.RawMessage{}, snap.Groups...)
 	snap.Rules = append([]json.RawMessage{}, snap.Rules...)
 	names, sets := map[string]bool{"direct": true, "reject": true}, map[string]bool{}
@@ -401,7 +431,8 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			sets[rawName(v)] = true
 		}
 	}
-	for _, provider := range rawArray(kernel, "providers") {
+	providers := rawArray(kernel, "providers")
+	for _, provider := range providers {
 		sets["provider:"+rawName(provider)] = true
 	}
 	s.Overlay.Invalid = nil
@@ -485,14 +516,23 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 		applied[name] = true
 		m = rawObject(g)
 		for k, v := range s.State[name] {
-			m[k] = v
-		}
-		if !validOverlayRefs(rawJSON(m), names, sets) {
-			delete(m, "selected")
-			delete(m, "fixed")
+			if k == "fixed" && string(v) == `""` || k == "priority" && string(v) == "{}" {
+				delete(m, k)
+			} else {
+				m[k] = v
+			}
 		}
 		var options group.Options
 		_ = json.Unmarshal(rawJSON(m), &options)
+		// A locally fixed provider member need not be in the written graph.
+		// Keep the preference; the kernel checks the actual expanded members.
+		providerFixed := len(providers) > 0 && providerMembers(options) && !names[options.Fixed] && s.State[name]["fixed"] != nil
+		if !validOverlayRefs(rawJSON(m), names, sets) {
+			delete(m, "selected")
+			if !providerFixed {
+				delete(m, "fixed")
+			}
+		}
 		// Static weights follow the effective member set. Dynamic names may be
 		// temporarily absent and must retain their local per-name preference.
 		if !options.Dynamic() {
@@ -547,7 +587,7 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 		for _, key := range []string{"selected", "fixed"} {
 			var n string
 			_ = json.Unmarshal(m[key], &n)
-			if !memberValid(n) {
+			if !(key == "fixed" && providerFixed) && !memberValid(n) {
 				delete(m, key)
 			}
 		}
@@ -565,7 +605,7 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 		type placed struct {
 			rule            json.RawMessage
 			position, order int
-			removed         bool
+			removed, hidden bool
 		}
 		placedRules := make([]placed, 0, len(snap.Rules)+len(s.Overlay.Rules))
 		for i, r := range snap.Rules {
@@ -576,14 +616,22 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			idx := origins[i]
 			if len(p.Original) > 0 && idx < 0 || !p.Deleted && !p.Disabled && !validOverlayRefs(p.Value, names, sets) {
 				s.Overlay.Invalid = append(s.Overlay.Invalid, fmt.Sprintf("rule:%d", i))
-				continue
+				if idx >= 0 {
+					continue // bad replacement: keep the original remote row
+				}
+				// An absent original stays invalid, not visible. Keep its slot
+				// while the patch exists: the exact rule may return on refresh.
+				p.Disabled = true
 			}
 			if idx >= 0 {
 				placedRules[idx].removed = true
 			}
-			if !p.Deleted && !p.Disabled {
-				placedRules = append(placedRules, placed{rule: p.Value, position: p.Position, order: i - len(s.Overlay.Rules)})
-			}
+			// A hidden remote replacement still owns its slot. Dropping it here
+			// would let a later local addition consume that slot on restore.
+			placedRules = append(placedRules, placed{
+				rule: p.Value, position: p.Position, order: i - len(s.Overlay.Rules),
+				hidden: p.Disabled || p.Deleted,
+			})
 		}
 		active := make([]placed, 0, len(placedRules))
 		for _, pr := range placedRules {
@@ -593,13 +641,34 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 		}
 		sort.SliceStable(active, func(i, j int) bool {
 			if active[i].position == active[j].position {
+				// Accepted patches sharing a position are in overlay order.
 				return active[i].order < active[j].order
 			}
 			return active[i].position < active[j].position
 		})
-		snap.Rules = make([]json.RawMessage, len(active))
+		// Index both maps in the full order. Only the visible projection
+		// omits hidden slots. A patch owns its slot only without a live origin.
+		snap.localSlots = make(map[int]int)
+		snap.hiddenSlots = make(map[int]bool)
+		snap.Rules = make([]json.RawMessage, 0, len(active))
+		snap.slotRules = make([]json.RawMessage, len(active))
 		for i, pr := range active {
-			snap.Rules[i] = pr.rule
+			snap.slotRules[i] = pr.rule
+			if pr.order < 0 {
+				j := pr.order + len(s.Overlay.Rules)
+				snap.slotRules[i] = s.Overlay.Rules[j].Original
+				if origins[j] < 0 {
+					snap.localSlots[i] = j
+				}
+			}
+			if pr.hidden {
+				snap.hiddenSlots[i] = true
+				continue
+			}
+			snap.Rules = append(snap.Rules, pr.rule)
+		}
+		if len(snap.hiddenSlots) > 0 {
+			snap.Positions = omitRuleSlots(s.RulePositions, snap.hiddenSlots)
 		}
 	}
 	if s.Overlay.Final != nil {
@@ -611,6 +680,270 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 	}
 	return snap
 }
+
+// A missing original has no valid ordinal in the current snapshot. It is
+// always omitted from rendering, but retains its previous manual boundary.
+func (s fullSnapshot) missingRule(i int) bool {
+	_, onlyPatch := s.localSlots[i]
+	return onlyPatch && len(s.slotRules[i]) != 0
+}
+
+// Keep additions between their known remote neighbors. Inserting at the
+// front can otherwise push a surviving remote past an old end addition
+// (and past its manual boundary). Do not assign an order to unfamiliar
+// rules: the existing sort key wins whenever it still fits.
+func rebaseAdditions(prior fullSnapshot, sub *fullSubscription) {
+	hasAddition := false
+	for i := range prior.localSlots {
+		if len(prior.slotRules[i]) == 0 {
+			hasAddition = true
+			break
+		}
+	}
+	if !hasAddition {
+		return
+	}
+	indices := map[string][]int{}
+	for i, r := range sub.Snapshot.Rules {
+		if k, ok := canonicalJSONKey(r); ok {
+			indices[k] = append(indices[k], i)
+		}
+	}
+	lower := 0
+	var pending []int
+	for i, r := range prior.slotRules {
+		if len(r) == 0 {
+			pending = append(pending, prior.localSlots[i])
+			continue
+		}
+		key, ok := canonicalJSONKey(r)
+		matches := indices[key]
+		if !ok || len(matches) == 0 {
+			continue
+		}
+		upper := matches[0]
+		indices[key] = matches[1:]
+		if upper >= lower {
+			for _, j := range pending {
+				p := &sub.Overlay.Rules[j]
+				p.Position = min(upper, max(lower, p.Position))
+			}
+		}
+		pending = pending[:0]
+		lower = max(lower, upper+1)
+	}
+	for _, j := range pending {
+		p := &sub.Overlay.Rules[j]
+		p.Position = max(lower, p.Position)
+	}
+}
+
+// Rebase in the full order, before hiding anything. Absolute position minus
+// slot index is the number of preceding manual rows. That number survives a
+// remote insertion/deletion even though the absolute position does not.
+func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
+	if len(saved) == 0 {
+		return nil // implicit contiguous block
+	}
+	gap := func(i int) int {
+		i = min(i, len(saved)-1) // existing append-after-last-slot policy
+		return saved[i] - i
+	}
+	// A local addition has the same overlay index across a refresh. For
+	// remote rules, consume exact occurrences, never the local edited value.
+	key := func(s fullSnapshot, i int) string {
+		if j, ok := s.localSlots[i]; ok && len(s.slotRules[i]) == 0 {
+			return fmt.Sprintf("local:%d", j)
+		}
+		k, _ := canonicalJSONKey(s.slotRules[i])
+		return k
+	}
+	byKey := make(map[string][]int, len(old.slotRules))
+	for i := range old.slotRules {
+		if k := key(old, i); k != "" {
+			byKey[k] = append(byKey[k], i)
+		}
+	}
+	// As before, shrinking a subscription does not forget trailing ordinal
+	// slots. They are not live rows, but a later refresh may fill them again.
+	positions := make([]int, max(len(next.slotRules), len(saved)))
+	for i := range positions {
+		positions[i] = gap(i)
+	}
+	// Only continuously present occurrences establish hard bounds. A
+	// returning patch has a saved boundary but its old ordinal was invalid.
+	// Never let that stale ordinal trigger the remote-reorder fallback.
+	anchors := make([]bool, len(positions))
+	returning := make([]bool, len(positions))
+	lower := 0
+	for i := range next.slotRules {
+		k := key(next, i)
+		available := byKey[k]
+		if len(available) == 0 {
+			continue
+		}
+		before := available[0]
+		byKey[k] = available[1:]
+		positions[i] = gap(before)
+		if next.missingRule(i) {
+			continue
+		}
+		if old.missingRule(before) {
+			returning[i] = true
+			continue
+		}
+		if positions[i] < lower {
+			// Remote order itself crossed a manual boundary. As before,
+			// fall back to ordinal slots, not a guessed new priority.
+			clear(anchors)
+			clear(returning)
+			for j := range positions {
+				positions[j] = gap(j)
+			}
+			break
+		}
+		anchors[i] = true
+		lower = positions[i]
+	}
+	// Restore known returning rows between the surviving neighbors first,
+	// then fit unfamiliar ordinal slots between all the known boundaries.
+	for pass := 0; pass < 2; pass++ {
+		lower = 0
+		start := 0
+		for i := 0; i <= len(positions); i++ {
+			if i < len(positions) && !anchors[i] {
+				continue
+			}
+			for j := start; j < i; j++ {
+				if next.missingRule(j) || pass == 0 && !returning[j] {
+					continue
+				}
+				lower = max(lower, positions[j])
+				if i < len(positions) {
+					lower = min(lower, positions[i])
+				}
+				positions[j] = lower
+				anchors[j] = true
+			}
+			if i < len(positions) {
+				lower = positions[i]
+			}
+			start = i + 1
+		}
+	}
+	for i := range positions {
+		positions[i] += i
+	}
+	return positions
+}
+
+// Removing a row shifts only the absolute slots that followed that row.
+func omitRuleSlots(positions []int, remove map[int]bool) []int {
+	kept := make([]int, 0, len(positions))
+	for i, pos := range positions {
+		if !remove[i] {
+			kept = append(kept, pos-(i-len(kept)))
+		}
+	}
+	return kept
+}
+
+// Merge the visible positions observed in the editor with the previous gaps
+// for hidden rules. Never move a visible row to preserve a hidden one.
+func (snap fullSnapshot) withHiddenPositions(visible, saved []int, ruleCount int) []int {
+	if len(snap.hiddenSlots) == 0 {
+		return visible
+	}
+	positions := make([]int, len(visible)+len(snap.hiddenSlots))
+	j, lower := 0, 0
+	for i := range positions {
+		if !snap.hiddenSlots[i] {
+			lower = visible[j] - j
+			j++
+		} else if snap.missingRule(i) && i < len(saved) {
+			// The slot is invalid, so neither clamp its historical boundary
+			// to unrelated neighbors nor impose it on a following live row.
+			positions[i] = saved[i]
+			continue
+		} else {
+			if i < len(saved) {
+				lower = max(lower, saved[i]-i)
+			} else if _, local := snap.localSlots[i]; i == 0 && !local {
+				// Contiguous legacy block without explicit positions.
+				lower = ruleCount
+			}
+			if j < len(visible) {
+				lower = min(lower, visible[j]-j)
+			}
+		}
+		positions[i] = i + lower
+	}
+	for i := len(positions); i < len(saved); i++ {
+		lower = max(lower, saved[i]-i)
+		positions = append(positions, i+lower)
+	}
+	return positions
+}
+
+func (s *fullSubscription) removeLocalSlots(kernel map[string]json.RawMessage, index int) {
+	snap := effectiveSubscription(s, kernel)
+	remove := map[int]bool{}
+	for slot, overlay := range snap.localSlots {
+		if index < 0 || index == overlay {
+			remove[slot] = true
+		}
+	}
+	s.RulePositions = omitRuleSlots(s.RulePositions, remove)
+	if index < 0 || len(remove) != 0 || slices.Contains(s.Overlay.Invalid, fmt.Sprintf("rule:%d", index)) {
+		return // no replacement is being promoted to a bare remote
+	}
+	// A bare remote sorts last at its remote ordinal. Re-encode the
+	// patches it would otherwise pass, keeping the same complete order
+	// (including disabled and temporarily absent rows). The saved manual
+	// boundaries can then stay attached to exactly the same slots.
+	patches := s.Overlay.Rules
+	pos := patches[index].Position
+	origin := subscriptionRuleOrigins(s)[index]
+	if origin < 0 {
+		return
+	}
+	if pos != origin {
+		// A genuinely reordered source cannot preserve both orders on
+		// restore. Leave the existing explicit-move semantics untouched.
+		n := 0
+		for i, r := range snap.slotRules {
+			if _, local := snap.localSlots[i]; local {
+				continue
+			}
+			if n >= len(s.Snapshot.Rules) || !sameJSON(r, s.Snapshot.Rules[n]) {
+				return
+			}
+			n++
+		}
+	}
+	// Before the bare row the last available key is origin. After it
+	// the first available key is origin+1. Only one side can cross.
+	before := pos > origin
+	boundary := origin
+	if !before {
+		boundary++
+	}
+	var indices []int
+	var group []subscriptionRulePatch
+	for i, p := range patches {
+		precedes := p.Position < pos || p.Position == pos && i < index
+		if i != index && precedes == before && p.Position >= min(pos, boundary) && p.Position <= max(pos, boundary) {
+			indices = append(indices, i)
+			group = append(group, p)
+		}
+	}
+	sort.SliceStable(group, func(i, j int) bool { return group[i].Position < group[j].Position })
+	for i, j := range indices {
+		group[i].Position = boundary
+		patches[j] = group[i]
+	}
+}
+
 func detachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, prior string) (int, error) {
 	for _, p := range []struct {
 		k string
@@ -1014,27 +1347,27 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 			// reconstructed from the visible rules. Keep that array intact and
 			// detach the old projection before rendering the requested change.
 			captureSubscriptionSettings(s, kernel)
-			if s.ID == p.ID && len(p.AddRule) > 0 {
+			// Capture the absolute slot before the first hide, even for a
+			// subscription imported without explicit rule positions.
+			hiding := p.DisableEdited || p.DisableRemoteRule != nil || p.ToggleRule != nil
+			if s.ID == p.ID && (len(p.AddRule) > 0 || hiding) || len(snap.hiddenSlots) > 0 {
 				rules := rawArray(rawObject(kernel["routing"]), "rules")
 				positions, err := ownedRulePositions(rules, snap.Rules)
 				if err != nil {
 					return nil, subscriptionOwnershipFailure(err)
 				}
-				patch := subscriptionRulePatch{Value: p.AddRule}
-				if p.RulePosition == "top" {
+				positions = snap.withHiddenPositions(positions, s.RulePositions, len(rules))
+				switch p.RulePosition {
+				case "top":
 					for j := range positions {
 						positions[j]++
 					}
-					s.RulePositions = append([]int{0}, positions...)
-					s.Overlay.Rules = append([]subscriptionRulePatch{patch}, s.Overlay.Rules...)
-				} else {
-					patch.Position = len(s.Snapshot.Rules)
-					for _, row := range s.Overlay.Rules {
-						patch.Position = max(patch.Position, row.Position+1)
-					}
-					s.RulePositions = append(positions, len(rules))
-					s.Overlay.Rules = append(s.Overlay.Rules, patch)
+					positions = append([]int{0}, positions...)
+				case "end":
+					// The new addition occupies the first unused ordinal, if any.
+					positions = append(positions[:len(snap.slotRules)], len(rules)+len(snap.hiddenSlots))
 				}
+				s.RulePositions = positions
 			}
 			var err error
 			position, err = detachSubscription(kernel, snap, s.PriorFinal)
@@ -1044,13 +1377,30 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 		}
 		s.Active = boolRef(false)
 	}
+	// Only after detaching the old projection is routing.final the manual
+	// baseline. An inactive profile's saved value may be another profile's MATCH.
+	manualFinal := subscriptionManualFinal(rawObject(kernel["routing"]))
 	for i := range subs {
 		s := &subs[i]
 		if s.ID == target {
+			s.PriorFinal = manualFinal
 			found = true
 			s.Active = boolRef(true)
 		}
 		if s.ID == p.ID {
+			if len(p.AddRule) > 0 {
+				patch := subscriptionRulePatch{Value: p.AddRule}
+				if p.RulePosition == "top" {
+					s.Overlay.Rules = append([]subscriptionRulePatch{patch}, s.Overlay.Rules...)
+				} else {
+					// Reserve zero for top additions, even on MATCH-only profiles.
+					patch.Position = max(1, len(s.Snapshot.Rules))
+					for _, row := range s.Overlay.Rules {
+						patch.Position = max(patch.Position, row.Position+1)
+					}
+					s.Overlay.Rules = append(s.Overlay.Rules, patch)
+				}
+			}
 			if p.Name != nil {
 				n := strings.TrimSpace(*p.Name)
 				if n == "" || len([]byte(n)) > 128 || strings.ContainsAny(n, "\r\n\x00") {
@@ -1091,6 +1441,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 				delete(s.Overlay.Groups, p.RestoreGroup)
 			}
 			if p.RestoreRules {
+				s.removeLocalSlots(kernel, -1)
 				s.Overlay.Rules = nil
 				s.Overlay.Final = nil
 			}
@@ -1120,6 +1471,7 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 				if n < 0 || n >= len(s.Overlay.Rules) {
 					return nil, fail("invalid_params", "restore_rule", "Unknown local rule")
 				}
+				s.removeLocalSlots(kernel, n)
 				s.Overlay.Rules = append(s.Overlay.Rules[:n], s.Overlay.Rules[n+1:]...)
 			}
 			if p.ToggleRule != nil {
@@ -1144,15 +1496,17 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 				} else {
 					var n int
 					if _, err := fmt.Sscanf(p.RemoveInvalid, "rule:%d", &n); err == nil && n >= 0 && n < len(s.Overlay.Rules) {
+						s.removeLocalSlots(kernel, n)
 						s.Overlay.Rules = append(s.Overlay.Rules[:n], s.Overlay.Rules[n+1:]...)
 					}
 				}
 			}
 		}
-		if subActive(*s) {
-			attachSubscription(kernel, effectiveSubscription(s, kernel), position)
-		} else if !snapshotIsEmpty(s.Snapshot) {
-			_ = effectiveSubscription(s, kernel)
+		if subActive(*s) || !snapshotIsEmpty(s.Snapshot) {
+			snap := effectiveSubscription(s, kernel)
+			if subActive(*s) {
+				attachSubscription(kernel, snap, position)
+			}
 		}
 	}
 	if p.DeleteID != "" {
@@ -1287,6 +1641,11 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 // save one change at a time, so added/deleted/replaced manual rules are exact.
 func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnapshot) []json.RawMessage {
 	manual := manualSubscriptionRules(previous, snap)
+	// A settings-only edit cannot change the manual rows. Keep ownership
+	// validation above, but avoid decoding and indexing every rule twice.
+	if bytes.Equal(previous["routing"], next["routing"]) {
+		return manual
+	}
 	before := rawArray(rawObject(previous["routing"]), "rules")
 	after := rawArray(rawObject(next["routing"]), "rules")
 	if len(after) == len(before) && len(manual) > 0 {

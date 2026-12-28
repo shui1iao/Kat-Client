@@ -116,12 +116,15 @@ export function normalizeDesktopSettings(raw: unknown): DesktopSettingsReply {
   const p = isObj(r.preferences) ? r.preferences : {};
   const a = isObj(r.autostart) ? r.autostart : {};
   const days = p.log_retention_days === 1 || p.log_retention_days === 7 || p.log_retention_days === 30 ? p.log_retention_days : undefined;
+  const cycle = p.routing_db_update_days;
   const closeAction: DesktopPreferences['close_action'] = p.close_action === 'quit' ? 'quit' : 'tray';
   const aState: DesktopSettingsReply['autostart']['state'] =
     a.state === 'on' || a.state === 'foreign' || a.state === 'disabled' || a.state === 'error' ? a.state : 'off';
   return {
     preferences: {
       ...(days ? { log_retention_days: days } : {}),
+      ...(cycle === 0 || cycle === 1 || cycle === 3 || cycle === 7 || cycle === 14 || cycle === 30
+        ? { routing_db_update_days: cycle } : {}),
       ...(Array.isArray(p.diagnostic_urls) ? { diagnostic_urls: strList(p.diagnostic_urls) } : {}),
       launch_at_login: Boolean(p.launch_at_login),
       start_hidden: Boolean(p.start_hidden),

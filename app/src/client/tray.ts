@@ -95,6 +95,7 @@ export function traySnapshot(
 
 export interface TrayAPI {
   blocked: () => boolean;
+  editing?: () => boolean;
   lifecycleBlocked?: (action?: 'quit' | 'restart_core' | 'restart_app') => boolean;
   restartCore?: () => Promise<boolean>;
   restartApp?: () => Promise<boolean>;
@@ -110,6 +111,11 @@ export async function handleTrayAction(payload: any, api: TrayAPI) {
   if (payload?.kind === 'quit') {
     const ok = (await api.quit?.()) ?? false;
     if (!ok) await api.show();
+    return;
+  }
+  if ((payload?.kind === 'mode' || payload?.kind === 'member') && api.editing?.()) {
+    api.error(Error('请先保存或取消当前编辑，再从托盘切换模式或节点'));
+    await api.show();
     return;
   }
   const lifecycle = ['restart_core', 'restart_app'].includes(payload?.kind);

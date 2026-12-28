@@ -219,13 +219,11 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 	if e != nil {
 		return nil, errors.New("workspace in use or unavailable")
 	}
-	if expected != nil {
-		if e := checkHandover(workspace, *expected); e != nil {
-			release()
-			return nil, e
-		}
-	}
 	found, e := documentCandidates(workspace)
+	if expected != nil && (e != nil || len(found) != 1) {
+		release()
+		return nil, fail("handover_source", "", "Saved source set changed")
+	}
 	if e != nil {
 		release()
 		return nil, errors.New("cannot inspect client document candidates")
@@ -257,7 +255,16 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 		return nil, candidateConflict(found)
 	}
 	b, e := readPrivate(h.path, maxDocument)
-	if e != nil {
+	if expected != nil {
+		// Check exactly the bytes we will decode. The workspace lock excludes
+		// other Hosts but cannot keep external editors from replacing a file.
+		hist, err := readPrivate(filepath.Join(workspace, "traffic-history.json"), 64<<10)
+		if e != nil || (err != nil && !os.IsNotExist(err)) || checkpointFor(b, hist) != *expected {
+			release()
+			return nil, fail("handover_checkpoint", "", "Committed source or history changed")
+		}
+		_ = h.loadHistoryBytes(hist, err)
+	} else if e != nil {
 		release()
 		return nil, errors.New("cannot read client document")
 	}
@@ -267,7 +274,9 @@ func openWorkspace(workspace string, expected *elevated.Checkpoint) (*Host, erro
 		h.loadMemoryTrend(time.Now())
 		// Statistics are optional. loadHistory retains any error as a write
 		// barrier; do not block a usable workspace on a damaged statistics file.
-		_ = h.loadHistory()
+		if expected == nil {
+			_ = h.loadHistory()
+		}
 		close(histDone)
 	}()
 	var de *Error
@@ -592,8 +601,12 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		// commit. After that call succeeds, finish acceptance even if the
 		// caller cancels: never report cancellation for a committed change.
 		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d)); err != nil {
-			if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, false); failure != nil {
+			lostSOCKS := !h.ownsSOCKSLocked()
+			if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, lostSOCKS); failure != nil {
 				return nil, failure
+			}
+			if lostSOCKS {
+				return nil, fail("rollback_failed", "client.socks_port", "SOCKS listener could not be restored; free the port and reload or restart core")
 			}
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return nil, requestCanceled()
@@ -746,7 +759,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	h.pruneStaleCandidatesLocked(acceptedDir)
 	if applied {
 		h.resetManualLocked()
-		h.localReady = h.checkLocal()
+		h.refreshLocalLocked()
 	}
 	if !isSubscription {
 		h.probes = map[string]kernel.ProbeResult{}
@@ -782,12 +795,33 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	// stale document and can turn a hot preference change into a full reload.
 	return map[string]any{"text": d.text, "path": h.path, "applied": applied, "format": d.format}, nil
 }
+
+func (h *Host) ownsSOCKSLocked() bool {
+	return h.server.OwnsListener(listenAddress(h.doc.client.AllowLAN, h.doc.client.SOCKSPort))
+}
+
+func (h *Host) refreshLocalLocked() {
+	// A different process may answer a valid SOCKS greeting after a
+	// failed rollback. Never use a probe to infer socket ownership.
+	if !h.ownsSOCKSLocked() {
+		h.localReady, h.state = false, "error"
+		return
+	}
+	h.localReady = h.checkLocal()
+	if h.localReady && h.state == "error" {
+		h.state = "running"
+	}
+}
+
 func (h *Host) startLocked() *Error {
 	if e := h.doc.dnsEnableError(); e != nil {
 		h.state = "error"
 		return e
 	}
 	if h.server != nil {
+		if h.state == "error" && !h.localReady {
+			return fail("not_ready", "local", "Local listener unavailable; reload or restart core")
+		}
 		return nil
 	}
 	h.state = "starting"
@@ -837,7 +871,7 @@ func (h *Host) startLocked() *Error {
 	if m != nil {
 		m.start()
 	}
-	h.localReady = h.checkLocal()
+	h.refreshLocalLocked()
 	if !h.localReady {
 		_ = h.stopLocked()
 		h.state = "error"
@@ -922,7 +956,14 @@ func (h *Host) Reload() (any, *Error) {
 	// Reload only the already accepted source, never a new candidate or edited
 	// external bytes. Original YAML comments and scalar tokens stay untouched.
 	if _, e := h.server.ApplyConfig(h.runtimeConfig(h.doc)); e != nil {
+		if !h.ownsSOCKSLocked() {
+			h.localReady, h.state = false, "error"
+			return nil, fail("reload_failed", "client.socks_port", "SOCKS listener unavailable; free the port and retry")
+		}
 		return nil, fail("reload_failed", "kernel", "Reload rejected; previous runtime retained")
+	}
+	if h.state == "error" && !h.localReady {
+		h.refreshLocalLocked()
 	}
 	h.resetManualLocked()
 	h.probes = map[string]kernel.ProbeResult{}

@@ -28,12 +28,12 @@ pub(super) struct Host {
     core: Option<Supervisor>,
     core_error: Error,
     network: Arc<NetworkController>,
-    pub(super) lifecycle: LifecycleFlags,
+    pub(super) lifecycle: Arc<LifecycleFlags>,
     quit_check: std::sync::Mutex<QuitCheck>,
     pub(super) update_listener_stop: Arc<AtomicBool>,
     events: Arc<std::sync::Mutex<crate::safe_log::Ring>>,
     settings: std::sync::Mutex<crate::preferences::DesktopPreferences>,
-    settings_lock: std::sync::Mutex<()>,
+    settings_lock: Arc<std::sync::Mutex<()>>,
     window_memory: std::sync::Mutex<crate::window_geometry::Persistence>,
     pending_maximize: AtomicBool,
     pending_reveal: AtomicBool,
@@ -54,6 +54,10 @@ impl Host {
             .lock()
             .unwrap()
             .record(event, result.as_ref().err().map(|e| e.code.as_str()));
+    }
+    fn explicit_core_started(&self) {
+        let result = crate::update_store::resume::explicit_start(&self.store);
+        if result.is_err() { self.record(crate::safe_log::HostEvent::Recovery, &result); }
     }
     pub(super) fn tray_native_busy(&self) -> bool {
         self.lifecycle.tray_native_busy()
@@ -156,6 +160,7 @@ async fn core_request(
         None
     };
     let result = core.request_public(&method, params, timeout).await;
+    if method == "core.start" && result.is_ok() { state.explicit_core_started(); }
     if let Some(id) = operation {
         state.events.lock().unwrap().operation(
             crate::safe_log::HostEvent::Core,
@@ -229,12 +234,18 @@ async fn confirm_hidden_ports(app: &tauri::AppHandle, state: &Host) {
     let Some(core) = &state.core else { return };
     let Some(identity) = core.transport_identity() else { return };
     let Ok(status) = core.request("status", Value::Null, Duration::from_secs(5)).await else { return };
+    let network = state.network.status().await.ok();
     if app.get_webview_window("main").is_some() {
         return;
     }
     let changed = {
         let mut tray = state.tray_state.lock().unwrap();
-        core.transport_identity() == Some(identity) && tray.seed_hidden_ports(&status)
+        if core.transport_identity() != Some(identity) { return; }
+        let before = tray.revision();
+        if tray.seed_hidden_ports(&status, network.map(|n| n.service.installed)) {
+            state.network.project_tray(&mut tray);
+        }
+        tray.revision() != before
     };
     if changed {
         crate::tray_native::refresh_if_visible(app);
@@ -256,9 +267,13 @@ async fn restart_kernel(app: &tauri::AppHandle, state: &Host) -> Result<()> {
         if state.tray_state.lock().unwrap().invalidate_hidden_ports() {
             crate::tray_native::refresh_if_visible(app);
         }
-        crate::lifecycle::restart(state.network.as_ref(), intent).await?;
-        confirm_hidden_ports(app, state).await;
-        Ok(())
+        let result = crate::lifecycle::restart(state.network.as_ref(), intent).await;
+        if result.is_ok() { state.explicit_core_started(); }
+        // A failed TUN activation can leave a confirmed, running base proxy.
+        if result.is_ok() || crate::lifecycle::StartupOps::tun_failure_preserves_base(state.network.as_ref()) {
+            confirm_hidden_ports(app, state).await;
+        }
+        result
     }
     .await;
     state.record(crate::safe_log::HostEvent::Core, &result);
@@ -289,43 +304,17 @@ async fn lan_addresses() -> Result<Vec<String>> {
 }
 
 #[tauri::command]
-async fn system_proxy_set(state: tauri::State<'_, Host>, enabled: bool) -> Result<NetworkStatus> {
+async fn system_proxy_set(app: tauri::AppHandle, state: tauri::State<'_, Host>, enabled: bool) -> Result<NetworkStatus> {
     let _control = state.control.lock().await;
-    state.ensure_not_app_restarting()?;
-    let id = state.events.lock().unwrap().begin("proxy.set");
-    let started = std::time::Instant::now();
-    let result: Result<NetworkStatus> = async {
-        let status = state.network.proxy_set(enabled).await?;
-        {
-            let _intent = state.settings_lock.lock().unwrap();
-            crate::preferences::set_intent(&state.store, Some(enabled), None).map_err(|_| {
-                Error::new(
-                    "NETWORK_INTENT_PENDING",
-                    "网络状态已提交，但开启意图未能保存；请重试保存，当前网络未被撤销",
-                )
-            })?;
-        }
-        Ok(status)
-    }
-    .await;
-    state.events.lock().unwrap().operation(
-        crate::safe_log::HostEvent::Proxy,
-        "proxy.set",
-        id,
-        crate::log_context::Phase::Complete,
-        result.as_ref().err().map(|e| e.code.as_str()),
-        started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        result.as_ref().err().map(|_| id),
-    );
-    result
+    apply_proxy_set_locked(&app, &state, enabled, false).await
 }
 
 // tun_set releases operation before its caller resumes. Re-read the controller
 // under the menu lock so an older command result cannot undo a monitor update.
-fn refresh_tun_tray(app: &tauri::AppHandle, state: &Host) {
+pub(super) fn refresh_tun_tray(app: &tauri::AppHandle, state: &Host) {
     let changed = {
         let mut tray = state.tray_state.lock().unwrap();
-        tray.set_tun_status(state.network.tun_snapshot().tray_status())
+        state.network.project_tray(&mut tray)
     };
     if changed { crate::tray_native::refresh_if_visible(app); }
 }
@@ -487,7 +476,11 @@ fn tray_sync(
     if let Some(ready) = listener_ready {
         current.listener_ready = ready;
     }
-    if let Some(snapshot) = snapshot {
+    if let Some(mut snapshot) = snapshot {
+        // A delayed WebView response cannot undo a native fallback.
+        if let Some(enabled) = state.network.proxy_snapshot() {
+            snapshot.system_proxy = enabled;
+        }
         current.sync_with_tun(snapshot, state.network.tun_snapshot().tray_status());
     }
     drop(current);
@@ -1362,12 +1355,19 @@ fn ensure_tray(app: &tauri::AppHandle) -> bool {
     }
 }
 
-async fn apply_proxy_set_locked(state: &Host, enabled: bool) -> Result<()> {
+async fn apply_proxy_set_locked(app: &tauri::AppHandle, state: &Host, enabled: bool, from_tray: bool) -> Result<NetworkStatus> {
     state.ensure_not_app_restarting()?;
     let id = state.events.lock().unwrap().begin("proxy.set");
     let started = std::time::Instant::now();
-    let r: Result<()> = async {
-        state.network.proxy_set(enabled).await?;
+    let r: Result<NetworkStatus> = async {
+        let result = if from_tray {
+            state.network.tray_proxy_set(enabled).await
+        } else {
+            state.network.proxy_set(enabled).await
+        };
+        refresh_tun_tray(app, state);
+        let status = result?;
+        if enabled && status.system_proxy.enabled { state.explicit_core_started(); }
         let _intent = state.settings_lock.lock().unwrap();
         crate::preferences::set_intent(&state.store, Some(enabled), None).map_err(|_| {
             Error::new(
@@ -1375,7 +1375,7 @@ async fn apply_proxy_set_locked(state: &Host, enabled: bool) -> Result<()> {
                 "网络状态已提交，但开启意图未能保存；请重试保存，当前网络未被撤销",
             )
         })?;
-        Ok(())
+        Ok(status)
     }
     .await;
     state.events.lock().unwrap().operation(
@@ -1438,23 +1438,15 @@ async fn apply_tun_set_locked(app: &tauri::AppHandle, state: &Host, enabled: boo
 }
 
 async fn execute_toggle_proxy_headless(app: &tauri::AppHandle, state: &Host) {
-    let outcome: Result<bool> = {
+    let outcome = {
         let _control = state.control.lock().await;
         match state.network.status().await {
-            Ok(status) => {
-                let target = !status.system_proxy.enabled;
-                apply_proxy_set_locked(state, target).await.map(|()| target)
-            }
+            Ok(status) => apply_proxy_set_locked(app, state, !status.system_proxy.enabled, false).await,
             Err(e) => Err(e),
         }
     };
     match outcome {
-        Ok(enabled) => {
-            state
-                .tray_state
-                .lock()
-                .unwrap()
-                .apply_headless_result(&crate::tray_controls::Action::SystemProxy { enabled });
+        Ok(_) => {
             let _ = app.emit("network-changed", ());
         }
         Err(e) => tray_feedback(app, e),
@@ -1486,7 +1478,7 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
     let result: Result<()> = match &action {
         Action::SystemProxy { enabled } => {
             let _control = state.control.lock().await;
-            apply_proxy_set_locked(&state, *enabled).await
+            apply_proxy_set_locked(&app, &state, *enabled, true).await.map(|_| ())
         }
         Action::Tun { enabled } => {
             let _control = state.control.lock().await;
@@ -1573,8 +1565,8 @@ async fn execute_tray_action_headless(app: tauri::AppHandle, action: crate::tray
     };
     match result {
         Ok(()) => {
-            // TUN uses the controller's latest observation, not the requested value.
-            if !matches!(action, Action::Tun { .. }) {
+            // Both switches use the controller's latest observation, not the requested value.
+            if !matches!(action, Action::Tun { .. } | Action::SystemProxy { .. }) {
                 state.tray_state.lock().unwrap().apply_headless_result(&action);
             }
             let _ = app.emit("network-changed", ());
@@ -2044,14 +2036,10 @@ pub fn run() {
                     crate::tun_diagnostics::safe_event(&e),
                 );
                 let _ = monitor_handle.emit("network-changed", ());
-            }, move |tun| {
+            }, move |base_restored| {
                 let Some(state) = phase_handle.try_state::<Host>() else { return; };
-                let changed = {
-                    let mut tray = state.tray_state.lock().unwrap();
-                    // Keep a hidden or destroyed main window's native menu up to date.
-                    tray.set_tun_status(tun.tray_status())
-                };
-                if changed { crate::tray_native::refresh_if_visible(&phase_handle); }
+                refresh_tun_tray(&phase_handle, &state);
+                if base_restored { let _ = phase_handle.emit("network-changed", ()); }
             }));
             if let Some(c) = core.clone() {
                 let e = events.clone();
@@ -2149,13 +2137,13 @@ pub fn run() {
                 tray: std::sync::Mutex::new(None),
                 core,
                 core_error,
+                lifecycle: network.lifecycle.clone(),
+                settings_lock: network.settings_lock.clone(),
                 network,
-                lifecycle: LifecycleFlags::new(),
                 quit_check: std::sync::Mutex::new(QuitCheck::Idle),
                 update_listener_stop: Arc::new(AtomicBool::new(false)),
                 events,
                 settings: std::sync::Mutex::new(settings.clone()),
-                settings_lock: std::sync::Mutex::new(()),
                 window_memory: std::sync::Mutex::new(crate::window_geometry::Persistence::default()),
                 pending_maximize: AtomicBool::new(false),
                 pending_reveal: AtomicBool::new(false),
@@ -2176,6 +2164,7 @@ pub fn run() {
                     loop {
                         if matches!(*life.borrow(), Life::Exited(_)) {
                             let state = handle.state::<Host>();
+                            refresh_tun_tray(&handle, &state);
                             // Copy is host-direct even while control is busy. Recheck life
                             // inside the projection lock so a late exit cannot clear a new seed.
                             let changed = {
@@ -2288,6 +2277,7 @@ pub fn run() {
                 } else {
                     Err(state.core_error.clone())
                 };
+                state.network.finish_startup_proxy();
                 let need_tun = matches!(result, Ok(true));
                 if need_tun {
                     // Publish under control so a later explicit OFF can cancel even

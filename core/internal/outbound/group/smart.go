@@ -361,8 +361,9 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 		g.siteReevalLocked(e, now, false)
 		choice = e.current
 	}
-	if i, ok := g.fixedHealthyLocked(); ok && !e.failedRecently(i, now) {
-		choice = i
+	fixedIndex, fixedHealthy := g.fixedHealthyLocked()
+	if fixedHealthy && !e.failedRecently(fixedIndex, now) {
+		choice = fixedIndex
 	} else if e.failedRecently(choice, now) || !g.fallbackUpLocked(choice) {
 		for _, i := range order {
 			if g.fallbackUpLocked(i) && !e.failedRecently(i, now) {
@@ -373,9 +374,8 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 	}
 	// At most one natural half-open per site. Generic probes never clear site
 	// failures. No synthetic request is made to a user's destination.
-	special := false
+	special, explore := false, false
 	half := -1
-	fixedIndex, fixedHealthy := g.fixedHealthyLocked()
 	for i, r := range e.recs {
 		if e.flight == 0 && (!fixedHealthy || i == fixedIndex) && !r.failAt.IsZero() && !now.Before(r.retryAt) && !r.halfOpen && g.fallbackUpLocked(i) && (half < 0 || i < half) {
 			half = i
@@ -392,14 +392,13 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 			choice = trial
 			special = true
 		}
-		canExplore := !g.cfg.hasDamping || !e.stable
+		canExplore := (!g.cfg.head || g.completeRound) && (!g.cfg.hasDamping || !e.stable)
 		if !special && canExplore && g.cfg.exploration > 0 && g.random() < g.cfg.exploration && g.exploring == "" {
 			best := g.siteScoreLocked(order[0], e, now)
 			for _, i := range order {
 				if i != choice && g.explorationEligibleLocked(i) && !e.failedRecently(i, now) && g.siteScoreLocked(i, e, now) <= 1.2*best+35 {
 					choice = i
-					g.exploring = key
-					special = true
+					special, explore = true, true
 					break
 				}
 			}
@@ -408,6 +407,9 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 	if special {
 		g.siteFlightSeq++
 		e.flight = g.siteFlightSeq
+		if explore {
+			g.exploring, g.exploreFlight = key, e.flight
+		}
 	}
 	// Group ranking is cached. A site scores only a bounded sparse set,
 	// never sorts all 1024 configured members for every new connection.
@@ -423,6 +425,14 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 	for i := range e.recs {
 		if i != choice && g.fallbackUpLocked(i) {
 			pool[i] = true
+		}
+	}
+	// The pin must not sneak back in as a hedge or a retry either. Only
+	// the request that just acquired this site's trial may dial it.
+	if fixedIndex >= 0 && half != fixedIndex && e.failedRecently(fixedIndex, now) {
+		delete(pool, fixedIndex)
+		if choice == fixedIndex {
+			choice = -1
 		}
 	}
 	rest := make([]int, 0, len(pool))
@@ -441,10 +451,10 @@ func (g *autoGroup) smartOrderLocked(key string, now time.Time) []int {
 		}
 		return sa < sb
 	})
-	out := []int{choice}
-	out = append(out, rest[:min(maxAttempts-1, len(rest))]...)
-
-	return out
+	if choice < 0 {
+		return rest[:min(maxAttempts, len(rest))]
+	}
+	return append([]int{choice}, rest[:min(maxAttempts-1, len(rest))]...)
 }
 func (g *autoGroup) siteReevalLocked(e *siteEntry, now time.Time, business bool) {
 	best := e.current
@@ -602,6 +612,7 @@ func (g *autoGroup) slowTrialLocked(e *siteEntry, now time.Time, order []int) in
 type siteRec struct {
 	okAt, failAt, retryAt time.Time
 	failures              int
+	failureSeq            uint64 // unlike failures, never reset by a successful exchange
 	halfOpen              bool
 	quality               quality
 }
@@ -716,6 +727,7 @@ func (c *siteCache) record(key string, i int, ok bool, now time.Time, current in
 		r.retryAt = time.Time{}
 	} else {
 		r.failAt = now
+		r.failureSeq++
 		r.failures++
 		r.retryAt = now.Add(circuitBackoff(r.failures))
 	}

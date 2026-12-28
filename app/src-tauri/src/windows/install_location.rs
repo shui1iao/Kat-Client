@@ -48,21 +48,66 @@ pub fn discover()->Result<Option<PathBuf>>{
  let valid=(||{let _pins=pin_chain(&root,true)?;security::verify_protected(&root)?;for n in ["kat-desktop.exe","kat-network-service.exe","BUILD-IDENTITY.json"]{security::verify_protected(&root.join(n))?;}Ok::<_,Error>(())})().is_ok();
  if crate::install_location::legacy_present(exists,valid)?{Ok(Some(root))}else{Ok(None)}
 }
+fn set_record(key: &Key, bytes: &[u8]) -> Result<()> {
+    check(key, true)?;
+    if unsafe { RegSetValueExW(key.0, wide(VALUE).as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32) } != 0 {
+        return Err(regbad());
+    }
+    Ok(())
+}
+
+// An empty authority key is invalid even to journal rollback. Publish the key
+// AND Record together. Never race a replacement by deleting a path on error.
+fn publish_new(parent_key: &Key, bytes: &[u8]) -> Result<()> {
+    use std::ptr::{null, null_mut};
+    unsafe {
+        let tx = Handle(CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, null()));
+        if tx.0 == INVALID_HANDLE_VALUE || tx.0.is_null() {
+            return Err(regbad()); // no non-transactional fallback
+        }
+        let staged = (|| {
+            let mut sd = null_mut();
+            let acl = wide("O:BAG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;BU)");
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+                return Err(regbad());
+            }
+            let sa = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: sd,
+                bInheritHandle: 0,
+            };
+            let mut h = null_mut();
+            let mut disposition = 0;
+            let rc = RegCreateKeyTransactedW(
+                HKEY_LOCAL_MACHINE, wide(AUTHORITY_KEY).as_ptr(), 0, null(), REG_OPTION_NON_VOLATILE,
+                KEY_READ | KEY_SET_VALUE | DELETE | KEY_WOW64_64KEY, &sa, &mut h, &mut disposition, tx.0, null(),
+            );
+            LocalFree(sd);
+            if rc != 0 { return Err(regbad()); }
+            let key = Key(h);
+            if disposition != REG_CREATED_NEW_KEY { return Err(regbad()); }
+            set_record(&key, bytes)
+        })(); // close the transacted key before completing the transaction
+        if staged.is_err() || CommitTransaction(tx.0) == 0 {
+            RollbackTransaction(tx.0);
+            return Err(regbad());
+        }
+        // Flush the same SOFTWARE hive via the already verified, untransacted parent.
+        if RegFlushKey(parent_key.0) != 0 { return Err(regbad()); }
+        Ok(())
+    }
+}
+
 /// A missing clear is a true no-op before any parent verification/creation.
-/// Single RegSetValueExW commits the complete schema/root/SID record atomically.
 pub fn write(value:Option<&Record>)->Result<()>{unsafe{
  let existing=open(AUTHORITY_KEY,KEY_READ|if value.is_some(){KEY_SET_VALUE}else{DELETE})?;
  if !crate::install_location::registration_write_needed(existing.is_some(),value){return Ok(());}
  let _parent=parent(true)?;
  if let Some(v)=value{
   let bytes=crate::install_location::encode_record(v)?;
-  let key=if let Some(k)=existing{k}else{
-   let mut sd=std::ptr::null_mut();if ConvertStringSecurityDescriptorToSecurityDescriptorW(wide("O:BAG:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)(A;;KR;;;BU)").as_ptr(),1,&mut sd,std::ptr::null_mut())==0{return Err(regbad());}
-   let sa=SECURITY_ATTRIBUTES{nLength:std::mem::size_of::<SECURITY_ATTRIBUTES>()as u32,lpSecurityDescriptor:sd,bInheritHandle:0};let mut h=std::ptr::null_mut();let mut disposition=0;
-   let rc=RegCreateKeyExW(HKEY_LOCAL_MACHINE,wide(AUTHORITY_KEY).as_ptr(),0,std::ptr::null(),REG_OPTION_NON_VOLATILE,KEY_READ|KEY_SET_VALUE|DELETE|KEY_WOW64_64KEY,&sa,&mut h,&mut disposition);LocalFree(sd);
-   if rc!=0{return Err(regbad());}let k=Key(h);if disposition!=REG_CREATED_NEW_KEY{return Err(regbad());}k
-  };check(&key,true)?;
-  if RegSetValueExW(key.0,wide(VALUE).as_ptr(),0,REG_SZ,bytes.as_ptr(),bytes.len()as u32)!=0||RegFlushKey(key.0)!=0{return Err(regbad());}
+  let Some(key)=existing else{return publish_new(&_parent,&bytes)};
+  set_record(&key,&bytes)?;
+  if RegFlushKey(key.0)!=0{return Err(regbad());}
  }else{
   let key=existing.ok_or_else(regbad)?;check(&key,true)?;
   if RegDeleteKeyExW(HKEY_LOCAL_MACHINE,wide(AUTHORITY_KEY).as_ptr(),KEY_WOW64_64KEY,0)!=0{return Err(regbad());}
@@ -80,12 +125,14 @@ fn ancestor_acl(path:&Path,volume_root:bool)->Result<()>{unsafe{
 pub fn pin_chain(root:&Path,include_root:bool)->Result<Vec<Handle>>{pin_components(root,include_root,1)}
 pub fn pin_app_chain(root:&Path,include_root:bool)->Result<Vec<Handle>>{pin_components(root,include_root,0)}
 pub fn pin_runtime_chain(root:&Path,include_root:bool)->Result<Vec<Handle>>{pin_components(root,include_root,2)}
+// Attribute-only handles are not sufficient for no-delete sharing. Include
+// FILE_TRAVERSE (the directory execute right) throughout the pinned chain.
 fn pin_components(root:&Path,include_root:bool,policy:u8)->Result<Vec<Handle>>{
  let text=root.to_str().ok_or_else(bad)?;crate::install_location::validate(text)?;
  let volume=wide(&text[..3]);if unsafe{GetDriveTypeW(volume.as_ptr())}!=3 /* DRIVE_FIXED */{return Err(bad());}
  let mut paths=vec![PathBuf::from(&text[..3])];let parts:Vec<&str>=text[3..].split('\\').collect();let count=if include_root{parts.len()}else{parts.len()-1};let mut cur=paths[0].clone();for part in parts.into_iter().take(count){cur.push(part);paths.push(cur.clone());}
  let mut handles=vec![];
- for (i,path) in paths.iter().enumerate(){security::no_reparse(path)?;let p:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();let h=Handle(unsafe{CreateFileW(p.as_ptr(),READ_CONTROL|FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE,std::ptr::null(),OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,std::ptr::null_mut())});if h.0==INVALID_HANDLE_VALUE{return Err(bad());}
+ for (i,path) in paths.iter().enumerate(){security::no_reparse(path)?;let p:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();let h=Handle(unsafe{CreateFileW(p.as_ptr(),READ_CONTROL|FILE_READ_ATTRIBUTES|FILE_TRAVERSE,FILE_SHARE_READ|FILE_SHARE_WRITE,std::ptr::null(),OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,std::ptr::null_mut())});if h.0==INVALID_HANDLE_VALUE{return Err(bad());}
   let mut info=BY_HANDLE_FILE_INFORMATION::default();if unsafe{GetFileInformationByHandle(h.0,&mut info)}==0||info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT!=0||info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY==0{return Err(bad());}
   let mut final_name=vec![0u16;32768];let len=unsafe{GetFinalPathNameByHandleW(h.0,final_name.as_mut_ptr(),final_name.len()as u32,0)};if len==0||len as usize>=final_name.len()||!security::same_path(Path::new(&String::from_utf16_lossy(&final_name[..len as usize])),path){return Err(bad());}
   if policy==1{ancestor_acl(path,i==0)?;}else if policy==2{runtime_ancestor_acl(path)?;}handles.push(h);

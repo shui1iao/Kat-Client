@@ -416,7 +416,7 @@ func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
 			netip.MustParsePrefix("75.4.4.4/32"),
 		},
 		{
-			// Disjoint large set (>100 routes) -> exercises 2-phase withdraw-then-install
+			// Disjoint large set (>100 routes) -> exercises 2-phase coalescing and subdivision
 			netip.MustParsePrefix("25.1.1.1/32"),
 			netip.MustParsePrefix("45.2.2.2/32"),
 			netip.MustParsePrefix("65.3.3.3/32"),
@@ -567,6 +567,114 @@ func TestManagerSetExcludeCIDRsRepeatedHotUpdatesAndCrashSafety(t *testing.T) {
 	for id, row := range osb.rows {
 		if row != nil {
 			t.Fatalf("residual OS row after Disable: %s = %+v", id, row)
+		}
+	}
+}
+
+func TestHotExcludeNeverUncoversRetainedRoutes(t *testing.T) {
+	m, o, _ := fixtureManager(t, false)
+	defer m.Close()
+	ctx := t.Context()
+	prep, e := m.Prepare(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = m.Commit(ctx, prep.Token); e != nil {
+		t.Fatal(e)
+	}
+	defer func() { o.readQuery = nil }()
+	// At every readback, check the whole old/new intersection, including
+	// reverse compensation after a failed installation. Each intersection
+	// of two CIDRs is either empty or the more specific of the two.
+	var common []netip.Prefix
+	o.readQuery = func(_ Adapter, c Change) (*Value, error) {
+		if c.Installed.Route != nil {
+			live := map[netip.Prefix]bool{}
+			for _, v := range o.rows {
+				if v != nil && v.Route != nil {
+					live[netip.PrefixFrom(netip.MustParseAddr(v.Route.Destination), int(v.Route.Prefix))] = true
+				}
+			}
+			for _, p := range common {
+				cover := p
+				for cover.Bits() > 0 && !live[cover] {
+					cover = netip.PrefixFrom(cover.Addr(), cover.Bits()-1).Masked()
+				}
+				if !live[cover] {
+					t.Fatalf("lost %s during %s desired=%v", p, c.ID, c.Desired)
+				}
+			}
+		}
+		return o.rows[c.ID], nil
+	}
+	var previous []netip.Prefix
+	update := func(next []netip.Prefix, fail bool) {
+		t.Helper()
+		before, e := ComputeWintunRoutes(previous)
+		if e != nil {
+			t.Fatal(e)
+		}
+		after, e := ComputeWintunRoutes(next)
+		if e != nil {
+			t.Fatal(e)
+		}
+		common = nil
+		for _, a := range before {
+			for _, b := range after {
+				if a.Overlaps(b) {
+					p := a
+					if b.Bits() > p.Bits() {
+						p = b
+					}
+					common = append(common, p)
+				}
+			}
+		}
+		if fail {
+			o.fail = "route:" + after[0].String()
+		}
+		err := m.SetExcludeCIDRs(ctx, next)
+		o.fail = ""
+		if (err != nil) != fail || !m.Status().Enabled {
+			t.Fatalf("failed=%t err=%v enabled=%v", fail, err, m.Status().Enabled)
+		}
+		if !fail {
+			previous = next
+		}
+	}
+	small := []netip.Prefix{netip.MustParsePrefix("192.168.0.0/16"), netip.MustParsePrefix("fd00::/16")}
+	update(small, false)
+	update(nil, false)
+	a := []netip.Prefix{netip.MustParsePrefix("15.1.1.1/32"), netip.MustParsePrefix("35.2.2.2/32"), netip.MustParsePrefix("55.3.3.3/32"), netip.MustParsePrefix("75.4.4.4/32")}
+	b := []netip.Prefix{netip.MustParsePrefix("25.1.1.1/32"), netip.MustParsePrefix("45.2.2.2/32"), netip.MustParsePrefix("65.3.3.3/32"), netip.MustParsePrefix("85.4.4.4/32")}
+	update(a, false)
+	update(b, true)
+	update(b, false)
+	update(a, false)
+}
+
+func TestHotExcludeNoOverlapCapacity(t *testing.T) {
+	m, o, b := fixtureManager(t, false)
+	defer m.Close()
+	ctx := t.Context()
+	prep, e := m.Prepare(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = m.Commit(ctx, prep.Token); e != nil {
+		t.Fatal(e)
+	}
+	next := []netip.Prefix{netip.MustParsePrefix("2001::1/128"), netip.MustParsePrefix("fe80::/64")}
+	if rows, err := routeChangesFor(next); err != nil || len(rows) != MaxWintunRoutes {
+		t.Fatal(len(rows), err)
+	}
+	seq := b.j.Seq
+	if err := m.SetExcludeCIDRs(ctx, next); err == nil || b.j.Seq != seq || !m.Status().Enabled || len(m.config.ExcludeCIDRs) != 0 {
+		t.Fatalf("expected intact old generation: err=%v seq=%d", err, b.j.Seq)
+	}
+	for _, c := range routeChanges() {
+		if !reflect.DeepEqual(o.rows[c.ID], &c.Installed) {
+			t.Fatalf("lost %s", c.ID)
 		}
 	}
 }

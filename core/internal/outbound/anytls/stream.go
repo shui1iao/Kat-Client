@@ -145,7 +145,24 @@ func releaseRecvBufs(bufs [][]byte) {
 	recvPool.mu.Unlock()
 }
 
-var errClosedByPeer = errors.New("anytls: stream closed by server")
+var (
+	errClosedByPeer    = errors.New("anytls: stream closed by server")
+	errClosedWithReply = &replyWriteError{errClosedByPeer}
+)
+
+// A failed upload can still have a complete reply waiting in Read, or
+// already in the relay's download writer. Keep the actual write failure.
+type replyWriteError struct{ cause error }
+
+func (e *replyWriteError) Error() string { return e.cause.Error() }
+func (e *replyWriteError) Unwrap() error { return e.cause }
+
+// CanDrainReply applies only to the stream that returned this Write error,
+// not to nested carrier errors or a failure on the opposite transfer.
+func CanDrainReply(err error) bool {
+	_, ok := err.(*replyWriteError)
+	return ok
+}
 
 // stream is one logical AnyTLS stream; it is the net.Conn returned by DialTCP.
 // FIN closes the whole logical stream in both directions (the protocol has no
@@ -176,15 +193,21 @@ type stream struct {
 	off      int
 	inBytes  int
 	pooled   bool
+	hadPSH   bool  // a nonempty complete frame reached the queue or direct sink
 	rerr     error // terminal read state (io.EOF after FIN, or failure)
 	werr     error // terminal write state
 	acked    bool
 	synErr   error
 	closed   bool // local Close
-	detached bool // removed from the session, slot released
+	detached bool // detach requested; final release waits for the current write
+	writing  bool // includes an upload awaiting FIFO pickup
+	sendFIN  bool
 
 	inBytesAtomic atomic.Int32
 	stopped       atomic.Bool // true once closed or rerr != nil
+
+	progressMu sync.Mutex
+	progress   func()
 
 	sink       *directSink // non-nil while WriteTo is directly serviced by recvLoop
 	sinkActive bool        // true while recvLoop is inside sink.w.Write
@@ -219,6 +242,7 @@ func newStream(s *session, id uint32) *stream {
 	}
 	st.rd.init()
 	st.wd.init()
+	st.wd.writer = st
 	return st
 }
 
@@ -236,15 +260,33 @@ func signal(c chan struct{}) {
 // and retried locally while keeping stream open 0-RTT on healthy carriers.
 func (st *stream) awaitWriteOnly(ctx context.Context, req *writeReq) error {
 	s := st.s
+	var err error
 	select {
-	case e := <-req.done:
-		return e
+	case err = <-req.done:
 	case <-s.done:
-		return s.cause()
+		err = s.cause()
 	case <-ctx.Done():
-		s.cancel(req)
+		// The caller closes this stream. Withdraw its opening and decide
+		// whether FIN is needed atomically with detachment.
 		return fmt.Errorf("anytls: waiting for server: %w", ctx.Err())
 	}
+	if err != nil {
+		// A complete PSH also proves delivery. Preserve the actual carrier
+		// error after its bytes, rather than replaying the opening or forging EOF.
+		if canceled := ctx.Err(); canceled != nil {
+			return canceled
+		}
+		st.mu.Lock()
+		answered := !st.closed && req.taken && (st.inBytes > 0 || st.rerr == io.EOF || st.synErr == errStreamRefused)
+		if answered && st.inBytes > 0 && st.synErr == nil && (st.werr == nil || st.werr == err) {
+			st.werr = &replyWriteError{err}
+		}
+		st.mu.Unlock()
+		if answered {
+			return nil
+		}
+	}
+	return err
 }
 
 func (st *stream) awaitWrite(ctx context.Context, req *writeReq, needAck bool) error {
@@ -470,6 +512,7 @@ func (st *stream) enqueueIn(b []byte, pooled bool) {
 				st.inHead = 0
 			}
 			st.in = append(st.in, b)
+			st.hadPSH = st.hadPSH || len(b) > 0
 			st.inBytes += len(b)
 			st.inBytesAtomic.Store(int32(st.inBytes))
 			// WriteTo may have installed a sink since recvLoop selected
@@ -502,6 +545,9 @@ func (st *stream) remoteClose(err error) {
 	}
 	if st.werr == nil {
 		st.werr = errClosedByPeer
+		if st.rerr == io.EOF && st.hadPSH && st.synErr == nil {
+			st.werr = errClosedWithReply
+		}
 	}
 	st.stopped.Store(true)
 	if st.inHead == len(st.in) {
@@ -515,13 +561,14 @@ func (st *stream) remoteClose(err error) {
 	st.detach(false)
 }
 
-// abort is session failure: every operation errors (after buffered data).
+// abort is session failure. Do not overwrite a terminal peer response
+// recorded just before the stream could detach from the session.
 func (st *stream) abort(err error) {
 	st.mu.Lock()
-	if st.rerr == nil || st.rerr == io.EOF {
+	if st.rerr == nil {
 		st.rerr = err
 	}
-	if st.werr == nil || st.werr == errClosedByPeer {
+	if st.werr == nil {
 		st.werr = err
 	}
 	st.stopped.Store(true)
@@ -545,11 +592,23 @@ func (st *stream) detach(sendFIN bool) {
 		return
 	}
 	st.detached = true
+	if st.writing {
+		st.sendFIN = sendFIN
+		st.mu.Unlock()
+		return
+	}
 	st.mu.Unlock()
+	st.finishDetach(sendFIN)
+}
+
+func (st *stream) finishDetach(sendFIN bool) {
 	activeStreams.Add(-1)
 	s := st.s
-	s.detachStream(st.id)
-	if sendFIN {
+	fin, release := s.detachStream(st, sendFIN)
+	if !release {
+		return // writeLoop owns the reservation until flush completes
+	}
+	if fin {
 		if err := s.enqueue(&writeReq{wire: appendFrame(nil, cmdFIN, st.id, nil), done: make(chan error, 1)}); errors.Is(err, errQueueFull) {
 			// A FIN cannot be dropped or reordered. Retire this carrier instead
 			// of making Close wait behind a stalled writer.
@@ -665,6 +724,8 @@ func (st *stream) acquireDirectSink() *directSink {
 		st.mu.Unlock()
 		return nil
 	}
+	// recvLoop has the whole nonempty PSH before borrowing a sink.
+	st.hadPSH = true
 	st.sinkActive = true
 	sk := st.sink
 	st.mu.Unlock()
@@ -703,8 +764,34 @@ type buffersWriter interface {
 }
 
 func (st *stream) WriteTo(w io.Writer) (int64, error) {
+	return st.WriteToWithProgress(w, nil)
+}
+
+// SetReadProgress also supports relays using ordinary Read through a group
+// observer, where the stream's WriterTo fast path isn't exposed.
+func (st *stream) SetReadProgress(fn func()) {
+	st.progressMu.Lock()
+	st.progress = fn
+	st.progressMu.Unlock()
+}
+
+func (st *stream) bodyProgress() {
+	st.progressMu.Lock()
+	defer st.progressMu.Unlock()
+	if st.progress != nil && !st.stopped.Load() {
+		st.progress()
+	}
+}
+
+// WriteToWithProgress lets the relay observe split PSH body reads, not
+// delivery. The callback cannot outlive this copy or own a direct sink.
+func (st *stream) WriteToWithProgress(w io.Writer, progress func()) (int64, error) {
 	st.rmu.Lock()
 	defer st.rmu.Unlock()
+	if progress != nil {
+		st.SetReadProgress(progress)
+		defer st.SetReadProgress(nil)
+	}
 	bw, hasBW := w.(buffersWriter)
 	var total int64
 	for {
@@ -881,6 +968,10 @@ func (st *stream) Write(p []byte) (int, error) {
 func (st *stream) writeState() error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	return st.writeStateLocked()
+}
+
+func (st *stream) writeStateLocked() error {
 	if st.closed {
 		return net.ErrClosed
 	}
@@ -896,12 +987,48 @@ func (st *stream) writeState() error {
 	return nil
 }
 
+// A peer can answer the first application write before the raw flush fails.
+// Track complete PSHs, not queue depth: Read or WriteTo may already have
+// taken the last bytes and still be blocked writing them to the client.
+func (st *stream) uploadResult(req *writeReq, err error) error {
+	// Inline writes have no request. For FIFO writes, either req.done or
+	// s.done publishes the final pickup state; don't tag an unsent request.
+	if err == nil || (req != nil && !req.taken) {
+		return err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, errStreamRefused) {
+		return err
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.hadPSH && !st.closed && st.synErr == nil && !st.wd.expired() {
+		return &replyWriteError{err}
+	}
+	return err
+}
+
 // writeData sends data as PSH frames in one writer request: either all of it
 // reaches the writer or (on deadline/close before pickup) none of it does.
 func (st *stream) writeData(data []byte) error {
-	if e := st.writeState(); e != nil {
+	// Pin the reservation across admission, inline writes and the raw TLS
+	// batch flush. A remote FIN may finish Read before this Write returns.
+	st.mu.Lock()
+	if e := st.writeStateLocked(); e != nil {
+		st.mu.Unlock()
 		return e
 	}
+	st.writing = true
+	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		st.writing = false
+		detached, fin := st.detached, st.sendFIN
+		st.mu.Unlock()
+		if detached {
+			st.finishDetach(fin)
+		}
+	}()
 	s := st.s
 	frames := (len(data) + tlsAlignedFrame - 1) / tlsAlignedFrame
 	need := len(data) + headerSize*max(frames, 1)
@@ -919,7 +1046,7 @@ func (st *stream) writeData(data []byte) error {
 		return os.ErrDeadlineExceeded
 	}
 	if !hasDL {
-		ok, err := s.tryAcquireInlineWrite()
+		ok, err := s.acquireInline(st)
 		if err != nil {
 			return err
 		}
@@ -934,7 +1061,7 @@ func (st *stream) writeData(data []byte) error {
 				return os.ErrDeadlineExceeded
 			}
 			if !hasDL2 {
-				return s.writeInline(wire)
+				return st.uploadResult(nil, s.writeInline(wire))
 			}
 			s.releaseInlineWrite()
 		}
@@ -946,11 +1073,11 @@ func (st *stream) writeData(data []byte) error {
 		case <-st.wdone:
 		default:
 		}
-		st.wreq = writeReq{wire: wire, done: st.wdone}
+		st.wreq = writeReq{owner: st, wire: wire, done: st.wdone}
 		req = &st.wreq
 		reusedReq = true
 	} else {
-		req = &writeReq{wire: wire, done: make(chan error, 1)}
+		req = &writeReq{owner: st, wire: wire, done: make(chan error, 1)}
 	}
 	if e := s.enqueue(req); e != nil {
 		if reusedReq {
@@ -964,13 +1091,13 @@ func (st *stream) writeData(data []byte) error {
 		if reusedReq {
 			st.wreq.wire = nil
 		}
-		return e
+		return st.uploadResult(req, e)
 	case <-s.done:
 		if reusedReq {
 			st.wreqBusy = true
 		}
 		st.wbuf = nil
-		return s.cause()
+		return st.uploadResult(req, s.cause())
 	case <-st.wd.done():
 		stop = os.ErrDeadlineExceeded
 	case <-st.closing:
@@ -979,25 +1106,47 @@ func (st *stream) writeData(data []byte) error {
 		stop = errStreamRefused
 	}
 	if s.cancel(req) {
+		// Cancelling this queued body does not stop an opening flush.
+		// Check before the deferred detach releases our reservation.
+		st.interruptWrite(stop)
 		if reusedReq {
 			st.wreq.wire = nil
 		}
 		return stop
 	}
-	// Already on the wire path: report the real outcome.
+	// Cancellation can race pickup. Once taken, interrupt only an exclusive
+	// physical write still belonging to this stream, then await its outcome.
+	st.interruptWrite(stop)
 	select {
 	case e := <-req.done:
 		if reusedReq {
 			st.wreq.wire = nil
 		}
-		return e
+		return st.uploadResult(req, e)
 	case <-s.done:
 		if reusedReq {
 			st.wreqBusy = true
 		}
 		st.wbuf = nil
-		return s.cause()
+		return st.uploadResult(req, s.cause())
 	}
+}
+
+// Mark the carrier failed while the writer token and exclusivity are still
+// proven under s.mu. Never install stream deadlines on shared transports.
+func (st *stream) interruptWrite(cause error) {
+	s := st.s
+	s.mu.Lock()
+	// A remote terminal frame may already have removed this stream while
+	// its opening still holds the exclusive reservation for writeLoop.
+	exclusive := len(s.streams) == 1 && s.streams[st.id] == st || len(s.streams) == 0 && s.releaseOnFlush
+	if s.err != nil || s.writer != st || !exclusive || (cause == os.ErrDeadlineExceeded && !st.wd.expired()) {
+		s.mu.Unlock()
+		return
+	}
+	s.err = &sessionError{cause}
+	s.mu.Unlock()
+	s.fail(cause)
 }
 
 // Close detaches this logical stream. The pool decides whether its carrier
@@ -1021,6 +1170,7 @@ func (st *stream) Close() error {
 	st.wakeDirectSinkLocked()
 	close(st.closing)
 	st.mu.Unlock()
+	st.interruptWrite(net.ErrClosed)
 	if pooled {
 		for i := head; i < len(in); i++ {
 			if in[i] != nil {
@@ -1051,6 +1201,7 @@ var _ net.Conn = (*stream)(nil)
 
 // deadline is a resettable timer-backed channel closed when the deadline passes.
 type deadline struct {
+	writer  *stream // only write deadlines can interrupt an in-flight flush
 	mu      sync.Mutex
 	ch      chan struct{}
 	timer   *time.Timer
@@ -1064,7 +1215,13 @@ func (d *deadline) init() { d.ch = make(chan struct{}) }
 
 func (d *deadline) set(t time.Time) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	var notify bool
+	defer func() {
+		d.mu.Unlock()
+		if notify && d.writer != nil {
+			d.writer.interruptWrite(os.ErrDeadlineExceeded)
+		}
+	}()
 	d.gen++
 	if d.timer != nil {
 		d.timer.Stop()
@@ -1085,15 +1242,20 @@ func (d *deadline) set(t time.Time) {
 	if wait <= 0 {
 		close(d.ch)
 		d.isEnded = true
+		notify = true
 		return
 	}
 	gen := d.gen
 	d.timer = time.AfterFunc(wait, func() {
 		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.gen == gen && !d.isEnded {
+		fire := d.gen == gen && !d.isEnded
+		if fire {
 			close(d.ch)
 			d.isEnded = true
+		}
+		d.mu.Unlock()
+		if fire && d.writer != nil {
+			d.writer.interruptWrite(os.ErrDeadlineExceeded)
 		}
 	})
 }

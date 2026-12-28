@@ -117,6 +117,13 @@ func mustAddr(t *testing.T, s string) outbound.Addr {
 
 func tcpEchoServer(t *testing.T) outbound.Addr {
 	t.Helper()
+	addr, _ := countedTCPEchoServer(t)
+	return addr
+}
+
+func countedTCPEchoServer(t *testing.T) (outbound.Addr, *atomic.Int64) {
+	t.Helper()
+	var accepted atomic.Int64
 	ln, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
@@ -128,15 +135,23 @@ func tcpEchoServer(t *testing.T) outbound.Addr {
 			if e != nil {
 				return
 			}
+			accepted.Add(1)
 			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
-	return mustAddr(t, ln.Addr().String())
+	return mustAddr(t, ln.Addr().String()), &accepted
 }
 
 // udpEchoServer answers each datagram with prefix+payload from its own address.
 func udpEchoServer(t *testing.T, prefix string) outbound.Addr {
 	t.Helper()
+	addr, _ := countedUDPEchoServer(t, prefix)
+	return addr
+}
+
+func countedUDPEchoServer(t *testing.T, prefix string) (outbound.Addr, *atomic.Int64) {
+	t.Helper()
+	var received atomic.Int64
 	pc, e := net.ListenPacket("udp", "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
@@ -149,11 +164,12 @@ func udpEchoServer(t *testing.T, prefix string) outbound.Addr {
 			if e != nil {
 				return
 			}
+			received.Add(1)
 			_, _ = pc.WriteTo(append([]byte(prefix), buf[:n]...), from)
 		}
 	}()
 	ua := pc.LocalAddr().(*net.UDPAddr)
-	return outbound.Addr{Host: ua.IP.String(), Port: uint16(ua.Port)}
+	return outbound.Addr{Host: ua.IP.String(), Port: uint16(ua.Port)}, &received
 }
 
 func baseOptions(server outbound.Addr, password string, tlsOpt *outbound.TLSOptions) outbound.Options {

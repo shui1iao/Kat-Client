@@ -194,7 +194,18 @@ func (m *mixedBridge) forwardSOCKS(client net.Conn, first []byte) {
 		return
 	}
 	dialCtx, cancelDial := context.WithTimeout(m.ctx, mixedPeekTimeout)
-	up, err := (&net.Dialer{Timeout: mixedPeekTimeout}).DialContext(dialCtx, "tcp", addr)
+	var up net.Conn
+	var err error
+	if hb := m.httpTarget.Load(); hb != nil {
+		if s := hb.directServer.Load(); s != nil {
+			up, err = s.DialClientSOCKS(dialCtx, addr)
+		} else {
+			err = net.ErrClosed
+		}
+	} else {
+		// Standalone bridge without a Host or embedded kernel.
+		up, err = (&net.Dialer{}).DialContext(dialCtx, "tcp", addr)
+	}
 	cancelDial()
 	if err != nil {
 		return

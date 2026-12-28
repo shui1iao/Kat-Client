@@ -418,7 +418,7 @@ export function Policies({
                       editMember(g.name, '', true);
                     }}
                     onKeyDown={(e) => e.stopPropagation()}
-                    aria-label="取消固定，恢复自动选择"
+                    aria-label={`取消固定，${c.label(g.name)} 从 ${c.label(g.fixed)} 恢复自动选择`}
                   >
                     <Icon name="pin" size={11} />
                     取消固定
@@ -446,7 +446,7 @@ export function Policies({
                 disabled={c.probeLocked || busy || !health.length}
                 onClick={() => void c.probe('group', g.name)}
                 data-action="test-group"
-                aria-label="策略组测速"
+                aria-label={`策略组测速 ${c.label(g.name)}`}
               >
                 <Icon name={busy ? 'refresh' : 'bolt'} size={15} />
               </button>

@@ -32,18 +32,10 @@ func persistedCheckpoint(workspace, path string) (elevated.Checkpoint, error) {
 	if e != nil {
 		return elevated.Checkpoint{}, e
 	}
-	return elevated.Checkpoint{Schema: 1, SourceSHA256: digest(source), HistorySHA256: digest(history)}, nil
+	return checkpointFor(source, history), nil
 }
-func checkHandover(workspace string, want elevated.Checkpoint) error {
-	c, e := documentCandidates(workspace)
-	if e != nil || len(c) != 1 {
-		return fail("handover_source", "", "Saved source set changed")
-	}
-	got, e := persistedCheckpoint(workspace, filepath.Join(workspace, c[0].filename()))
-	if e != nil || got != want {
-		return fail("handover_checkpoint", "", "Committed source or history changed")
-	}
-	return nil
+func checkpointFor(source, history []byte) elevated.Checkpoint {
+	return elevated.Checkpoint{Schema: 1, SourceSHA256: digest(source), HistorySHA256: digest(history)}
 }
 func (h *Host) prepareHandover(ctx context.Context, params json.RawMessage) (any, *Error) {
 	result, e := h.prepareUpdate(ctx, params)
@@ -55,6 +47,9 @@ func (h *Host) prepareHandover(ctx context.Context, params json.RawMessage) (any
 	checkpoint, err := persistedCheckpoint(h.workspace, h.path)
 	if err != nil {
 		return nil, fail("update_history_failed", "traffic", "Cannot confirm persisted handover checkpoint")
+	}
+	if checkpoint.SourceSHA256 != digest([]byte(h.doc.text)) {
+		return nil, fail("update_source_failed", "text", "Cannot confirm accepted source for handover")
 	}
 	ack := result.(map[string]any)
 	ack["checkpoint"] = checkpoint

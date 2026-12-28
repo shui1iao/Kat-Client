@@ -818,64 +818,62 @@ func (e *Engine) PreviewTarget(ctx context.Context, opts Options, rawTarget stri
 		rawCond := compileRule(&opts.Rules[i], byName)
 		projected[i] = projectTargetCond(rawCond)
 	}
-	if targetInfo.Kind == "ip" {
+	// As in decideDNS, first match is per candidate (including FINAL).
+	// Keep the target-only projection and never revisit pre-DNS rules.
+	candidate := func(host string, ip netip.Addr, start int, resolved bool) (TargetPreview, error) {
 		info := ipInfo{ip: ip}
-		for i := range opts.Rules {
+		for i := start; i < len(projected); i++ {
 			if projected[i] == nil {
 				continue
 			}
-			matched, err := e.evalTargetWithIP(projected[i], "", &info)
+			matched, err := e.evalTargetWithIP(projected[i], host, &info)
 			if err != nil {
 				return TargetPreview{}, err
 			}
 			if matched {
-				return buildMatchedRulePreview(targetInfo, i+1, &opts.Rules[i], false), nil
+				return buildMatchedRulePreview(targetInfo, i+1, &opts.Rules[i], resolved), nil
 			}
 		}
-		return buildFinalPreview(targetInfo, opts.Final, false), nil
+		return buildFinalPreview(targetInfo, opts.Final, resolved), nil
+	}
+	if targetInfo.Kind == "ip" {
+		return candidate("", ip, 0, false)
 	}
 	host := targetInfo.Host
-	resolved := false
-	var infos []ipInfo
-	for i := range opts.Rules {
-		tc := projected[i]
+	for i, tc := range projected {
 		if tc == nil {
 			continue
 		}
-		if !resolved {
-			tri, err := e.evalTargetPreDNS(tc, host, false)
-			if err != nil {
-				return TargetPreview{}, err
-			}
-			if tri == triTrue {
-				return buildMatchedRulePreview(targetInfo, i+1, &opts.Rules[i], false), nil
-			}
-			if tri == triFalse {
-				continue
-			}
-			ips, err := e.lookup(ctx, resolve, host)
-			if err != nil {
-				return TargetPreview{}, previewErr("dns_failed", "DNS 解析失败，无法评估后续 IP 规则")
-			}
-			ips = dedupe(ips)
-			resolved = true
-			addrs := make([]string, len(ips))
-			infos = make([]ipInfo, len(ips))
-			for k, addr := range ips {
-				addrs[k] = addr.String()
-				infos[k] = ipInfo{ip: addr}
-			}
-			targetInfo.Addresses = addrs
+		tri, err := e.evalTargetPreDNS(tc, host, false)
+		if err != nil {
+			return TargetPreview{}, err
 		}
-		for k := range infos {
-			matched, err := e.evalTargetWithIP(tc, host, &infos[k])
-			if err != nil {
-				return TargetPreview{}, err
+		if tri == triTrue {
+			return buildMatchedRulePreview(targetInfo, i+1, &opts.Rules[i], false), nil
+		}
+		if tri == triFalse {
+			continue
+		}
+		ips, err := e.lookup(ctx, resolve, host)
+		if err != nil {
+			return TargetPreview{}, previewErr("dns_failed", "DNS 解析失败，无法评估后续 IP 规则")
+		}
+		ips = dedupe(ips)
+		targetInfo.Addresses = make([]string, len(ips))
+		for k, addr := range ips {
+			targetInfo.Addresses[k] = addr.String()
+		}
+		var firstReject TargetPreview
+		for k, addr := range ips {
+			result, err := candidate(host, addr, i, true)
+			if err != nil || result.Matched.Policy != "reject" {
+				return result, err
 			}
-			if matched {
-				return buildMatchedRulePreview(targetInfo, i+1, &opts.Rules[i], true), nil
+			if k == 0 {
+				firstReject = result
 			}
 		}
+		return firstReject, nil
 	}
-	return buildFinalPreview(targetInfo, opts.Final, resolved), nil
+	return buildFinalPreview(targetInfo, opts.Final, false), nil
 }

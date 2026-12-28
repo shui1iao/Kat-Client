@@ -350,7 +350,13 @@ pub trait AppRestartOps: QuitOps {
     async fn stop_for_app_restart(&self) -> Result<()>;
 }
 pub async fn prepare_app_restart(o: &impl AppRestartOps) -> Result<()> {
-    o.cleanup().await?;
+    if let Err(e) = o.cleanup().await {
+        // Unlike quit(), a failed restart never takes over the pending poll.
+        if e.code == "RECOVERY_PENDING" {
+            o.set_cleanup_waiting(false);
+        }
+        return Err(e);
+    }
     o.stop_for_app_restart().await
 }
 
@@ -360,12 +366,15 @@ pub trait RestartOps: StartupOps {
         StartupOps::cleanup(self).await
     }
     async fn stop_running_core(&self) -> Result<()>;
+    async fn restart_with_plan(&self, plan: StartupPlan) -> Result<()> where Self: Sized {
+        self.cleanup_for_restart().await?;
+        self.stop_running_core().await?;
+        startup(self, plan).await
+    }
 }
 
 pub async fn restart(o: &impl RestartOps, intent: NetworkIntent) -> Result<()> {
-    o.cleanup_for_restart().await?;
-    o.stop_running_core().await?;
-    startup(o, crate::preferences::startup_plan(intent)).await
+    o.restart_with_plan(crate::preferences::startup_plan(intent)).await
 }
 
 pub async fn accepted_control<'a>(

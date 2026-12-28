@@ -41,6 +41,10 @@ func TestSessionRouteValidationOutsidePoolLock(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if e = echoRoundTrip(c, []byte("confirm route")); e != nil {
+		t.Fatal(e)
+	}
+	first := c.(*stream).s
 	c.Close()
 	waitIdle(t, o, 1)
 	var checked atomic.Int32
@@ -59,7 +63,13 @@ func TestSessionRouteValidationOutsidePoolLock(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	c.Close()
+	defer c.Close()
+	if c.(*stream).s != first {
+		t.Fatal("validated carrier was not reused")
+	}
+	if e = echoRoundTrip(c, []byte("reused route")); e != nil {
+		t.Fatal(e)
+	}
 	if checked.Load() != 1 {
 		t.Fatal("route validator not used")
 	}

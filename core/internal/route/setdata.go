@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -45,7 +46,7 @@ func (d *setData) hasIP() bool {
 	return !d.ip.empty() || !d.ipNR.empty() || len(d.geo)+len(d.geoNR) > 0 || d.extraIP
 }
 
-func (d *setData) needsIP(e *Engine) bool {
+func (d *setData) needsIP(e *Engine, q *query) bool {
 	if !d.ip.empty() {
 		return true
 	}
@@ -55,7 +56,7 @@ func (d *setData) needsIP(e *Engine) bool {
 		}
 	}
 	for _, c := range d.extra {
-		if e.needsIP(c) {
+		if e.needsIP(c, q) {
 			return true
 		}
 	}
@@ -63,6 +64,7 @@ func (d *setData) needsIP(e *Engine) bool {
 }
 
 func (d *setData) match(e *Engine, q *query, x *ipInfo) bool {
+	defer runtime.KeepAlive(d)
 	if d.dom.match(q.host) || portIn(d.ports, q.port) {
 		return true
 	}
@@ -92,6 +94,7 @@ func (d *setData) match(e *Engine, q *query, x *ipInfo) bool {
 // tri is the three-valued evaluation of the set (an OR of its entries)
 // before DNS; noResolve is the referencing condition's option.
 func (d *setData) tri(e *Engine, q *query, noResolve bool) int8 {
+	defer runtime.KeepAlive(d)
 	if d.dom.match(q.host) || portIn(d.ports, q.port) {
 		return triTrue
 	}
@@ -104,7 +107,7 @@ func (d *setData) tri(e *Engine, q *query, noResolve bool) int8 {
 			r = triUnknown
 		}
 	}
-	if !noResolve && d.needsIP(e) {
+	if !noResolve && d.needsIP(e, q) {
 		r = triUnknown
 	}
 	if noResolve && r == triUnknown {
@@ -120,6 +123,7 @@ func (d *setData) tri(e *Engine, q *query, noResolve bool) int8 {
 
 // matchStatic is the domain/port part only (tests and tools).
 func (d *setData) matchStatic(host string, port uint16) bool {
+	defer runtime.KeepAlive(d)
 	return d.dom.match(host) || portIn(d.ports, port)
 }
 

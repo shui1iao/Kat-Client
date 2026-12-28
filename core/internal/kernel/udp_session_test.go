@@ -730,7 +730,7 @@ func TestC49ControlledDNSActiveReaders(t *testing.T) {
 		}
 		done := make(chan struct{})
 		readers = append(readers, done)
-		a.activity.Store(time.Now().UnixNano())
+		a.touchActivity(time.Now())
 		go func() { defer close(done); a.returnLoop(u) }()
 	}
 	for i := 0; i < 7; i++ { // More than three original idle windows, no outbound replies.
@@ -743,7 +743,7 @@ func TestC49ControlledDNSActiveReaders(t *testing.T) {
 			}
 		}
 		a.send(ctx, packet{target: c49DNSTarget, payload: c49DNSQuery(t, uint16(30+i))}, idle)
-		if time.Since(time.Unix(0, a.activity.Load())) > idle/2 {
+		if !a.activity.active(idle / 2) {
 			t.Fatal("DNS did not refresh activity")
 		}
 	}

@@ -195,7 +195,7 @@ func ParseFull(b []byte, probe string) (Full, error) {
 		f.RuleSets = append(f.RuleSets, route.RuleSetOptions{Name: name, Format: format, Behavior: behavior, URL: str(m, "url"), Interval: outbound.Duration(time.Duration(n) * time.Second)})
 	}
 	rules, ok := doc["rules"].([]any)
-	if doc["rules"] != nil && !ok {
+	if _, written := doc["rules"]; written && !ok {
 		return f, fullErr("rules", 0, "list_required")
 	}
 	for i, v := range rules {
@@ -229,6 +229,11 @@ func ParseFull(b []byte, probe string) (Full, error) {
 			}
 			f.Ignored = append(f.Ignored, k)
 		}
+	}
+	// MATCH is itself a policy. An entirely empty graph, however, cannot
+	// replace a previously accepted subscription, even on automatic refresh.
+	if len(f.Outbounds)+len(f.Groups)+len(f.RuleSets)+len(f.Rules) == 0 && f.Final == "" {
+		return f, fullErr("subscription", 0, "empty")
 	}
 	// A missing MATCH does not silently overwrite the user's existing final.
 	return f, nil

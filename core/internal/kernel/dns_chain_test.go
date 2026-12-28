@@ -141,12 +141,27 @@ func familyReply(w []byte, mode string) []byte {
 	return b
 }
 
+// Cache-hit fixtures with just an A record must also give AAAA a lifetime.
+func cacheableV4Reply(w []byte, ip string, ttl uint32) []byte {
+	q, _ := dnsRequest(w)
+	if q.Questions[0].Type != dnsmessage.TypeAAAA {
+		return dnsReply(w, []string{ip}, ttl)
+	}
+	m := testSOANodata(q)
+	m.Authorities[0].Header.Name = dnsmessage.MustNewName("example.")
+	m.Authorities[0].Header.TTL = ttl
+	m.Authorities[0].Body.(*dnsmessage.SOAResource).MinTTL = ttl
+	b, _ := m.Pack()
+	return b
+}
+
 func TestDNSChainOrderNegativeAndFamilyCombinations(t *testing.T) {
 	cases := []struct {
 		a, aaaa              string
 		next, success, cache bool
 	}{
 		{"ip", "empty", false, true, true}, {"ip", "fail", false, true, false}, {"fail", "ip", false, true, false},
+		{"ip", "no-soa", false, true, false},
 		{"ip", "timeout", false, true, false}, {"ip", "nx", false, true, false},
 		{"nx", "fail", false, false, false}, {"fail", "nx", false, false, false}, {"nx", "empty", false, false, false},
 		{"empty", "empty", false, false, false}, {"empty", "fail", true, true, true}, {"fail", "empty", true, true, true},
@@ -163,13 +178,19 @@ func TestDNSChainOrderNegativeAndFamilyCombinations(t *testing.T) {
 				if m.Questions[0].Type == dnsmessage.TypeAAAA {
 					mode = tc.aaaa
 				}
+				if tc.a == "ip" && mode == "empty" {
+					return cacheableV4Reply(w, "127.0.0.1", 30)
+				}
+				if mode == "no-soa" {
+					return familyReply(w, "empty")
+				}
 				return familyReply(w, mode)
 			})
 			second := newDNSFixture(t, func(w []byte) []byte {
 				if first.count.Load() != 2 {
 					t.Error("second started before first joined")
 				}
-				return dnsReply(w, []string{"127.0.0.2"}, 900)
+				return cacheableV4Reply(w, "127.0.0.2", 900)
 			})
 			r := chainDNS(t, first.address(), second.address())
 			ips, e := lookupDNS(t, r, "family.example")
@@ -358,7 +379,7 @@ func TestDNSChainWireAddressLimit(t *testing.T) {
 }
 
 func TestDNSChainDefaultPositiveCacheAndDisabled(t *testing.T) {
-	f := newDNSFixture(t, func(w []byte) []byte { return dnsReply(w, []string{"127.0.0.1"}, 30) })
+	f := newDNSFixture(t, func(w []byte) []byte { return cacheableV4Reply(w, "127.0.0.1", 30) })
 	for _, disabled := range []bool{false, true} {
 		var o *DNSOptions
 		if disabled {

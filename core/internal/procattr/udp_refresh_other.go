@@ -2,7 +2,13 @@
 
 package procattr
 
-import "context"
+import (
+	"context"
+	"net/netip"
+	"time"
+)
+
+func UDPReplyDeadline(netip.AddrPort, Identity) time.Time { return time.Time{} }
 
 func (*UDPRefreshGate) PermitReply() bool { return false }
 

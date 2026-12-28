@@ -14,6 +14,39 @@ import (
 	"time"
 )
 
+func TestIPCRejectAmbiguousControlParams(t *testing.T) {
+	h := newHost(t)
+	for _, tc := range []struct{ method, params string }{
+		{"diagnostics.network", `{"kind":"unlock","run":false,"Run":true}`},
+		{"diagnostics.network", `{"kind":"exit","run":false,"\u0052un":true}`},
+		{"diagnostics.network", `{"kind":"exit","kind":"unlock"}`},
+		{"diagnostics.network", `{"kind":"connectivity","Kind":"unlock"}`},
+		{"probe.node", `{"name":"a","Name":"b"}`},
+		{"network.egress.set", `{"schema":3,"enabled":false,"system_dns":[{"address":"a","Address":"b"}]}`},
+		{"network.egress.pause", `null`},
+		{"network.egress.pause", `[]`},
+		{"network.egress.pause", `{"enabled":false}`},
+	} {
+		if _, e := h.Request(t.Context(), tc.method, []byte(tc.params)); e == nil || e.Code != "invalid_params" {
+			t.Errorf("%s %s: got %v, want invalid_params", tc.method, tc.params, e)
+		}
+	}
+	if h.egress != nil {
+		t.Fatal("invalid pause changed egress")
+	}
+	if _, e := h.Request(t.Context(), "diagnostics.network", []byte(`{"kind":"unlock","Run":false}`)); e != nil {
+		t.Fatal("single alias no longer accepted:", e)
+	}
+	if err := uniqueJSON([]byte(`{"A":1,"a":2}`)); err != nil {
+		t.Fatal("control key folding leaked into case-sensitive document keys:", err)
+	}
+	for _, raw := range []json.RawMessage{nil, []byte(`{}`)} {
+		if _, e := h.Request(t.Context(), "network.egress.pause", raw); e != nil || h.egress == nil {
+			t.Fatalf("valid pause: %v", e)
+		}
+	}
+}
+
 func TestSmartUsageFrameFallback(t *testing.T) {
 	makeReply := func(usage bool) Response {
 		p, q := map[string]any{"name": "p"}, map[string]any{"name": "q"}

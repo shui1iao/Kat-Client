@@ -97,7 +97,7 @@ func (h *Host) rollbackApplyLocked(tx *documentSave, routesChanged, localFailed 
 		}
 	}
 	if localFailed {
-		h.localReady = h.checkLocal()
+		h.refreshLocalLocked()
 	}
 	if tx.rollback() != nil {
 		message := "Runtime retained; file restoration FAILED; retry previous document"

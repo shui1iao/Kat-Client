@@ -18,7 +18,24 @@ pub fn validate(path:&str)->Result<()>{
 pub fn same(a:&str,b:&str)->bool{a.eq_ignore_ascii_case(b)}
 pub fn select(existing:Option<&str>,requested:&str)->Result<String>{validate(requested)?;if let Some(old)=existing{validate(old)?;if !same(old,requested){return Err(Error::new("INSTALL_NO_MOVE","Updates must keep the existing installation directory"));}return Ok(old.into());}Ok(requested.into())}
 pub fn legacy_present(service:bool,protected_package:bool)->Result<bool>{if service&&!protected_package{return Err(Error::new("INSTALL_DISCOVERY","Existing service does not match a valid legacy installation"));}Ok(service&&protected_package)}
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) enum SetupJournalKind { Setup, Core, Uninstall }
+#[cfg(any(windows, test))]
+#[derive(serde::Deserialize)]
+pub(crate) struct SetupJournalHeader { pub kind: SetupJournalKind }
+
 #[cfg(test)]mod tests{use super::*;
+ #[test] fn recovery_decoder_requires_a_single_known_tag() {
+     for kind in [SetupJournalKind::Setup, SetupJournalKind::Core, SetupJournalKind::Uninstall] {
+         let s = format!(r#"{{"schema":1,"kind":"{kind:?}","phase":"prepared"}}"#);
+         assert_eq!(serde_json::from_str::<SetupJournalHeader>(&s).unwrap().kind, kind);
+     }
+     for s in [r#"{}"#,r#"{"kind":"uninstall"}"#,r#"{"kind":"Setup","kind":"Uninstall"}"#,r#"{"kind":"Core","files":["#] {
+         assert!(serde_json::from_str::<SetupJournalHeader>(s).is_err());
+     }
+ }
+
  #[test]fn ancestor_ownership_and_replacement_rights_fail_closed(){let owner="S-1-5-18";let user="S-1-5-21-1";for mask in [0x10000000,0x40000000,0x40000,0x80000,0x40,0x10000,2,0x100]{assert!(!ancestor_grant_safe(owner,user,mask,false,false));}assert!(ancestor_grant_safe(owner,user,0x80000000|0x20000000|4,false,false));assert!(ancestor_grant_safe(owner,"S-1-3-0",0x10000000,true,false));assert!(!ancestor_grant_safe(user,"S-1-5-18",0,true,false));assert!(!ancestor_grant_safe(owner,user,0x40,false,true));}
  #[test]fn record_does_not_accept_unknown_fields_or_untrusted_side_channels(){assert!(serde_json::from_str::<Record>(r#"{"schema":1,"root":"C:\\Kat","sid":"S-1-5-21-1","exe":"evil.exe"}"#).is_err());assert!(serde_json::from_str::<Record>(r#"{"root":"C:\\Kat"}"#).is_err());}
  #[test]fn local_dedicated_only(){for p in [r"C:\Kat Client Test",r"C:\Program Files\Kat Client",r"D:\Applications\客户端"]{validate(p).unwrap();}for p in [r"C:\",r"C:relative",r"\relative",r"\\server\share\Kat",r"\\?\C:\Kat",r"\\.\C:\Kat",r"C:\foo\..\Kat",r"C:\foo.\Kat",r"C:\foo \Kat",r"C:\foo:stream",r"C:\NUL\Kat",r"C:\COM1.txt\Kat","C:/Kat",r"C:\\Kat"]{assert!(validate(p).is_err(),"{p}");}}
@@ -83,6 +100,19 @@ pub fn registration_write_needed(present:bool,value:Option<&Record>)->bool{prese
  #[test]fn absent_clear_is_noop_and_existing_snapshot_roundtrips(){
   assert!(!registration_write_needed(false,None));let old=record();assert!(registration_write_needed(false,Some(&old)));assert!(registration_write_needed(true,None));
   let snapshot=encode_record(&old).unwrap();let mut changed=record();changed.root=r"C:\Other Kat".into();let _new=encode_record(&changed).unwrap();let restored=decode_record(1,&snapshot).unwrap();assert_eq!(restored.root,old.root);assert_eq!(restored.sid,old.sid);
+ }
+ #[test]
+ fn first_registration_has_no_visible_empty_key_or_path_delete_fallback() {
+     let src = include_str!("windows/install_location.rs");
+     let create = src.split_once("fn publish_new(").unwrap().1.split_once("pub fn write(").unwrap().0;
+     let mut rest = create;
+     for guard in ["CreateTransaction(", "RegCreateKeyTransactedW(", "disposition != REG_CREATED_NEW_KEY",
+                   "set_record(&key, bytes)", "staged.is_err() || CommitTransaction(tx.0) == 0",
+                   "RollbackTransaction(tx.0)", "RegFlushKey(parent_key.0)"] {
+         rest = rest.split_once(guard).unwrap().1;
+     }
+     assert!(!create.contains("RegDelete"));
+     assert!(!src.contains("RegCreateKeyExW("));
  }
  #[test]fn fixed_64bit_registry_wire_and_missing_clear_precedes_parent_work(){
   let s=include_str!("windows/install_location.rs");assert!(s.contains(r"SOFTWARE\Kat Client Installation"));assert!(s.contains("KEY_WOW64_64KEY"));assert!(s.contains("REG_OPTION_OPEN_LINK"));assert!(s.contains("SymbolicLinkValue"));assert!(s.contains("SE_DACL_PROTECTED"));assert!(s.contains("RegSetValueExW"));assert!(s.contains("decode_record(kind,&b)"));

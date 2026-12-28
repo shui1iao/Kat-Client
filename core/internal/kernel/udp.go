@@ -60,7 +60,7 @@ type udpAssociation struct {
 	outbound4, outbound6, native *net.UDPConn
 	rawNative                    syscall.RawConn
 	v6Native                     bool
-	activity                     atomic.Int64
+	activity                     udpActivity
 	receivedDatagram             atomic.Bool
 	queuedBytes                  atomic.Int64
 	outputMu                     sync.Mutex
@@ -72,9 +72,10 @@ type udpAssociation struct {
 	wg                           sync.WaitGroup
 	// Routing: client address (src_ip_cidr only, never logged) and the lazily
 	// created per-outbound proxy sessions (guarded by mu).
-	source      netip.Addr
-	proxies     map[string]*proxySession
-	proxyClosed bool
+	source          netip.Addr
+	proxies         map[string]*proxySession
+	directConflicts map[directReplyKey]*proxySession // separately budgeted, guarded by mu
+	proxyClosed     bool
 	// Statistics: the association's flow and the route of each direct
 	// target (same lifetime as allowed, guarded by mu) for reply metering.
 	flow   *flow
@@ -222,7 +223,7 @@ func (s *Server) serveUDP(c net.Conn, r request) (retErr error) {
 		return e
 	}
 	established = true
-	a.activity.Store(time.Now().UnixNano())
+	a.touchActivity(time.Now())
 	// One cancellation watcher, sender and return reader per association; never per packet.
 	a.wg.Add(2)
 	go func() {
@@ -546,7 +547,7 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 			// the outbound gets the original target.
 			dst = p.target
 		}
-		rt, cacheable := a.sendProxy(proxy, dst, p.payload, p.target, rule, candidates)
+		rt, cacheable := a.sendProxy(proxy, dst, p.payload, p.target, rule, candidates, overridden)
 		if cacheable && !overridden && proxy != "direct" {
 			a.rcTarget = p.target
 			a.rcProxy = proxy
@@ -613,6 +614,9 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 			a.reverse = map[netip.AddrPort]Address{}
 		}
 		a.reverse[target] = p.target
+	} else {
+		// A plain send supersedes any earlier sniff override for this peer.
+		delete(a.reverse, target)
 	}
 	if rt != nil {
 		if a.routes == nil {
@@ -634,9 +638,7 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 	}
 	a.flow.dialIPs(ips, target.Addr())
 	a.flow.udpUp(rt, len(p.payload))
-	{
-		a.activity.Store(time.Now().UnixNano())
-	}
+	a.touchActivity(time.Now())
 }
 
 // sendDNS accounts only the client DNS payload, not upstream attempts/cache
@@ -674,13 +676,8 @@ func (a *udpAssociation) sendDNS(ctx context.Context, p packet, idle time.Durati
 // DNS-only associations have unused outbound readers too. Renew both their
 // blocking read deadlines and the timestamp checked after a raced timeout.
 func (a *udpAssociation) touchDNSActivity(idle time.Duration) {
-	n := time.Now().UnixNano()
-	for old := a.activity.Load(); n > old; old = a.activity.Load() {
-		if a.activity.CompareAndSwap(old, n) {
-			break
-		}
-	}
-	deadline := time.Unix(0, a.activity.Load()).Add(idle)
+	a.touchActivity(time.Now())
+	deadline := a.activity.deadline(idle)
 	for _, socket := range []*net.UDPConn{a.outbound4, a.outbound6} {
 		if socket != nil {
 			_ = socket.SetReadDeadline(deadline)
@@ -692,10 +689,10 @@ func (a *udpAssociation) returnLoop(socket *net.UDPConn) {
 	b := make([]byte, 65535)
 	idle := a.server.cfg.Limits.UDPIdle.value()
 	for {
-		socket.SetReadDeadline(time.Unix(0, a.activity.Load()).Add(idle))
+		socket.SetReadDeadline(a.activity.deadline(idle))
 		n, src, e := socket.ReadFromUDPAddrPort(b)
 		if e != nil {
-			if timeout, ok := e.(net.Error); ok && timeout.Timeout() && time.Since(time.Unix(0, a.activity.Load())) < idle {
+			if timeout, ok := e.(net.Error); ok && timeout.Timeout() && a.activity.active(idle) {
 				continue
 			}
 			return
@@ -754,18 +751,35 @@ func (a *udpAssociation) acceptReturn(src netip.AddrPort, n int, now time.Time, 
 	if !ok || now.Sub(last) > idle || n > maxDatagram {
 		return netip.AddrPort{}, Address{}, nil, false
 	}
-	a.activity.Store(now.UnixNano())
+	a.touchActivity(now)
 	return a.client, a.reverse[src], a.routes[src], true
 }
 
-// touchActivity preserves the monotonic activity timestamp shared by TUN workers.
-func (a *udpAssociation) touchActivity(now time.Time) {
-	n := now.UnixNano()
-	for old := a.activity.Load(); n > old; old = a.activity.Load() {
-		if a.activity.CompareAndSwap(old, n) {
+// Keep only elapsed nanoseconds, never Unix time. Send and return workers
+// can finish out of order; neither may move the last activity backwards.
+var udpClockStart = time.Now()
+
+type udpActivity struct{ ticks atomic.Int64 }
+
+func (a *udpAssociation) touchActivity(now time.Time) { a.activity.touch(now) }
+
+func (a *udpActivity) touch(now time.Time) {
+	n := int64(now.Sub(udpClockStart))
+	for old := a.ticks.Load(); old == 0 || n > old; old = a.ticks.Load() {
+		if a.ticks.CompareAndSwap(old, n) {
 			return
 		}
 	}
+}
+
+func (a *udpActivity) active(idle time.Duration) bool {
+	return time.Since(udpClockStart)-time.Duration(a.ticks.Load()) < idle
+}
+
+func (a *udpActivity) deadline(idle time.Duration) time.Time {
+	last := time.Duration(a.ticks.Load())
+	now := time.Now()
+	return now.Add(idle - (now.Sub(udpClockStart) - last))
 }
 
 func (a *udpAssociation) outputBatch(client netip.AddrPort, sources []Address, payloads [][]byte, idle time.Duration, routes ...*udpRoute) error {

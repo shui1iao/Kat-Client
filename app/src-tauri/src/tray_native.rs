@@ -3061,6 +3061,11 @@ mod win_imp {
                         hide_hwnd(h);
                     } else if kill_only {
                         KillTimer(hwnd, TIMER_DISMISS);
+                    } else {
+                        // Expiry must not wait for the monitor's RPC or operation lock.
+                        // Release the RefCell before scheduling a possible immediate repaint.
+                        let app = cell.borrow().app.clone();
+                        crate::desktop::refresh_tun_tray(&app, &app.state::<crate::desktop::Host>());
                     }
                 }
                 0

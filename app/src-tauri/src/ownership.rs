@@ -61,7 +61,7 @@ impl ProxyJournal {
   if self.schema!=1 || self.owner_sid!=sid || self.changes.len()>128 {return Err(Error::new("JOURNAL_INVALID","Proxy journal identity or size invalid"));}
   for c in &self.changes {
    for v in [&c.original,&c.installed] {
-    if v.server.len()>32768 || v.bypass.chars().count()>32768 || v.pac.len()>32768 || c.connection.as_ref().is_some_and(|s|s.len()>256) {
+    if v.server.len()>32768 || v.bypass.chars().count()>32768 || v.pac.len()>32768 || c.connection.as_ref().is_some_and(|s|s.encode_utf16().count()>256) {
      return Err(Error::new("JOURNAL_INVALID","Proxy journal value too large"));
     }
    }

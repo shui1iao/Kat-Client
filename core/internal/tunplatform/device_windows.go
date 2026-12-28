@@ -70,11 +70,20 @@ func (d *nativeDevice) MTU() int     { return MTU }
 func (d *nativeDevice) LUID() uint64 { return d.luid }
 func (d *nativeDevice) GUID() string { return d.guid }
 func (d *nativeDevice) ReadPacket(b []byte) (int, error) {
+	return d.ReadPacketWithProbe(b, nil)
+}
+
+// ReadPacketWithProbe samples again after each empty-ring wait. The callback
+// runs synchronously under readMu, without an outstanding ring pointer.
+func (d *nativeDevice) ReadPacketWithProbe(b []byte, before func()) (int, error) {
 	d.readMu.Lock()
 	defer d.readMu.Unlock()
 	for {
 		if d.closed.Load() {
 			return 0, io.ErrClosedPipe
+		}
+		if before != nil {
+			before()
 		}
 		d.readSize = 0
 		p, _, errno := syscall.SyscallN(d.receive, d.session, uintptr(unsafe.Pointer(&d.readSize)))
@@ -170,6 +179,12 @@ func (d *nativeDevice) WritePacket(b []byte) error {
 // ReadPackets drains up to len(dst) packets under one read lock, blocking only
 // when no packet is immediately available in the Wintun ring.
 func (d *nativeDevice) ReadPackets(dst [][]byte, sizes []int) (int, error) {
+	return d.ReadPacketsWithProbe(dst, sizes, nil)
+}
+
+// ReadPacketsWithProbe uses the first receive boundary for the entire drain.
+// Only an empty drain waits and retries with a new boundary.
+func (d *nativeDevice) ReadPacketsWithProbe(dst [][]byte, sizes []int, before func()) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
 	}
@@ -178,6 +193,9 @@ func (d *nativeDevice) ReadPackets(dst [][]byte, sizes []int) (int, error) {
 	for {
 		if d.closed.Load() {
 			return 0, io.ErrClosedPipe
+		}
+		if before != nil {
+			before()
 		}
 		count := 0
 		for count < len(dst) {

@@ -41,7 +41,14 @@ pub struct NetworkController {
     // Fast status only. Never gates recovery, ownership, or control intents.
     pub(super) tun_commit_confirmed: std::sync::atomic::AtomicBool,
     pub(super) tun_fallback_ready: std::sync::atomic::AtomicBool,
-    /// The user turned the system proxy off while an accepted TUN stop was still cleaning up.
+    pub lifecycle: std::sync::Arc<crate::lifecycle::LifecycleFlags>,
+    pub settings_lock: std::sync::Arc<Mutex<()>>,
+    pub(super) base_recovery: Mutex<Option<BaseRecovery>>,
+    last_proxy: Mutex<Option<bool>>,
+    // One-shot proof used only during initial saved-intent startup. The
+    // constructor must retire a previous session's journal before preflight.
+    startup_proxy: Mutex<Option<Result<proxy::FallbackGuard>>>,
+    /// A newer proxy decision or shutdown supersedes delayed fallback.
     pub(super) proxy_declined: std::sync::atomic::AtomicBool,
     pub(super) operation: tokio::sync::Mutex<()>,
     pub(super) proxy_error: Mutex<Option<String>>,
@@ -112,6 +119,8 @@ impl NetworkController {
         if workspace != identity::workspace()? {
             return Err(Error::new("WORKSPACE_IDENTITY", "用户工作区路径与当前登录身份不一致"));
         }
+        let startup_proxy = proxy::journal_path().ok().filter(|p| p.exists())
+            .map(|_| proxy::restored_guard(None));
         let err = proxy::restore().err().map(|e| e.code);
         Ok(Self {
             events: std::sync::Arc::new(Mutex::new(crate::safe_log::Ring::default())),
@@ -123,6 +132,11 @@ impl NetworkController {
             tun_engaged: std::sync::atomic::AtomicBool::new(false),
             tun_commit_confirmed: std::sync::atomic::AtomicBool::new(false),
             tun_fallback_ready: std::sync::atomic::AtomicBool::new(false),
+            lifecycle: Default::default(),
+            settings_lock: Default::default(),
+            base_recovery: Mutex::new(None),
+            last_proxy: Mutex::new(None),
+            startup_proxy: Mutex::new(startup_proxy),
             proxy_declined: std::sync::atomic::AtomicBool::new(false),
             operation: tokio::sync::Mutex::new(()),
             proxy_error: Mutex::new(err),
@@ -246,21 +260,53 @@ impl NetworkController {
             .map_err(|_| Error::new("CORE_NOT_READY", "内核本地入口握手超时"))?
     }
 
-    pub async fn proxy_set(&self, enabled: bool) -> Result<NetworkStatus> {
-        use std::sync::atomic::Ordering::SeqCst;
-        let _lock = self.operation.lock().await;
-        let result = self.proxy_set_unlocked(enabled).await;
-        if result.is_ok() {
-            // Finishing that cleanup must not turn it back on.
-            let stopping = self.tun_engaged.load(SeqCst) && !self.desired_tun.load(SeqCst);
-            self.proxy_declined.store(!enabled && stopping, SeqCst);
-        }
-        result
+    pub(crate) fn finish_startup_proxy(&self) {
+        self.startup_proxy.lock().unwrap().take();
     }
 
-    pub(super) async fn proxy_set_unlocked(&self, enabled: bool) -> Result<NetworkStatus> {
+    pub async fn proxy_set(&self, enabled: bool) -> Result<NetworkStatus> {
+        let _lock = self.operation.lock().await;
+        self.explicit_proxy_unlocked(enabled).await
+    }
+
+    pub(crate) async fn tray_proxy_set(&self, enabled: bool) -> Result<NetworkStatus> {
+        let _lock = self.operation.lock().await;
+        // A click may have been queued before the monitor published its new
+        // revision. Never persist a stale target or silently reverse the click.
+        let current = proxy::enabled()?;
+        *self.last_proxy.lock().unwrap() = Some(current);
+        if current == enabled {
+            return Err(Error::new("TRAY_MENU_STALE", "托盘状态已更新，请重新打开菜单后选择"));
+        }
+        self.explicit_proxy_unlocked(enabled).await
+    }
+
+    async fn explicit_proxy_unlocked(&self, enabled: bool) -> Result<NetworkStatus> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.finish_startup_proxy();
+        // Cancel before I/O: even a failed newer request must not be replayed
+        // or undone by an older cleanup on the next monitor tick.
+        if self.base_recovery.lock().unwrap().is_some()
+            || ((!enabled || self.tun_engaged.load(SeqCst)) && !self.desired_tun.load(SeqCst))
+        {
+            self.cancel_base_recovery();
+        }
+        let before = enabled.then(proxy::fallback_guard).transpose()?;
+        let status = self.proxy_set_unlocked(enabled, before.as_ref(), false).await?;
+        if enabled {
+            // Only confirmed ON supersedes OFF. The old cleanup's task was
+            // removed above; this authorizes future crash recovery, not replay.
+            self.proxy_declined.store(false, SeqCst);
+        }
+        Ok(status)
+    }
+
+    pub(super) async fn proxy_set_unlocked(
+        &self, enabled: bool, guard: Option<&proxy::FallbackGuard>, automatic: bool,
+    ) -> Result<NetworkStatus> {
         self.ensure_core_mutation_settled().await?;
         let result = if enabled {
+            if automatic { self.ensure_fallback_allowed()?; }
             let preferences =
                 crate::preferences::load(&crate::user_store::Store::new(identity::workspace()?)?)?;
             let port = self.endpoint("http").await?;
@@ -268,22 +314,41 @@ impl NetworkController {
                 .core
                 .as_ref()
                 .ok_or_else(|| Error::new("CORE_NOT_READY", "内核不可用"))?;
+            if automatic {
+                self.ensure_fallback_allowed()?;
+                // From here on even CORE_BUSY might be post-write. Never replay.
+                self.stop_base_retries();
+            }
             let mut w = self.watchdog.lock().unwrap();
             let alive = w.as_mut().is_some_and(|p| matches!(p.try_wait(), Ok(None)));
             if !alive {
                 *w = Some(watchdog::spawn(c.pid())?);
             }
-            let result = proxy::enable(port, preferences.custom_bypass());
-            if result.is_err() {
-                let _ = proxy::restore();
+            let result = if automatic {
+                proxy::enable_guarded(port, preferences.custom_bypass(), guard, || self.fallback_allowed())
+            } else {
+                match guard {
+                    Some(before) => proxy::enable_explicit(port, preferences.custom_bypass(), before),
+                    None => proxy::enable(port, preferences.custom_bypass()),
+                }
+            };
+            if !automatic && result.as_ref().is_err_and(|e| e.code != "PROXY_CONFLICT") {
+                let _ = self.restore_proxy_unlocked();
             }
             result
         } else {
-            proxy::restore()
+            self.restore_proxy_unlocked()
         };
         *self.proxy_error.lock().unwrap() = result.as_ref().err().map(|e| e.code.clone());
-        result?;
-        self.status_unlocked().await
+        if let Err(e) = result {
+            if enabled { self.recheck_proxy(); }
+            return Err(e);
+        }
+        let status = self.status_unlocked().await?;
+        if enabled {
+            status.system_proxy.confirm_proxy_enable()?;
+        }
+        Ok(status)
     }
 
     pub async fn bootstrap_snapshot(&self) -> Result<(crate::error::bootstrap_proxy::Endpoint, Value)> {
@@ -321,19 +386,27 @@ impl NetworkController {
         self.status_fast()
     }
 
-    fn status_fast(&self) -> Result<NetworkStatus> {
-        let mut system_proxy = match proxy::enabled() {
-            Ok(true) => SwitchStatus::on(),
-            Ok(false) => match self.proxy_error.lock().unwrap().as_ref() {
-                Some(e) => SwitchStatus::error(e),
-                None => SwitchStatus::off(),
-            },
+    fn proxy_status(&self, remember: bool) -> SwitchStatus {
+        let observed = proxy::observe();
+        let routing_known = observed.is_ok();
+        let mut status = match observed {
+            Ok(o) => {
+                let mut status = if o.enabled { SwitchStatus::on() } else { SwitchStatus::off() };
+                status.error = o.error;
+                status
+            }
             Err(e) => SwitchStatus::error(&e.code),
         };
         if let Some(error) = self.proxy_error.lock().unwrap().clone() {
-            system_proxy.state = "error".into();
-            system_proxy.error = Some(error);
+            status.error = Some(error);
         }
+        if status.error.is_some() { status.state = "error".into(); }
+        if remember && routing_known { self.remember_proxy(&status); }
+        status
+    }
+
+    fn status_fast(&self) -> Result<NetworkStatus> {
+        let system_proxy = self.proxy_status(false);
         let scm = super::scm::query();
         let running = matches!(scm, Ok((_, true, _)));
         let service = match scm {
@@ -368,26 +441,8 @@ impl NetworkController {
     }
 
     pub(super) async fn status_unlocked(&self) -> Result<NetworkStatus> {
-        let monitor_failed = {
-            let mut w = self.watchdog.lock().unwrap();
-            w.as_mut().is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
-        };
-        if monitor_failed && proxy::enabled()? {
-            let _ = proxy::restore();
-            *self.proxy_error.lock().unwrap() = Some("WATCHDOG_EXITED".into());
-        }
-        let mut system_proxy = match proxy::enabled() {
-            Ok(true) => SwitchStatus::on(),
-            Ok(false) => match self.proxy_error.lock().unwrap().as_ref() {
-                Some(e) => SwitchStatus::error(e),
-                None => SwitchStatus::off(),
-            },
-            Err(e) => SwitchStatus::error(&e.code),
-        };
-        if let Some(error) = self.proxy_error.lock().unwrap().clone() {
-            system_proxy.state = "error".into();
-            system_proxy.error = Some(error);
-        }
+        // Check the watchdog and proxy *after* any slow TUN RPC. Do not
+        // return a pre-RPC success if the watcher exited during that wait.
         let tun_error = { self.tun_error.lock().unwrap().clone() };
         let (mut tun, service) = super::service_client::status(tun_error, self).await?;
         if self.tun_engaged.load(std::sync::atomic::Ordering::SeqCst) && !service.running {
@@ -395,6 +450,19 @@ impl NetworkController {
         }
         tun.intent = self.desired_tun.load(std::sync::atomic::Ordering::SeqCst);
         self.remember_tun(&tun);
+        if let Some(code) = self.base_error() {
+            tun.error = Some(code);
+            tun.state = "error".into();
+        }
+        let monitor_failed = {
+            let mut w = self.watchdog.lock().unwrap();
+            w.as_mut().is_some_and(|p| !matches!(p.try_wait(), Ok(None)))
+        };
+        if monitor_failed && proxy::enabled()? {
+            let _ = self.restore_proxy_unlocked();
+            *self.proxy_error.lock().unwrap() = Some("WATCHDOG_EXITED".into());
+        }
+        let system_proxy = self.proxy_status(true);
         *self.last_service.lock().unwrap() = Some(service.clone());
         Ok(NetworkStatus { system_proxy, tun, service })
     }
@@ -408,7 +476,8 @@ impl NetworkController {
             .as_ref()
             .ok_or_else(|| Error::new("CORE_MISSING", "内核不可用"))?;
         if method == "core.stop" {
-            let p = proxy::restore();
+            self.cancel_base_recovery();
+            let p = self.restore_proxy_unlocked();
             let t = self.tun_disable_unlocked().await;
             p?;
             t?;
@@ -453,7 +522,8 @@ impl NetworkController {
         let runtime = runtime_ports(&before);
         let restore = crate::apply_policy::assess(&previous, &next, runtime, running)?;
         if restore.system_proxy {
-            proxy::restore()?;
+            self.cancel_base_recovery();
+            self.restore_proxy_unlocked()?;
         }
         if restore.tun {
             self.tun_disable_unlocked().await?;
@@ -466,7 +536,8 @@ impl NetworkController {
                     && runtime_ports(s).is_some_and(|p| p == next.ports())
             });
             if !good {
-                let p = proxy::restore();
+                self.cancel_base_recovery();
+                let p = self.restore_proxy_unlocked();
                 let t = self.tun_disable_unlocked().await;
                 let _ = (p, t);
                 return Err(Error::new(
@@ -523,8 +594,9 @@ impl NetworkController {
 
     pub async fn cleanup(&self) -> Result<()> {
         let _lock = self.operation.lock().await;
+        self.cancel_base_recovery();
         self.ensure_core_mutation_settled().await?;
-        let p = proxy::restore();
+        let p = self.restore_proxy_unlocked();
         let t = self.tun_disable_unlocked().await;
         if let Err(e) = &p {
             *self.proxy_error.lock().unwrap() = Some(e.code.clone());
@@ -561,7 +633,13 @@ impl crate::lifecycle::StartupOps for NetworkController {
         Ok(())
     }
     async fn proxy(&self) -> Result<()> {
-        self.proxy_set(true).await?;
+        let _lock = self.operation.lock().await;
+        // Restoring saved intent is not an explicit takeover.
+        let initial = self.startup_proxy.lock().unwrap().take();
+        let guard = REPLACEMENT.try_with(|(guard, _)| guard.clone())
+            .unwrap_or_else(|_| initial.unwrap_or_else(proxy::fallback_guard))?;
+        self.proxy_set_unlocked(true, Some(&guard), true).await?;
+        self.proxy_declined.store(false, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
     async fn tun(&self) -> Result<()> {
@@ -656,7 +734,7 @@ impl crate::lifecycle::AppRestartOps for NetworkController {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = proxy::restore();
+        let _ = self.restore_proxy_unlocked();
         Ok(())
     }
 }
@@ -664,13 +742,26 @@ impl crate::lifecycle::AppRestartOps for NetworkController {
 impl crate::lifecycle::RestartOps for NetworkController {
     async fn cleanup_for_restart(&self) -> Result<()> {
         let _lock = self.operation.lock().await;
-        let p = proxy::restore();
+        self.cancel_base_recovery();
+        let p = self.restore_proxy_unlocked();
         let t = self.tun_recover_owned_unlocked().await;
         if let Err(e) = &p {
             *self.proxy_error.lock().unwrap() = Some(e.code.clone());
         }
         p?;
         t
+    }
+    async fn restart_with_plan(&self, plan: crate::preferences::StartupPlan) -> Result<()> {
+        // Capture before cleanup erases the old journal, after any old
+        // operation has settled. Never adopt edits made during replacement.
+        let guard = {
+            let _lock = self.operation.lock().await;
+            proxy::restored_guard(None)
+        };
+        self.cleanup_for_restart().await?;
+        self.stop_running_core().await?;
+        let proxy_first = matches!(plan, crate::preferences::StartupPlan::Restore(i) if i.system_proxy);
+        REPLACEMENT.scope((guard, proxy_first), crate::lifecycle::startup(self, plan)).await
     }
     async fn stop_running_core(&self) -> Result<()> {
         let _lock = self.operation.lock().await;
@@ -822,6 +913,10 @@ impl NetworkController {
         &self,
         intent: Option<&crate::ownership::ProxyJournal>,
     ) -> Result<()> {
+        // A foreign OFF can look identical to the original *after* retirement
+        // restores the remaining fields. Retain any observed conflict, but
+        // always finish retiring the uncertain watcher and cleaning our writes.
+        let intact = intent.map(|_| proxy::handover_intent().map(|_| ())).transpose();
         let previous = self.watchdog.lock().unwrap().take();
         if let Some(mut child) = previous {
             let (child, result) = tokio::task::spawn_blocking(move || {
@@ -832,12 +927,14 @@ impl NetworkController {
             .map_err(|_| Error::new("WATCHDOG_WAIT", "上一代监视器退役状态不确定"))?;
             if let Err(e) = result {
                 *self.watchdog.lock().unwrap() = Some(child);
-                let _ = proxy::restore();
+                let _ = self.restore_proxy_unlocked();
                 return Err(e);
             }
         }
-        proxy::restore()?;
+        self.restore_proxy_unlocked()?;
         let Some(intent) = intent else { return Ok(()) };
+        intact?;
+        self.ensure_fallback_allowed()?;
         let core = self
             .core
             .as_ref()
@@ -847,10 +944,11 @@ impl NetworkController {
         }
         core.hello().await?;
         let _ = self.endpoint("http").await?;
+        self.ensure_fallback_allowed()?;
         let child = watchdog::spawn(core.pid())?;
         *self.watchdog.lock().unwrap() = Some(child);
-        if let Err(e) = proxy::resume_handover(intent) {
-            let _ = proxy::restore();
+        if let Err(e) = proxy::resume_handover(intent, || self.fallback_allowed()) {
+            let _ = self.restore_proxy_unlocked();
             return Err(e);
         }
         let alive = {
@@ -858,10 +956,11 @@ impl NetworkController {
             w.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
         };
         if !alive {
-            let _ = proxy::restore();
+            let _ = self.restore_proxy_unlocked();
             return Err(Error::new("WATCHDOG_EXITED", "恢复后的代理监视器异常退出"));
         }
         *self.proxy_error.lock().unwrap() = None;
+        self.remember_proxy(&SwitchStatus::on());
         Ok(())
     }
 }

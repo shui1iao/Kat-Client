@@ -66,7 +66,32 @@ func parseDNSAnswer(w []byte, id uint16, q dnsmessage.Question) (dnsAnswer, erro
 	if m.Unpack(w) != nil {
 		return out, errDNS
 	}
-	return linkedDNSAnswer(m, q, maxDNSAddresses)
+	if code, ok := dnsResponseCode(m); !ok || code != m.RCode {
+		return out, errDNS
+	}
+	out, e = linkedDNSAnswer(m, q, maxDNSAddresses)
+	if e == nil && !out.nxdomain && len(out.ips) == 0 && len(m.Authorities) > 0 && validDNSResourceLengths(w) {
+		if ttl, proved := dnsNodataTTL(m, out); proved {
+			out.ttl = time.Duration(ttl) * time.Second
+		}
+	}
+	return out, e
+}
+
+// The base header carries only the low four bits of the response code.
+func dnsResponseCode(m dnsmessage.Message) (dnsmessage.RCode, bool) {
+	code := m.RCode
+	opt := false
+	for _, rr := range m.Additionals {
+		if rr.Header.Type == dnsmessage.TypeOPT {
+			if opt || rr.Header.Name.String() != "." {
+				return 0, false
+			}
+			opt = true
+			code |= dnsmessage.RCode(rr.Header.TTL>>24) << 4
+		}
+	}
+	return code, true
 }
 
 // Wire forwarding validates the same CNAME/address relationship without

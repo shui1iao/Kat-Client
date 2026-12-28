@@ -3,6 +3,7 @@ package route
 import (
 	"fmt"
 	"github.com/shui1iao/Kat/internal/procattr"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -129,11 +130,11 @@ func (e *Engine) processTri(c *cond, q *query, x *ipInfo, beforeDNS bool) int8 {
 		}
 		return 1 - v
 	case kRuleSet:
-		return e.dataProcessTri(c.set.data.Load(), q, x, beforeDNS, c.noResolve)
+		return e.dataProcessTri(q.set(c.set), q, x, beforeDNS, c.noResolve)
 	case kInline:
 		return e.dataProcessTri(c.inline, q, x, beforeDNS, false)
 	}
-	if beforeDNS && e.needsIP(c) {
+	if beforeDNS && e.needsIP(c, q) {
 		return triUnknown
 	}
 	if e.match(c, q, x) {
@@ -146,6 +147,9 @@ func (e *Engine) dataProcessTri(d *setData, q *query, x *ipInfo, beforeDNS, noRe
 	if d == nil {
 		return triFalse
 	}
+	// Only the original root owns mmap cleanup. Neither the indexed copy
+	// nor nested conditions (including inline sets) keep that root alive.
+	defer runtime.KeepAlive(d)
 	// Indexed entries contain no process conditions. Evaluate extra entries
 	// without losing unknown attribution in the legacy boolean matcher.
 	indexed := *d
@@ -153,7 +157,7 @@ func (e *Engine) dataProcessTri(d *setData, q *query, x *ipInfo, beforeDNS, noRe
 	if indexed.match(e, q, x) {
 		return triTrue
 	}
-	unknown := beforeDNS && !noResolve && indexed.needsIP(e)
+	unknown := beforeDNS && !noResolve && indexed.needsIP(e, q)
 	for _, c := range d.extra {
 		v := e.processTri(c, q, x, beforeDNS && !noResolve)
 		if v == triTrue {

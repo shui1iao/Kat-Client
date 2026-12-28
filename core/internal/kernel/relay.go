@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/shui1iao/Kat/internal/outbound/anytls"
 )
 
 type bufferPool struct {
@@ -159,6 +161,14 @@ func (s *Server) copyStream(dst, src net.Conn, m meter) (string, error) {
 					w = tcpBuffersWriter{dst}
 				}
 			}
+			if a, ok := src.(*activityStream); ok {
+				if framed, ok := rawSrc.(interface {
+					WriteToWithProgress(io.Writer, func()) (int64, error)
+				}); ok {
+					_, e := framed.WriteToWithProgress(w, a.advance)
+					return "", e
+				}
+			}
 			_, e := wt.WriteTo(w)
 			return "", e
 		}
@@ -207,6 +217,7 @@ type activityStream struct {
 	net.Conn
 	last           *atomic.Int64
 	kernelProgress bool
+	preserveWrites bool // outbound may map a single Write to a protocol record
 	drain          *relayDrain
 }
 
@@ -227,23 +238,50 @@ func (c *activityStream) Read(p []byte) (int, error) {
 	return n, e
 }
 func (c *activityStream) Write(p []byte) (int, error) {
+	// Bound a drain write on the plain side only. Until a subwrite returns
+	// there is no portable evidence of progress inside net.Conn.Write.
+	if !c.preserveWrites && c.drain != nil && c.drain.started.Load() && len(p) > smallRelayBufSize {
+		total := 0
+		for len(p) > 0 {
+			n, err := c.write(p[:min(len(p), smallRelayBufSize)])
+			total += n
+			if err != nil {
+				return total, err
+			}
+			p = p[n:]
+		}
+		return total, nil
+	}
+	return c.write(p)
+}
+func (c *activityStream) write(p []byte) (int, error) {
 	n, e := c.Conn.Write(p)
-	if n > 0 {
+	if e == nil && n != len(p) {
+		e = io.ErrShortWrite
+	}
+	if e == nil && n > 0 {
 		c.advance()
 	}
 	return n, e
 }
 func (c *activityStream) WriteBuffers(b *net.Buffers) (int64, error) {
+	// Keep writev on the hot path. During drain, consume and credit each
+	// completed segment; net.Buffers preserves the tail on a partial error.
+	if c.drain != nil && c.drain.started.Load() {
+		return b.WriteTo(c)
+	}
 	var n int64
 	var e error
 	if bw, ok := c.Conn.(interface {
 		WriteBuffers(*net.Buffers) (int64, error)
 	}); ok {
 		n, e = bw.WriteBuffers(b)
-	} else {
+	} else if _, ok := c.Conn.(*net.TCPConn); ok {
 		n, e = b.WriteTo(c.Conn)
+	} else {
+		return b.WriteTo(c)
 	}
-	if n > 0 {
+	if e == nil && n > 0 {
 		c.advance()
 	}
 	return n, e
@@ -321,7 +359,14 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 	// including the WriterTo/WriteBuffers path, even when TCPIdle is disabled.
 	if !splice || activity != nil {
 		a = &activityStream{Conn: a, last: activity, kernelProgress: splice, drain: &drain}
-		b = &activityStream{Conn: b, last: activity, kernelProgress: splice, drain: &drain}
+		target := &activityStream{Conn: b, last: activity, kernelProgress: splice, drain: &drain, preserveWrites: !rawB}
+		// A framed download may need many transport reads before any payload
+		// is available to copy. Keep metering exclusively at the destination.
+		if framed, ok := b.(interface{ SetReadProgress(func()) }); ok {
+			framed.SetReadProgress(target.advance)
+			defer framed.SetReadProgress(nil)
+		}
+		b = target
 	}
 
 	done := make(chan streamResult, 2)
@@ -354,8 +399,15 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		done <- r
 	}
 	// a is the client side, b the target: b->a is download, a->b upload.
-	go transfer(a, b, down, "download", &drain.targetSet)
-	go transfer(b, a, up, "upload", &drain.clientSet)
+	if sn := sniffOf(ctx); sn != nil && sn.uploadErr != nil {
+		// The initial upload already failed. Do not read more client bytes
+		// or replay the sniffed data. Keep its failure as the first result.
+		done <- streamResult{err: sn.uploadErr, direction: "upload", op: "write"}
+		go transfer(a, b, down, "download", &drain.targetSet)
+	} else {
+		go transfer(a, b, down, "download", &drain.targetSet)
+		go transfer(b, a, up, "upload", &drain.clientSet)
+	}
 	select {
 	case result = <-done:
 	case <-ctx.Done():
@@ -365,7 +417,10 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 		<-done
 		return streamResult{err: ctx.Err()}
 	}
-	if result.err != nil {
+	// A peer-terminated stream can still have a PSH queued or in flight
+	// to the client. Use the normal bounded drain, not an immediate Close.
+	drainReply := result.direction == "upload" && anytls.CanDrainReply(result.err)
+	if result.err != nil && !drainReply {
 		a.Close()
 		b.Close()
 	} else if splice {
@@ -376,7 +431,7 @@ func (s *Server) relayResult(ctx context.Context, a, b net.Conn, idle time.Durat
 	}
 	select {
 	case second := <-done:
-		if result.err == nil && !quietFailure(second.err) {
+		if (result.err == nil || drainReply) && !quietFailure(second.err) {
 			result = second
 		}
 	case <-ctx.Done():

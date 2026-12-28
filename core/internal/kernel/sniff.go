@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/shui1iao/Kat/internal/outbound/anytls"
 	"github.com/shui1iao/Kat/internal/sniff"
 )
 
@@ -21,6 +22,7 @@ type sniffResult struct {
 	host         string // sniffed domain ("" = none)
 	override     bool   // replace an IP destination by host
 	skipFallback bool   // raw SNI/Host hit skip_domain: forbid override and DNS map fallback
+	uploadErr    error  // TCP only: completed upload handed to relay for reply drain
 }
 
 type sniffKey struct{}
@@ -194,9 +196,35 @@ func forwardSniffed(ctx context.Context, out io.Writer, b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Relay does not own the connection yet. Interrupt a blocked first
+	// Write on flow cancellation, and disarm the hook before handoff.
+	var stop func() bool
+	var closed chan struct{}
+	if c, ok := out.(net.Conn); ok && ctx.Done() != nil {
+		closed = make(chan struct{})
+		stop = context.AfterFunc(ctx, func() {
+			c.Close()
+			close(closed)
+		})
+	}
 	n, e := out.Write(b)
 	up, _ := meters(ctx)
 	up.add(n)
+	if stop != nil && !stop() {
+		<-closed
+		return ctx.Err()
+	}
+	if anytls.CanDrainReply(e) {
+		// The sniffed TCP flow owns this result until relay starts. Hand
+		// off the failed upload instead of retrying or dropping the reply.
+		if sn := sniffOf(ctx); sn != nil {
+			sn.uploadErr = e
+			return ctx.Err()
+		}
+	}
 	return e
 }
 

@@ -365,7 +365,10 @@ func decodeHistory(b []byte) (history, error) {
 }
 
 func (h *Host) loadHistory() error {
-	b, e := readPrivate(filepath.Join(h.workspace, "traffic-history.json"), 64<<10)
+	return h.loadHistoryBytes(readPrivate(filepath.Join(h.workspace, "traffic-history.json"), 64<<10))
+}
+
+func (h *Host) loadHistoryBytes(b []byte, e error) error {
 	if os.IsNotExist(e) {
 		h.history = history{Daily: []daily{}}
 		return nil

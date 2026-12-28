@@ -25,7 +25,7 @@ import (
 
 func TestDNSRoutingCNAMEExpiryAndUnrelatedAnswers(t *testing.T) {
 	f := newDNSFixture(t, func(w []byte) []byte {
-		b := dnsReply(w, []string{"127.0.0.1"}, 100)
+		b := cacheableV4Reply(w, "127.0.0.1", 100)
 		var m dnsmessage.Message
 		m.Unpack(b)
 		q := m.Questions[0]
@@ -34,8 +34,14 @@ func TestDNSRoutingCNAMEExpiryAndUnrelatedAnswers(t *testing.T) {
 			m.Answers[i].Header.Name = alias
 		}
 		cn := dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: q.Name, Class: dnsmessage.ClassINET, Type: dnsmessage.TypeCNAME, TTL: 1}, Body: &dnsmessage.CNAMEResource{CNAME: alias}}
+		if q.Type == dnsmessage.TypeAAAA {
+			cn.Header.TTL = 100 // only the positive CNAME can expire this set after 1s
+		}
 		other, _ := dnsmessage.NewName("unrelated.example.")
-		m.Answers = append(m.Answers, cn, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: other, Class: dnsmessage.ClassINET, Type: dnsmessage.TypeA, TTL: 99}, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}}})
+		m.Answers = append(m.Answers, cn)
+		if q.Type == dnsmessage.TypeA || q.Name.String() == "unproved.example." {
+			m.Answers = append(m.Answers, dnsmessage.Resource{Header: dnsmessage.ResourceHeader{Name: other, Class: dnsmessage.ClassINET, Type: dnsmessage.TypeA, TTL: 99}, Body: &dnsmessage.AResource{A: [4]byte{192, 0, 2, 1}}})
+		}
 		b, _ = m.Pack()
 		return b
 	})
@@ -51,6 +57,13 @@ func TestDNSRoutingCNAMEExpiryAndUnrelatedAnswers(t *testing.T) {
 	time.Sleep(1050 * time.Millisecond)
 	if _, e = lookupDNS(t, r, "alias.example"); e != nil || f.count.Load() != before+2 {
 		t.Fatal("authoritative CNAME TTL not applied", e, f.count.Load())
+	}
+	// An unrelated address in the empty family is not proof, even with SOA.
+	if ips, err := lookupDNS(t, r, "unproved.example"); err != nil || len(ips) != 1 || ips[0] != a[0] {
+		t.Fatal("unrelated address used", ips, err)
+	}
+	if _, ok := r.cached("unproved.example"); ok {
+		t.Fatal("unproved empty family cached")
 	}
 }
 

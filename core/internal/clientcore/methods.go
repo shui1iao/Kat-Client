@@ -7,6 +7,7 @@ import (
 	"github.com/shui1iao/Kat/internal/clientegress"
 	"github.com/shui1iao/Kat/internal/kernel"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -32,6 +33,12 @@ func (h *Host) Request(ctx context.Context, method string, params json.RawMessag
 	}
 	if h.tunSession != nil && method != "network.egress.get" && (method == "network.egress.set" || method == "network.egress.pause") {
 		return nil, fail("TUN_ENGINE_RETIRED", "network.egress", "Physical lifecycle is owned by core TUN Manager")
+	}
+	// encoding/json also matches struct fields case-insensitively. Reject
+	// ambiguous aliases before dispatch, including nested egress endpoints.
+	// Subscription edits carry opaque JSON, not just control structs.
+	if len(params) != 0 && params[0] == '{' && !strings.HasPrefix(method, "subscription.") && uniqueJSONKeys(params, true) != nil {
+		return nil, fail("invalid_params", "params", "Expected unambiguous JSON object")
 	}
 	switch method {
 	case "network.tun.prepare":
@@ -241,6 +248,9 @@ func (h *Host) Request(ctx context.Context, method string, params json.RawMessag
 		}
 		return h.EgressGet(), nil
 	case "network.egress.pause":
+		if e := decodeParams(params, &struct{}{}); e != nil {
+			return nil, e
+		}
 		h.mu.Lock()
 		if h.egress == nil {
 			h.egress = clientegress.Blocked()

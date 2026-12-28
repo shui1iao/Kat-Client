@@ -53,14 +53,34 @@ func cachedUDPTuple(q Query) (Identity, bool) {
 	return id, ok
 }
 
+// UDPReplyDeadline returns the original proof deadline, not a fresh TTL
+// measured from a cache hit. Neither reply traffic nor admission extends it.
+func UDPReplyDeadline(source netip.AddrPort, owner Identity) time.Time {
+	// Never borrow another lookup's cached negative for a failed query,
+	// even if both identities are reported as unknown/0/0.
+	if owner.Status != "known" {
+		if result, _ := udpTupleResult(owner); result == nil {
+			return time.Time{}
+		}
+	}
+	udpTupleCache.RLock()
+	e := udpTupleCache.m[source]
+	udpTupleCache.RUnlock()
+	if e.id == nil || !e.live(time.Now()) || e.id.Status != owner.Status || e.id.UDPContinuity() != owner.UDPContinuity() || e.refresh != nil && e.refresh.gate.active.Load() != e.refresh {
+		return time.Time{}
+	}
+	return e.deadline
+}
+
 // Only overlap reply admission with a scan brought forward from a future
 // cache miss. The original cache entry, not the scan, grants this permission.
 func (g *UDPRefreshGate) PermitReply() bool {
 	r := g.active.Load()
-	if r == nil {
+	// A device probe may be holding the runtime writer. Contention is
+	// not a grant; the caller can wait and retry outside that writer.
+	if r == nil || !udpTupleCache.TryRLock() {
 		return false
 	}
-	udpTupleCache.RLock()
 	defer udpTupleCache.RUnlock()
 	e := udpTupleCache.m[r.source]
 	now := time.Now()
@@ -184,13 +204,16 @@ func publishUDPTuple(ctx context.Context, q Query, id Identity) Identity {
 					delete(udpTupleCache.m, k)
 				}
 			}
-			if len(udpTupleCache.m) >= 1024 {
-				// Keep in-flight generation markers even past expiry. They
-				// grant no cache hit or reply permission past the old TTL.
+			// Amortize the locked expiry sweep over at least 64 new
+			// sources. Never evict an in-flight generation, even after
+			// expiry; its original TTL still bounds reply permission.
+			if len(udpTupleCache.m) > 1024-64 {
 				for k, v := range udpTupleCache.m {
 					if v.refresh == nil {
 						delete(udpTupleCache.m, k)
-						break
+						if len(udpTupleCache.m) <= 1024-64 {
+							break
+						}
 					}
 				}
 				if len(udpTupleCache.m) >= 1024 {

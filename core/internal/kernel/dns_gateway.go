@@ -30,6 +30,8 @@ type dnsTTLSlot struct {
 
 type dnsWireEntry struct {
 	policy         dnsWirePolicy
+	extended       byte // upper eight RCODE bits, restored in the per-caller OPT
+	emptyFamily    bool
 	wire           []byte
 	ttlSlots       []dnsTTLSlot
 	server         string
@@ -295,6 +297,8 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 	qName := ""
 	qType := ""
 	var eventWire []byte
+	var extended byte
+	var emptyFamily bool
 	mode := "custom"
 	if len(r.upstreams) == 0 {
 		mode = "system"
@@ -309,7 +313,7 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 			inspect = response
 		}
 		if result == nil && len(inspect) >= 12 {
-			rcode := dnsmessage.RCode(inspect[3] & 0x0f)
+			rcode := dnsmessage.RCode(extended)<<4 | dnsmessage.RCode(inspect[3]&0x0f)
 			ancount := binary.BigEndian.Uint16(inspect[6:8])
 			if rcode == dnsmessage.RCodeNameError {
 				category = "nxdomain"
@@ -317,7 +321,7 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 			} else if rcode != dnsmessage.RCodeSuccess {
 				category = "dns"
 				outcome = "error"
-			} else if ancount == 0 {
+			} else if ancount == 0 || emptyFamily {
 				category = "nodata"
 				outcome = "nodata"
 			} else {
@@ -509,6 +513,7 @@ func (r *internalDNS) gatewayWithPolicy(ctx context.Context, wire []byte, tcp bo
 		return nil, err
 	}
 	cacheHit, usedServer = hit, entry.server
+	extended, emptyFamily = entry.extended, entry.emptyFamily
 	out, ok := buildWireReply(r, entry, m, p.now(), epoch, ednsLimit, hasOPT, tcp, hostScope, &eventWire, hit)
 	if !ok {
 		return nil, errDNS
@@ -609,7 +614,17 @@ func (r *internalDNS) exchangeGateway(ctx context.Context, p *internalDNS, pol *
 		if answer.Unpack(b) != nil || !matchesWireReply(answer, m.ID, q) {
 			continue
 		}
-		if answer.RCode == dnsmessage.RCodeSuccess || answer.RCode == dnsmessage.RCodeNameError {
+		code, valid := dnsResponseCode(answer)
+		if !valid || code > 15 && binary.BigEndian.Uint16(wire[10:12]) == 0 {
+			continue // a non-EDNS caller cannot receive an extended error
+		}
+		answer.RCode = code
+		if code == dnsmessage.RCodeSuccess || code == dnsmessage.RCodeNameError {
+			if code == dnsmessage.RCodeSuccess && (q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA) {
+				if _, ok := linkedWireAddresses(answer, q); !ok {
+					continue // an unconnected address must not become a positive answer
+				}
+			}
 			rawMsg = answer
 			rawSrv = curSrv
 			gotPrimary = true
@@ -672,6 +687,11 @@ func (r *internalDNS) exchangeGateway(ctx context.Context, p *internalDNS, pol *
 	if pol != nil && pol.server != nil && !localDNSName(name) && stripECHRecords(&rawMsg) {
 		rawMsg.AuthenticData = false // the upstream did not authenticate our edited RRsets
 	}
+	extended := byte(rawMsg.RCode >> 4)
+	if extended != 0 {
+		// Never pass error payloads to address consumers as a base NOERROR.
+		rawMsg = dnsGatewayReply(m, rawMsg.RCode&15)
+	}
 	stripOPTRecords(&rawMsg)
 
 	cleanBytes, packErr := rawMsg.Pack()
@@ -679,20 +699,20 @@ func (r *internalDNS) exchangeGateway(ctx context.Context, p *internalDNS, pol *
 		return dnsWireEntry{}, packErr
 	}
 	entry := dnsWireEntry{wire: cleanBytes, server: rawSrv, policy: key.policy, epoch: key.epoch, added: p.now()}
-	// The validated fallback can be alias-only NODATA. Its CNAME TTL
-	// is not a positive lifetime for the requested family.
-	positive := len(rawMsg.Answers) > 0
-	if fallbackSucceeded {
-		positive = false
+	entry.extended = extended
+	// Both ordinary and proxy replies may contain a CNAME chain without
+	// the requested family. Keep those records but not a positive entry.
+	if q.Type == dnsmessage.TypeA || q.Type == dnsmessage.TypeAAAA {
+		entry.emptyFamily = true
 		for _, rr := range rawMsg.Answers {
 			if rr.Header.Type == q.Type {
-				positive = true
+				entry.emptyFamily = false
 				break
 			}
 		}
 	}
 	if ttl := minWireTTL(rawMsg); p.capacity > 0 && ttl > 0 && !rawMsg.Truncated &&
-		rawMsg.RCode == dnsmessage.RCodeSuccess && positive &&
+		extended == 0 && rawMsg.RCode == dnsmessage.RCodeSuccess && len(rawMsg.Answers) > 0 && !entry.emptyFamily &&
 		(pol == nil || !replyHasBlackholeIP(rawMsg)) {
 		if slots, valid := scanDNSTTLSlotsInto(cleanBytes, nil); valid {
 			entry.ttlSlots = slots
@@ -744,6 +764,7 @@ func buildWireReply(r *internalDNS, entry dnsWireEntry, m dnsmessage.Message, no
 		ar := binary.BigEndian.Uint16(out[10:12])
 		binary.BigEndian.PutUint16(out[10:12], ar+1)
 		out = append(out, ednsOPTRRWire[:]...)
+		out[len(entry.wire)+5] = entry.extended
 		if *eventWire == nil {
 			*eventWire = out
 		}
@@ -1139,9 +1160,9 @@ func stripECHRecords(m *dnsmessage.Message) bool {
 
 func minWireTTL(m dnsmessage.Message) uint32 {
 	ttl := uint32(300)
-	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities} {
+	for _, section := range [][]dnsmessage.Resource{m.Answers, m.Authorities, m.Additionals} {
 		for _, rr := range section {
-			if rr.Header.TTL < ttl {
+			if rr.Header.Type != dnsmessage.TypeOPT && rr.Header.TTL < ttl {
 				ttl = rr.Header.TTL
 			}
 		}
@@ -1212,6 +1233,22 @@ func matchesWireReply(m dnsmessage.Message, id uint16, q dnsmessage.Question) bo
 	return got.Type == q.Type && got.Class == q.Class && strings.EqualFold(got.Name.String(), q.Name.String())
 }
 
+// Both primary and proxy wire replies are forwarded whole. Every address
+// in Answers must belong to this question's family and CNAME chain.
+func linkedWireAddresses(m dnsmessage.Message, q dnsmessage.Question) (dnsAnswer, bool) {
+	a, err := linkedDNSAnswer(m, q, len(m.Answers))
+	if err != nil {
+		return a, false
+	}
+	addresses := 0
+	for _, rr := range m.Answers {
+		if rr.Header.Type == dnsmessage.TypeA || rr.Header.Type == dnsmessage.TypeAAAA {
+			addresses++
+		}
+	}
+	return a, addresses == len(a.ips)
+}
+
 // An empty family is not an absent name. Accept a proved NODATA, not a
 // referral or arbitrary empty success, in place of a suspect local NXDOMAIN.
 // A signed zone adds one or more of these beside each CNAME.
@@ -1234,11 +1271,26 @@ func proxyDNSReply(wire []byte, id uint16, q dnsmessage.Question) (dnsmessage.Me
 			opt = true
 		}
 	}
+	if !validDNSResourceLengths(wire) {
+		return m, false
+	}
+	a, ok := linkedWireAddresses(m, q)
+	if !ok {
+		return m, false
+	}
+	if len(a.ips) != 0 {
+		return m, true
+	}
+	_, proved := dnsNodataTTL(m, a)
+	return m, proved
+}
+
+func validDNSResourceLengths(wire []byte) bool {
 	// Unpack decodes fixed-format bodies from the packet, not a slice
 	// limited by each RDLENGTH. Check the actual RR boundaries too.
 	slots, ok := scanDNSTTLSlotsInto(wire, nil)
 	if !ok {
-		return m, false
+		return false
 	}
 	for _, slot := range slots {
 		off := int(slot.off)
@@ -1246,43 +1298,44 @@ func proxyDNSReply(wire []byte, id uint16, q dnsmessage.Question) (dnsmessage.Me
 		switch dnsmessage.Type(binary.BigEndian.Uint16(wire[off-4:])) {
 		case dnsmessage.TypeA:
 			if n != 4 {
-				return m, false
+				return false
 			}
 		case dnsmessage.TypeAAAA:
 			if n != 16 {
-				return m, false
+				return false
 			}
 		case dnsmessage.TypeCNAME:
 			if end, ok := skipDNSWireName(wire, off+6); !ok || end != off+6+n {
-				return m, false
+				return false
 			}
 		case dnsmessage.TypeSOA:
 			end, ok := skipDNSWireName(wire, off+6)
 			if !ok {
-				return m, false
+				return false
 			}
 			if end, ok = skipDNSWireName(wire, end); !ok || end+20 != off+6+n {
-				return m, false
+				return false
 			}
 		}
 	}
-	a, err := linkedDNSAnswer(m, q, len(m.Answers))
-	if err != nil {
-		return m, false
-	}
-	if len(a.ips) != 0 {
-		return m, true
-	}
+	return true
+}
+
+// RFC 2308: proof and lifetime are distinct; zero proves NODATA for
+// this response but must not extend the lifetime of a combined address set.
+func dnsNodataTTL(m dnsmessage.Message, a dnsAnswer) (uint32, bool) {
 	// A negative may have CNAME answers, but every answer must belong
 	// to the validated chain. Only the terminal zone can prove NODATA.
+	ttl := uint32(300)
 	owners := make(map[string]bool, a.aliases)
 	for _, rr := range m.Answers {
 		name, err := dnsName(rr.Header.Name.String())
 		if err != nil {
-			return m, false
+			return 0, false
 		}
 		if rr.Header.Type == dnsmessage.TypeCNAME {
 			owners[name] = true
+			ttl = min(ttl, rr.Header.TTL)
 		}
 	}
 	signatures := 0
@@ -1292,11 +1345,11 @@ func proxyDNSReply(wire []byte, id uint16, q dnsmessage.Question) (dnsmessage.Me
 		}
 	}
 	if a.aliases+signatures != len(m.Answers) {
-		return m, false
+		return 0, false
 	}
 	name, err := dnsName(a.terminal)
 	if err != nil {
-		return m, false
+		return 0, false
 	}
 	proved := false
 	for _, rr := range m.Authorities {
@@ -1307,17 +1360,18 @@ func proxyDNSReply(wire []byte, id uint16, q dnsmessage.Question) (dnsmessage.Me
 		zone, err := dnsName(rr.Header.Name.String())
 		if proved || !ok || rr.Header.Class != dnsmessage.ClassINET || err != nil ||
 			(name != zone && !strings.HasSuffix(name, "."+zone)) {
-			return m, false
+			return 0, false
 		}
 		if _, err = dnsName(soa.NS.String()); err != nil {
-			return m, false
+			return 0, false
 		}
 		if _, err = dnsName(soa.MBox.String()); err != nil {
-			return m, false
+			return 0, false
 		}
+		ttl = min(ttl, rr.Header.TTL, soa.MinTTL)
 		proved = true
 	}
-	return m, proved
+	return ttl, proved
 }
 
 func (s *Server) fallbackProxyTCPDNS(ctx context.Context, p *internalDNS, flight *dnsWireFlight, proxyOutbound string, query dnsmessage.Message, q dnsmessage.Question, wire []byte) ([]byte, dnsmessage.Message, string, bool) {
@@ -1382,6 +1436,14 @@ func (s *Server) tunDNSQuery(ctx context.Context, f *flow, target Address, p []b
 	}
 	var parser dnsmessage.Parser
 	h, e := parser.Start(reply)
+	// The gateway rebuilds extended errors as question + normalized OPT.
+	// Avoid a second full decode on the positive-answer hot path.
+	if e == nil && binary.BigEndian.Uint16(reply[6:8]) == 0 && binary.BigEndian.Uint16(reply[10:12]) != 0 {
+		var msg dnsmessage.Message
+		if e = msg.Unpack(reply); e == nil {
+			h.RCode, _ = dnsResponseCode(msg)
+		}
+	}
 	if e == nil {
 		code := uint16(h.RCode)
 		f.mu.Lock()

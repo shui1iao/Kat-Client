@@ -48,13 +48,36 @@ pub(crate) fn desktop_default(new_install:bool)->Result<bool>{
  Ok(new_install||desktop.join("Kat.lnk").exists()||desktop.join("Kat Client.lnk").exists())
 }
 pub(crate) fn prepare_with_desktop(root:&Path,uninstall:bool,desktop:bool)->Result<(crate::installed_handoff::ShortcutPending,bool)>{
+ prepare_links(root,uninstall,desktop,None)
+}
+
+// Run only with the user's ordinary token. Recovery conveys a digest, not a
+// filesystem path. Even a stale report cannot select an arbitrary file or
+// delete a shortcut for another installed copy.
+pub(crate) fn after_removal(root:Option<&Path>,receipt:Option<&str>)->Option<String>{
+ let incomplete=||Some("程序已卸载，部分用户快捷方式可能仍需手动清理。".to_owned());
+ if !matches!(super::install_location::read(),Ok(None)){return incomplete();}
+ if root.is_none() && !receipt.is_some_and(|s|s.len()==64 && s.bytes().all(|c|c.is_ascii_hexdigit())){return incomplete();}
+ match prepare_links(root.unwrap_or(Path::new("")),true,false,receipt){
+  Ok((mut links,foreign))=>{links.commit();foreign.then(||crate::setup_feedback::FOREIGN_SHORTCUT.to_owned())},
+  Err(_)=>incomplete(),
+ }
+}
+fn prepare_links(root:&Path,uninstall:bool,desktop:bool,receipt:Option<&str>)->Result<(crate::installed_handoff::ShortcutPending,bool)>{
  identity::require_normal_user()?;let mut pending=crate::installed_handoff::ShortcutPending::new();let mut foreign=false;
  let initialized=unsafe{CoInitializeEx(std::ptr::null(),2)};if initialized<0{return Err(failure());}struct Init;impl Drop for Init{fn drop(&mut self){unsafe{CoUninitialize();}}}let _init=Init;
- let exe=root.join("kat-desktop.exe");let source=std::env::current_exe().map_err(|_|failure())?;let accepted=[hash(&source),hash(&exe),Some("c6d76eac3528ed02527184706e2cb0f221baeef99999fb5885f514cad96f9b54".into())].into_iter().flatten().collect::<Vec<_>>();
+ let exe=root.join("kat-desktop.exe");let source=std::env::current_exe().map_err(|_|failure())?;let accepted=if uninstall{Vec::new()}else{[hash(&source),hash(&exe),Some("c6d76eac3528ed02527184706e2cb0f221baeef99999fb5885f514cad96f9b54".into())].into_iter().flatten().collect::<Vec<_>>()};
  let local=identity::known_folder(GUID::from_u128(0xf1b32785_6fba_4fcf_9d55_7b8e7f157091))?.join("Programs").join("Kat Client");
  let operation=(||{for (index,folder) in [GUID::from_u128(0xb4bfcc3a_db2c_424c_b029_7fe99a87c641),GUID::from_u128(0xa77f5d77_2e2b_44c3_a6a2_aba601054a51)].into_iter().enumerate(){
   let parent=identity::known_folder(folder)?;for name in ["Kat.lnk","Kat Client.lnk"]{let p=parent.join(name);
   if uninstall||name=="Kat Client.lnk"||(index==0&&!desktop){if !p.exists(){continue;}security::no_reparse(&parent)?;security::no_reparse(&p)?;let before=std::fs::read(&p).map_err(|_|failure())?;let v=match read(&p){Ok(v)=>v,Err(e)if e.code=="INSTALL_SHORTCUT_CONFLICT"=>{foreign=true;continue;},Err(e)=>return Err(e)};
+   let (exe,root)=if let Some(expected)=receipt {
+    let Some(s)=v.dir.to_str() else {foreign=true;continue;};
+    let matches=crate::install_location::validate(s).is_ok() &&
+        hex::encode(Sha256::digest(serde_json::to_vec(&s.to_ascii_lowercase()).map_err(|_|failure())?))==expected;
+    if !matches && !legacy(&v,&local){foreign=true;continue;}
+    (v.dir.join("kat-desktop.exe"),v.dir.as_path())
+   }else{(exe.clone(),root)};
    let installed=security::same_path(&v.target,&exe)&&v.args.is_empty()&&security::same_path(&v.dir,root)&&security::same_path(&v.icon,&exe)&&v.index==0;
    // The previously supported exact legacy per-user signature is ours too;
    // migrate/remove it, but never broaden deletion to arbitrary same-name links.

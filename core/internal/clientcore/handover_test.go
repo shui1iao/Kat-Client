@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -90,9 +91,14 @@ func TestC50HandoverActualProcessSingleWriter(t *testing.T) {
 		}
 	}()
 	reader := bufio.NewReader(output)
+	// Match the native supervisor: each request gets a new h<seq> even if
+	// the previous reply has already been read from the pipe.
+	seq := 0
 	call := func(method string) map[string]json.RawMessage {
 		t.Helper()
-		b, _ := json.Marshal(map[string]any{"id": "h1", "method": method, "params": map[string]any{}})
+		seq++
+		id := "h" + strconv.Itoa(seq)
+		b, _ := json.Marshal(map[string]any{"id": id, "method": method, "params": map[string]any{}})
 		if _, e = input.Write(append(b, '\n')); e != nil {
 			t.Fatal(e)
 		}
@@ -103,6 +109,9 @@ func TestC50HandoverActualProcessSingleWriter(t *testing.T) {
 		var r map[string]json.RawMessage
 		if e = json.Unmarshal(line, &r); e != nil {
 			t.Fatal(e)
+		}
+		if string(r["id"]) != strconv.Quote(id) {
+			t.Fatalf("%s: reply ID %s, want %q", method, r["id"], id)
 		}
 		return r
 	}

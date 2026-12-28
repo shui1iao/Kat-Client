@@ -3,17 +3,24 @@
 use crate::error::{Error, Result};
 use super::{identity, install_location, installed_handoff, service_client, shortcuts};
 
+// UI hint only. No root/state is published and recovery requires a separate request.
+const PROBE_RECOVERY_OFFER: i32 = 20;
+
 pub fn dispatch() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.first().is_some_and(|a| a.starts_with("--setup-")) {
         return None;
     }
     let uninstall = args == ["--setup-uninstall"];
+    let recover = args == ["--setup-recover"];
+    let mut offer_recovery = false;
     let mut warning = None;
     let result = (|| -> Result<()> {
         identity::require_normal_user()?;
         if args == ["--setup-probe"] {
-            let found = install_location::discover()?;
+            let found = install_location::discover().inspect_err(|e| {
+                offer_recovery = e.code == "INSTALL_DISCOVERY";
+            })?;
             let (kind, root) = match found {
                 Some(p) => ("update", p),
                 None => ("new", install_location::default_root()?),
@@ -37,6 +44,20 @@ pub fn dispatch() -> Option<i32> {
             )
             .map_err(|e| Error::io("INSTALL_PATH", &e))?;
             return Ok(());
+        }
+        if recover {
+            let _session = super::update_handoff::Session::begin_gate()?;
+            let result = service_client::setup_recover();
+            // The explicit probe normally finds a pre-commit operation. A
+            // deletion may have finished by the time UAC was acknowledged.
+            if let Err(e) = &result {
+                if e.code == "UPDATE_RECOVERY_COMPLETED" {
+                    if let Some(receipt) = e.message.strip_prefix("removed:") {
+                        warning = shortcuts::after_removal(None, Some(receipt));
+                    }
+                }
+            }
+            return result;
         }
         if args==["--setup-run"] {
             let mut pending = installed_handoff::prepare()?;
@@ -80,19 +101,23 @@ pub fn dispatch() -> Option<i32> {
         } else {
             std::path::PathBuf::from(requested.as_ref().unwrap())
         };
-        let (mut links, foreign) = shortcuts::prepare_with_desktop(
+        // Uninstall cannot undo a service deletion. Keep the original links
+        // until positive confirmation, even if the ordinary bridge is killed.
+        let (mut links, foreign) = if uninstall {
+            (crate::installed_handoff::ShortcutPending::new(), false)
+        } else { shortcuts::prepare_with_desktop(
             &app_root,
-            uninstall,
+            false,
             if deferred {
                 shortcuts::desktop_default(old.is_none())?
             } else {
                 true
             },
-        )?;
+        )? };
         let mut outcome = service_client::setup_elevate(uninstall, requested.as_deref())?;
         drop(outcome.instance.take());
         if let Err(e) = outcome.result {
-            if !uninstall && outcome.gui_stopped && outcome.gui_was_running {
+            if !uninstall && e.code != "UPDATE_RECOVERY_COMPLETED" && outcome.gui_stopped && outcome.gui_was_running {
                 if let Ok(mut p) = installed_handoff::prepare() {
                     let _ = p.commit();
                 }
@@ -103,9 +128,17 @@ pub fn dispatch() -> Option<i32> {
                     &crate::installer_update::at("recover_apps", r),
                 ));
             }
+            if e.code == "UPDATE_RECOVERY_COMPLETED" {
+                if let Some(receipt) = e.message.strip_prefix("removed:") {
+                    warning = shortcuts::after_removal(None, Some(receipt));
+                }
+            }
             return Err(e);
         }
         links.commit();
+        if uninstall {
+            warning = shortcuts::after_removal(Some(&app_root), None);
+        }
         if foreign {
             warning = Some(crate::setup_feedback::FOREIGN_SHORTCUT.to_string());
         }
@@ -118,8 +151,12 @@ pub fn dispatch() -> Option<i32> {
     })();
     let (code, text) = match result {
         Ok(()) => (0, warning.unwrap_or_default()),
+        Err(_) if offer_recovery => return Some(PROBE_RECOVERY_OFFER),
         Err(e) => {
             let error = crate::setup_feedback::error_text(&e,uninstall);
+            if recover && e.code != "UPDATE_RECOVERY_COMPLETED" {
+                warning = Some("未能确认上次中断的操作已恢复。本次安装已停止。".to_owned());
+            }
             (1, warning.map_or(error.clone(), |w| format!("{w}\n{error}")))
         }
     };

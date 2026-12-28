@@ -299,6 +299,18 @@ func (s *Outbound) DialTCP(ctx context.Context, dst outbound.Addr) (result net.C
 	return c, nil
 }
 
+type associatedError struct{ error }
+
+func (e associatedError) Unwrap() error { return e.error }
+
+// UDPAssociated reports whether setup failed after a successful UDP
+// ASSOCIATE. A local denial by the datagram underlay can still have cost
+// a real control connection, even through nested policy groups.
+func UDPAssociated(err error) bool {
+	var e associatedError
+	return errors.As(err, &e)
+}
+
 // ListenPacket performs UDP ASSOCIATE. The control connection goes through
 // under.DialTCP and datagrams through under.ListenPacket; the returned
 // PacketConn closes when the control connection ends.
@@ -330,7 +342,7 @@ func (s *Outbound) ListenPacket(ctx context.Context) (outbound.PacketConn, error
 	pc, e := s.under.ListenPacket(ctx)
 	if e != nil {
 		ctrl.Close()
-		return nil, e
+		return nil, associatedError{e}
 	}
 	p := &packetConn{ctrl: ctrl, pc: pc, relay: bnd, done: make(chan struct{})}
 	go p.watch()

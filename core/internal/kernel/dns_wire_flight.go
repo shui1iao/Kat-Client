@@ -2,7 +2,9 @@ package kernel
 
 import (
 	"bytes"
+	"container/list"
 	"context"
+	"hash/maphash"
 	"sync/atomic"
 	"time"
 )
@@ -72,35 +74,125 @@ func (p *internalDNS) wireStep(ctx context.Context, f *dnsWireFlight, last bool,
 
 type dnsWireExchange func(context.Context, []byte, *dnsWireFlight) (dnsWireEntry, error)
 
+// Admission is FIFO by flight (including deadline), but a cached reply
+// can satisfy all deadlines for the same query, policy, epoch and clear seq.
+// Keep only a digest of the cache key: collisions can cause a recheck,
+// never answer sharing. No overflow packets or flights are retained.
+type dnsWireQueue struct {
+	order  list.List
+	groups map[uint64]map[int64]*dnsWireGroup
+	seed   maphash.Seed
+}
+
+type dnsWireGroup struct {
+	cache    uint64
+	alone    int64
+	ready    chan struct{}
+	pos      *list.Element
+	waiting  int
+	reserved bool
+}
+
+func (p *internalDNS) removeWireGroupLocked(g *dnsWireGroup) {
+	q := p.wireAvailable
+	q.order.Remove(g.pos)
+	byDeadline := q.groups[g.cache]
+	delete(byDeadline, g.alone)
+	if len(byDeadline) == 0 {
+		delete(q.groups, g.cache)
+	}
+	g.pos = nil
+	if len(q.groups) == 0 {
+		p.wireAvailable = nil
+	}
+}
+
+func (p *internalDNS) wakeWireLocked() {
+	if q := p.wireAvailable; q != nil && len(p.wireFlights)+p.wireWaking < cap(p.slots) {
+		g := q.order.Front().Value.(*dnsWireGroup)
+		p.removeWireGroupLocked(g)
+		g.reserved = true
+		p.wireWaking++
+		close(g.ready)
+	}
+}
+
+func (p *internalDNS) waitWireLocked(ctx context.Context, key dnsWireFlightKey) {
+	q := p.wireAvailable
+	if q == nil {
+		q = &dnsWireQueue{groups: make(map[uint64]map[int64]*dnsWireGroup), seed: maphash.MakeSeed()}
+		p.wireAvailable = q
+	}
+	alone := key.alone
+	key.alone = 0
+	h := maphash.Comparable(q.seed, key)
+	byDeadline := q.groups[h]
+	if byDeadline == nil {
+		byDeadline = make(map[int64]*dnsWireGroup)
+		q.groups[h] = byDeadline
+	}
+	g := byDeadline[alone]
+	if g == nil {
+		g = &dnsWireGroup{cache: h, alone: alone, ready: make(chan struct{})}
+		g.pos = q.order.PushBack(g)
+		byDeadline[alone] = g
+	}
+	g.waiting++
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-g.ready:
+	}
+	p.mu.Lock()
+	g.waiting--
+	// Consume the reservation under mu, immediately before rechecking.
+	// If the whole group left, the cancellation path passes the place on.
+	if g.reserved && (g.waiting == 0 || ctx.Err() == nil) {
+		g.reserved = false
+		p.wireWaking--
+	}
+	if g.waiting == 0 && g.pos != nil {
+		p.removeWireGroupLocked(g)
+	}
+}
+
 func (p *internalDNS) wireLookup(ctx context.Context, key dnsWireFlightKey, wire []byte, exchange dnsWireExchange) (dnsWireEntry, bool, error) {
 	dl, _ := ctx.Deadline() // gatewayWithPolicy always supplies a total budget
 	for ; ; key.alone = dl.UnixNano() {
-		if err := ctx.Err(); err != nil {
-			return dnsWireEntry{}, false, err
-		}
-		if p.dnsEpoch() != key.epoch {
-			return dnsWireEntry{}, false, context.Canceled
-		}
 		p.mu.Lock()
-		if v, ok := p.wireCache[key.wire]; ok && v.policy == key.policy && v.epoch == key.epoch && p.clearSeq == key.seq && v.expires.After(p.now()) {
-			p.mu.Unlock()
-			return v, true, nil
-		}
-		f := p.wireFlights[key]
-		var wait chan struct{}
-		switch {
-		case f != nil && f.waiters == 0:
-			wait = f.done
-		case f != nil:
-			f.joinLocked(dl.UnixNano())
-		case len(p.wireFlights) >= cap(p.slots):
-			// No worker, retained query or pending map entry for overflow.
-			// Recheck cache and flights when a place opens up.
-			if p.wireAvailable == nil {
-				p.wireAvailable = make(chan struct{})
+		var f *dnsWireFlight
+		for {
+			// A selected caller that cannot use the place must pass it on.
+			err := ctx.Err()
+			if err == nil && p.dnsEpoch() != key.epoch {
+				err = context.Canceled
 			}
-			wait = p.wireAvailable
-		default:
+			if err != nil {
+				p.wakeWireLocked()
+				p.mu.Unlock()
+				return dnsWireEntry{}, false, err
+			}
+			if v, ok := p.wireCache[key.wire]; ok && v.policy == key.policy && v.epoch == key.epoch && p.clearSeq == key.seq && v.expires.After(p.now()) {
+				p.wakeWireLocked()
+				p.mu.Unlock()
+				return v, true, nil
+			}
+			f = p.wireFlights[key]
+			if f != nil || len(p.wireFlights)+p.wireWaking < cap(p.slots) {
+				break
+			}
+			key.alone = dl.UnixNano()
+			p.waitWireLocked(ctx, key)
+		}
+		var wait chan struct{}
+		if f != nil {
+			p.wakeWireLocked()
+			if f.waiters == 0 {
+				wait = f.done
+			} else {
+				f.joinLocked(dl.UnixNano())
+			}
+		} else {
 			if p.wireFlights == nil {
 				p.wireFlights = make(map[dnsWireFlightKey]*dnsWireFlight)
 			}
@@ -188,10 +280,7 @@ func (p *internalDNS) runWireFlight(parent context.Context, key dnsWireFlightKey
 	}
 	delete(p.wireFlights, key)
 	close(f.done)
-	if p.wireAvailable != nil {
-		close(p.wireAvailable)
-		p.wireAvailable = nil
-	}
+	p.wakeWireLocked()
 	p.mu.Unlock()
 }
 
@@ -214,4 +303,13 @@ func (p *internalDNS) storeWireLocked(key string, entry dnsWireEntry) {
 		}
 	}
 	p.wireCache[key] = entry
+	// Detach before the FIFO slot handoff, without reserving capacity.
+	// A canceled caller or an evicted entry is handled by the normal recheck.
+	if q := p.wireAvailable; q != nil && entry.expires.After(p.now()) {
+		cacheKey := dnsWireFlightKey{wire: key, policy: entry.policy, epoch: entry.epoch, seq: p.clearSeq}
+		for _, g := range q.groups[maphash.Comparable(q.seed, cacheKey)] {
+			p.removeWireGroupLocked(g)
+			close(g.ready)
+		}
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -35,6 +36,7 @@ type ipPacket struct {
 	tos         uint8
 	df          bool
 	reassembled bool
+	fragment    fragmentStamp
 	hdrLen      int
 	totalLen    int
 	src         netip.Addr
@@ -45,6 +47,7 @@ type ipPacket struct {
 
 // ipFragMeta describes an IPv4 or IPv6 fragment awaiting reassembly.
 type ipFragMeta struct {
+	fragmentStamp
 	v6      bool
 	id      uint32
 	proto   uint8
@@ -341,6 +344,7 @@ func buildTCPRST(pkt ipPacket, pktID uint32) ([]byte, bool) {
 
 // Bounded IPv4/IPv6 fragment reassembler for inbound fragmented UDP/ICMP packets.
 type reasmKey struct {
+	epoch uint64
 	src   netip.Addr
 	dst   netip.Addr
 	id    uint32
@@ -387,7 +391,13 @@ func (e *reasmEntry) holeBytes() int {
 	return cap(e.holes) * (2 * bits.UintSize / 8)
 }
 
+type fragmentStamp struct {
+	epoch, generation uint64
+	blocked           bool
+}
+
 type ipReassembler struct {
+	generation atomic.Uint64
 	mu         sync.Mutex
 	entries    map[reasmKey]*reasmEntry
 	totalBytes int
@@ -402,6 +412,20 @@ func (ra *ipReassembler) removeLocked(k reasmKey, e *reasmEntry) {
 	delete(ra.entries, k)
 	if e.pooledBuf != nil {
 		reasmScratchPool.Put(e.pooledBuf)
+	}
+}
+
+// Called with Runtime.mu held. Serialize eviction with push, including
+// fragments already parsed when Quiesce interrupted the reader.
+func (ra *ipReassembler) reset() {
+	if ra == nil {
+		return
+	}
+	ra.mu.Lock()
+	defer ra.mu.Unlock()
+	ra.generation.Add(1)
+	for k, e := range ra.entries {
+		ra.removeLocked(k, e)
 	}
 }
 
@@ -426,8 +450,11 @@ func (ra *ipReassembler) push(f *ipFragMeta) (ipPacket, bool) {
 	end := f.offset + len(f.payload)
 	ra.mu.Lock()
 	defer ra.mu.Unlock()
+	if f.generation != ra.generation.Load() {
+		return ipPacket{}, false
+	}
 	now := time.Now()
-	key := reasmKey{src: f.src, dst: f.dst, id: f.id, proto: f.proto, v6: f.v6}
+	key := reasmKey{epoch: f.epoch, src: f.src, dst: f.dst, id: f.id, proto: f.proto, v6: f.v6}
 	e := ra.entries[key]
 	// An ID can be reused before the next sweep, even at low occupancy.
 	if e != nil && now.Sub(e.created) >= reasmTimeout {
@@ -558,7 +585,7 @@ func (ra *ipReassembler) push(f *ipFragMeta) (ipPacket, bool) {
 	}
 	return ipPacket{
 		ver: full[0] >> 4, proto: f.proto, ttl: e.ttl, tos: e.tos, df: e.df,
-		reassembled: true, hdrLen: hdrLen, totalLen: len(full),
+		reassembled: true, fragment: f.fragmentStamp, hdrLen: hdrLen, totalLen: len(full),
 		src: f.src, dst: f.dst, raw: full, payload: full[hdrLen:],
 	}, true
 }

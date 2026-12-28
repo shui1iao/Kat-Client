@@ -19,3 +19,26 @@ test('unrelated manual settings edit preserves opaque legacy request fields byte
 test('removed provider editor helpers are not a client creation surface',async()=>{const m=await import('../src/client/settings.ts');for(const key of ['providerType','headersMap','validateProviderHTTP'])assert.equal(Object.hasOwn(m,key),false);});
 test('legacy host missing extra prefs displays false/show/inherit/empty; bypass exact limits and empty custom',()=>{assert.deepEqual(desktopExtras({launch_at_login:false,start_hidden:false,close_action:'tray'}),{remember_window:false,tray_click:'show',proxy_bypass_mode:'inherit',proxy_bypass:''});validateBypass('');validateBypass('<local>;*.example.invalid;127.*');validateBypass('x'.repeat(32768));assert.throws(()=>validateBypass('x'.repeat(32769)));for(const v of ['x\r','x\n','x\x00','x\t'])assert.throws(()=>validateBypass(v));});
 test('new preferences failure readback accepts actual values and sends exact patch only',async()=>{const actual={preferences:{launch_at_login:false,start_hidden:false,close_action:'tray' as const,remember_window:false},autostart:{enabled:false,state:'off' as const}};let accepted:any,received:any;await assert.rejects(updatePreferences({get:async()=>actual,set:async p=>{received=p;throw Error('host failure');}},{remember_window:true},r=>{accepted=r;}));assert.deepEqual(received,{remember_window:true});assert.equal(accepted.preferences.remember_window,false);});
+
+import { normalizeDesktopSettings } from '../src/client/normalize.ts';
+import { handleTrayAction } from '../src/client/tray.ts';
+test('routing database cycle survives host readback including disabled', () => {
+  const read = (v: unknown) => normalizeDesktopSettings({preferences:{routing_db_update_days:v}}).preferences.routing_db_update_days;
+  for (const days of [0,1,3,7,14,30]) assert.equal(read(days), days);
+  for (const invalid of [undefined, null, -1, 5, '0', true]) assert.equal(read(invalid), undefined);
+});
+
+test('tray keeps document edits safe without blocking independent network controls', async () => {
+  const calls: string[] = [];
+  const api = {
+    blocked: () => false, editing: () => true,
+    mode: async () => { calls.push('mode'); return true; },
+    select: async () => { calls.push('select'); return true; },
+    network: async () => { calls.push('network'); return true; },
+    show: async () => { calls.push('show'); }, error: () => { calls.push('error'); },
+  };
+  await handleTrayAction({kind:'mode', mode:'direct'}, api);
+  await handleTrayAction({kind:'member',group:'g', member:'a', unpin:false}, api);
+  await handleTrayAction({kind:'system_proxy',enabled:false}, api);
+  assert.deepEqual(calls, ['error','show','error','show','network']);
+});

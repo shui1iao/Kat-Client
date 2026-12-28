@@ -497,7 +497,7 @@ func (o *Outbound) pick() (*session, error) {
 	}
 	var best *session
 	for _, s := range o.sessions {
-		if s.failed.Load() || s.reserved != 0 || s.partial.Load() { // never borrow a stalled frame
+		if s.failed.Load() || s.reserved != 0 || s.partial.Load() || s.buffered.Load() {
 			continue
 		}
 		if best == nil || (s.usedCount > 0 && best.usedCount == 0) ||

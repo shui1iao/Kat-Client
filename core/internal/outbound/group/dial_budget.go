@@ -46,6 +46,16 @@ func retryBudget(ctx context.Context) bool {
 	return b == nil || b.retry()
 }
 
+// A retry must reserve before descending into another group. Return just
+// that reservation if the entire branch declined without an actual open.
+func refundUDPRetry(ctx context.Context) {
+	if b, _ := ctx.Value(budgetKey{}).(*dialBudget); b != nil {
+		b.mu.Lock()
+		b.total--
+		b.mu.Unlock()
+	}
+}
+
 // firstRecoveryDelay precedes the first directed check of a member.
 const firstRecoveryDelay = 5 * time.Second
 
@@ -63,8 +73,15 @@ func (g *autoGroup) scheduleRecoveryLocked(i int, now time.Time) {
 	s.recoveryDue = now.Add(delay)
 	s.recoveryStop = g.clk.AfterFunc(delay, func() {
 		g.mu.Lock()
-		g.st[i].recoveryStop = nil
+		s.recoveryStop = nil
 		if !g.activeLocked() {
+			g.mu.Unlock()
+			return
+		}
+		// The suspicion can expire or be corrected while waiting for this
+		// timer. Only a member already down needs unconditional recovery.
+		if g.cfg.kind == TypeSmart && !s.recovery.down && g.suspectCountLocked(i, g.clk.Now()) == 0 {
+			s.recoveryStep = 0
 			g.mu.Unlock()
 			return
 		}
@@ -80,28 +97,32 @@ func (g *autoGroup) scheduleRecoveryLocked(i int, now time.Time) {
 				return
 			}
 			// Do not convict a healthy member from a stale verification.
-			if r.Err != nil && !g.st[i].recovery.down && (g.cfg.kind != TypeSmart || g.suspectCountLocked(i, g.clk.Now()) < 2) {
-				if g.cfg.kind != TypeSmart && (!g.st[i].probed || g.st[i].probeOK) {
-					g.st[i].recoveryStep = 0
+			if r.Err != nil && !s.recovery.down {
+				smart := g.cfg.kind == TypeSmart
+				suspects := g.suspectCountLocked(i, g.clk.Now())
+				if (smart && suspects == 0) || (!smart && (!s.probed || s.probeOK)) {
+					s.recoveryStep = 0
 					return
 				}
-				g.st[i].recoveryStep++
-				g.scheduleRecoveryLocked(i, g.clk.Now())
-				return
+				if !smart || suspects < 2 {
+					s.recoveryStep++
+					g.scheduleRecoveryLocked(i, g.clk.Now())
+					return
+				}
 			}
 			trigger := triggerReselect
 			if g.addProbeLocked(i, r) {
 				trigger = triggerProbe
 			}
 			if r.Err != nil {
-				g.st[i].recoveryStep++
+				s.recoveryStep++
 			} else {
-				g.st[i].recoveryStep = 0
+				s.recoveryStep = 0
 			}
-			if g.st[i].recovery.down {
+			if s.recovery.down {
 				g.scheduleRecoveryLocked(i, g.clk.Now())
 			} else {
-				g.st[i].recoveryStep = 0
+				s.recoveryStep = 0
 			}
 			g.reevaluateLocked(g.clk.Now(), trigger)
 			if trigger == triggerProbe {

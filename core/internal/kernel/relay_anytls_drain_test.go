@@ -25,7 +25,7 @@ import (
 func TestRelayAnyTLSIncompleteFrame(t *testing.T) {
 	cert, _ := makeTestDoTCert(t, []string{"localhost"}, nil)
 	pin := sha256.Sum256(cert.Certificate[0])
-	for _, mode := range []string{"half_close", "cancel", "stop", "unresponsive_peer"} {
+	for _, mode := range []string{"half_close", "cancel", "stop", "unresponsive_peer", "slow", "nested", "slow_stall", "noise", "upload_deadline", "upload_cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				raw, peer := net.Pipe()
@@ -45,7 +45,11 @@ func TestRelayAnyTLSIncompleteFrame(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer ob.Close()
-				st, err := ob.DialTCP(context.Background(), outbound.Addr{Host: "target.invalid", Port: 443})
+				var target outbound.Outbound = ob
+				if mode == "nested" {
+					target = throughHealthGroups(t, ob)
+				}
+				st, err := target.DialTCP(context.Background(), outbound.Addr{Host: "target.invalid", Port: 443})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -68,7 +72,11 @@ func TestRelayAnyTLSIncompleteFrame(t *testing.T) {
 				client, relay, _, _ := newHalfClosePair()
 				defer client.Close()
 				var dst bytes.Buffer
-				go io.Copy(&dst, client)
+				readDone := make(chan struct{})
+				go func() {
+					defer close(readDone)
+					io.Copy(&dst, client)
+				}()
 				start := time.Now()
 				done := make(chan error, 1)
 				var elapsed time.Duration
@@ -76,15 +84,89 @@ func TestRelayAnyTLSIncompleteFrame(t *testing.T) {
 					r := s.relayResult(ctx, relay, st, 0)
 					st.Close()
 					relay.Close()
+					<-readDone
 					f.end("ok")
 					elapsed = time.Since(start)
 					done <- r.err
 				}()
 				synctest.Wait()
 				send(frame[16384:])
+				if mode == "upload_deadline" || mode == "upload_cancel" {
+					defer raw.Close() // also unblock a broken implementation before Outbound.Close
+					// No application reads (including TLS close_notify) from here.
+					server.SetReadDeadline(time.Now())
+					synctest.Wait()
+					if _, err := client.Write(payload[:8192]); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					send([]byte{3, 0, 0, 0, 1, 0, 0}) // remote FIN while raw batch flush is blocked
+					want, delay := os.ErrDeadlineExceeded, 5*time.Second
+					if mode == "upload_cancel" {
+						want, delay = context.Canceled, time.Second
+					}
+					time.Sleep(delay)
+					if mode == "upload_cancel" {
+						f.cancel()
+					}
+					synctest.Wait()
+					select {
+					case err := <-done:
+						if !errors.Is(err, want) || elapsed != delay || s.tcpFlows.Load() != 0 {
+							t.Fatalf("upload: err=%v elapsed=%v flows=%d", err, elapsed, s.tcpFlows.Load())
+						}
+					default:
+						t.Fatalf("upload still blocked at %s", delay)
+					}
+					return
+				}
+				if mode == "slow" || mode == "nested" || mode == "slow_stall" || mode == "noise" {
+					closeWrite(client)
+					synctest.Wait()
+					time.Sleep(time.Second)
+					if mode == "noise" {
+						send([]byte{
+							0, 0, 0, 0, 0, 0, 1, 42, // padding
+							9, 0, 0, 0, 1, 0, 0, // heartbeat
+							2, 0, 0, 0, 2, 0, 3, 42, // another stream's partial PSH
+						})
+					} else {
+						send(frame[:8192])
+					}
+					time.Sleep(3 * time.Second)
+					if mode == "noise" {
+						send([]byte{42})
+					} else {
+						send(frame[8192:16384])
+					}
+					if f.down.Load() != uint64(len(payload)) {
+						t.Fatal("partial PSH delivered or metered")
+					}
+					if mode == "slow" || mode == "nested" {
+						time.Sleep(3 * time.Second)
+						synctest.Wait()
+						if len(done) > 0 {
+							t.Fatalf("timed out before final fragment: %v at %s", <-done, elapsed)
+						}
+						send(frame[16384:])
+						send([]byte{3, 0, 0, 0, 1, 0, 0})
+						if err := <-done; err != nil || !bytes.Equal(dst.Bytes(), bytes.Repeat(payload, 2)) || f.down.Load() != uint64(2*len(payload)) {
+							t.Fatalf("delivery: %v bytes=%d meter=%d", err, dst.Len(), f.down.Load())
+						}
+					} else {
+						want := 9 * time.Second
+						if mode == "noise" {
+							want = 5 * time.Second
+						}
+						if err := <-done; !errors.Is(err, os.ErrDeadlineExceeded) || elapsed != want {
+							t.Fatalf("stall: %v after %s, want %s", err, elapsed, want)
+						}
+					}
+					return
+				}
 				send(frame[:16384])
-				if !bytes.Equal(dst.Bytes(), payload) || f.down.Load() != uint64(len(payload)) {
-					t.Fatalf("first frame delivery=%d meter=%d", dst.Len(), f.down.Load())
+				if f.down.Load() != uint64(len(payload)) {
+					t.Fatalf("first frame meter=%d", f.down.Load())
 				}
 				wantErr, wantDuration := context.Canceled, time.Duration(0)
 				if mode == "half_close" {

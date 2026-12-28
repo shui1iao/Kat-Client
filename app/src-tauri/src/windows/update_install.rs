@@ -1,4 +1,5 @@
 //! Fixed protected install/core journal. Every mutation caller holds InstallLock.
+#[path="uninstall_tx.rs"] pub(super) mod uninstall_tx;
 use crate::{
     error::{Error, Result},
     install_location::Record,
@@ -71,8 +72,15 @@ fn restore_security(p:&Path,sd:&[u64])->Result<()>{unsafe{
 fn setup_targets()->Vec<(Area,&'static str)>{crate::installer_files::FILES.iter().chain(crate::installer_files::RETIRED_TUN.iter()).map(|n|(Area::App,*n)).chain(crate::installer_files::RUNTIME_FILES.iter().chain(crate::installer_files::RETIRED_TUN.iter()).map(|n|(Area::Runtime,*n))).collect()}
 fn legacy_targets()->Vec<(Area,&'static str)>{crate::installer_files::LEGACY_FILES.iter().map(|n|(Area::App,*n)).chain(crate::installer_files::LEGACY_RUNTIME_FILES.iter().map(|n|(Area::Runtime,*n))).collect()}
 impl Journal{
+ fn rejected_before_stop(&self) -> bool {
+  self.old_failure_actions.as_ref().is_some_and(|a| a.actions.iter().any(|(kind,_)| *kind == SC_ACTION_REBOOT))
+ }
  pub(super) fn snapshot_failure_actions(&mut self,dir:&Path,service:&ScHandle)->Result<()>{
-  self.old_failure_actions=Some(scm::failure_actions(service)?);self.save(dir)
+  let actions = scm::failure_actions(service)?;
+  if actions.actions.iter().any(|(k,_)| *k == SC_ACTION_REBOOT) {
+   return Err(Error::new("SCM_RECOVERY", "Reboot recovery policy is unsupported; unchanged"));
+  }
+  self.old_failure_actions=Some(actions);self.save(dir)
  }
  pub(super) fn suppress_failure_actions(&self,service:&ScHandle)->Result<()>{if let Some(v)=&self.old_failure_actions{scm::suppress_failure_actions(service,v)?;}Ok(())}
  pub(super) fn restore_failure_actions(&self,service:&ScHandle)->Result<()>{if let Some(v)=&self.old_failure_actions{scm::restore_failure_actions(service,v)?;}Ok(())}
@@ -162,11 +170,33 @@ impl Journal{
   // Keep the transaction until both recovery and policy readback succeed.
   if matches!(self.phase,Phase::Committed|Phase::Finalizing){return Err(Error::new("UPDATE_COMMITTED","Finalized update cannot be rolled back"));}
   let operation=self.rollback_operation(dir,token);
-  let restored=(||->Result<()>{if self.old_failure_actions.is_some(){let manager=scm::manager(SC_MANAGER_CONNECT)?;let service=ScHandle(unsafe{OpenServiceW(manager.0,wide(scm::NAME).as_ptr(),SERVICE_ALL_ACCESS)});if service.0.is_null(){return Err(bad())}scm::verify_protection(&service)?;self.restore_failure_actions(&service)?;}Ok(())})();
+  let restored=(||->Result<()>{if self.old_failure_actions.is_some() && !self.rejected_before_stop(){let manager=scm::manager(SC_MANAGER_CONNECT)?;let service=ScHandle(unsafe{OpenServiceW(manager.0,wide(scm::NAME).as_ptr(),SERVICE_ALL_ACCESS)});if service.0.is_null(){return Err(bad())}scm::verify_protection(&service)?;self.restore_failure_actions(&service)?;}Ok(())})();
   match (operation,restored){(Err(e),Err(r))=>return Err(crate::installer_update::rollback_errors(&e,&r)),(Err(e),_)=>return Err(e),(_,Err(e))=>return Err(e),_=>{}}
   self.mark(dir,Phase::RolledBack)?;self.cleanup(dir,false)
  }
  fn rollback_operation(&mut self,dir:&Path,token:&Handle)->Result<()>{
+  // Older helpers persisted Stopping and then refused SC_ACTION_REBOOT
+  // before issuing any SCM/file change. Don't re-enter the same refusal or
+  // rewrite the policy. Only accept an intact pre-stop installation.
+  if self.live_started && self.rejected_before_stop() {
+   let original = self.old_failure_actions.as_ref().ok_or_else(bad)?;
+   if !matches!(self.phase, Phase::Stopping | Phase::RollingBack) { return Err(bad()); }
+   let manager = scm::manager(SC_MANAGER_CONNECT)?;
+   let service = ScHandle(unsafe { OpenServiceW(manager.0, wide(scm::NAME).as_ptr(), SERVICE_ALL_ACCESS) });
+   if service.0.is_null() { return Err(bad()); }
+   scm::verify_protection(&service)?;
+   scm::verify_configuration(&service, Path::new(&self.old_service_root))?;
+   if scm::failure_actions(&service)? != *original ||
+       serde_json::to_vec(&super::install_location::read()?).map_err(|_|bad())? != serde_json::to_vec(&self.old_record).map_err(|_|bad())? { return Err(bad()); }
+   self.verify_live_pair()?;
+   for f in &self.files {
+    let p = self.file(f);
+    if let Some(h) = &f.old {
+     if digest(&read_regular(&p,MAX_ASSET)?) != *h || Some(security_snapshot(&p)?) != f.sd { return Err(bad()); }
+    } else if p.try_exists().map_err(io)? { return Err(bad()); }
+   }
+   return Ok(());
+  }
   self.mark(dir,Phase::RollingBack)?;
   if self.live_started{let manager=scm::manager(SC_MANAGER_CONNECT)?;let service=ScHandle(unsafe{OpenServiceW(manager.0,wide(scm::NAME).as_ptr(),SERVICE_ALL_ACCESS)});
    if service.0.is_null()&&unsafe{GetLastError()}!=ERROR_SERVICE_DOES_NOT_EXIST{return Err(bad());}
@@ -187,6 +217,14 @@ impl Journal{
  fn cleanup(&self,dir:&Path,committed:bool)->Result<()>{
   if self.phase!=if committed{Phase::Committed}else{Phase::RolledBack}{return Err(bad());}
   for rt in [false,true]{if rt&&self.kind==Kind::Core{continue;}let w=self.work(rt);if w.exists(){security::verify_protected(&w)?;security::no_reparse(&w)?;std::fs::remove_dir_all(&w).map_err(io)?;}}
+  // A fresh installation passed the empty-root check. Rollback must leave
+  // it reusable even when the metadata or final status rename was interrupted.
+  if !committed && self.kind == Kind::Setup && self.new_metadata.is_some()
+      && self.old_record.is_none() && !self.old_service && self.old_metadata.is_none() {
+   for name in [METADATA, STATUS] {
+    remove_regular(&Path::new(&self.root).join(format!("{name}.next")))?;
+   }
+  }
   remove_regular(&Path::new(&self.root).join(STATUS))?;
   if !committed{for d in self.directories.iter().rev().filter(|d|d.sd.is_none()&&matches!(d.which,Directory::AppNetwork|Directory::RuntimeNetwork|Directory::Tmp)){let p=self.directory(d.which);if p.exists(){security::no_reparse(&p)?;match std::fs::remove_dir(&p){Ok(())=>{},Err(e)if e.kind()==std::io::ErrorKind::DirectoryNotEmpty=>{},Err(e)=>return Err(io(e))}}}}
   if !committed{for d in self.directories.iter().rev(){if let Some(sd)=&d.sd{if matches!(d.which,Directory::App|Directory::State){restore_security(&self.directory(d.which),sd)?;}}}}
@@ -199,7 +237,18 @@ pub(super) fn begin_setup(root:&Path,runtime:&Path,dir:&Path,old_record:Option<R
  let old_metadata:Option<Metadata>=read_protected(&root.join(METADATA),256*1024)?;
  let mut j=Journal{schema:1,tx:nonce()?,kind:Kind::Setup,phase:Phase::Preparing,health_epoch:0,live_started:false,root:root.to_string_lossy().into_owned(),runtime:runtime.to_string_lossy().into_owned(),sid:identity::current()?.sid,
   old_failure_actions:None,old_record,new_record:None,files:setup_targets().into_iter().map(|(area,name)|FileState{area,name:name.into(),old:None,new:None,sd:None}).collect(),directories:vec![],old_binding,old_apps,old_service,old_running,old_service_root:old_service_root.to_string_lossy().into_owned(),old_display_name,old_service_security,old_metadata,new_metadata:None};
- j.snapshot_files()?;j.snapshot_directories()?;if !dir.exists(){secure_create(dir,true,false)?;}security::verify_protected(dir)?;j.save(dir)?;Ok(j)
+ j.snapshot_files()?;j.snapshot_directories()?;if !dir.exists(){secure_create(dir,true,false)?;}security::verify_protected(dir)?;
+ // A process killed during the *first* write must not strand a truncated .next
+ // before any live mutation. Old complete .next journals remain recoverable.
+ let staging = dir.join("install-transaction.setup-new");
+ let main = dir.join(JOURNAL);
+ if main.try_exists().map_err(io)? || dir.join(format!("{JOURNAL}.next")).try_exists().map_err(io)? { return Err(bad()); }
+ remove_regular(&staging)?;
+ let bytes = serde_json::to_vec(&j).map_err(|_|bad())?;
+ if bytes.len() > 4*1024*1024 { return Err(bad()); }
+ private_write(&staging,&bytes,false)?;
+ move_replace(&staging,&main)?;
+ Ok(j)
 }
 fn load(dir:&Path)->Result<Option<Journal>>{
  let p=dir.join(JOURNAL);let next=dir.join(format!("{JOURNAL}.next"));
@@ -362,21 +411,75 @@ fn reserve_recovery_instance(j:&Journal)->Result<Handle>{
 /// Recovered request terminates; never automatically continue with a new transaction.
 pub(super) fn recover_before_new(dir:&Path,token:&Handle,caller_session:u32)->Result<()>{
  if !dir.exists(){return Ok(());}security::verify_protected(dir)?;let Some(mut j)=load(dir)?else{return Ok(())};
+ if j.kind==Kind::Setup && j.old_service && j.old_record.is_none() {
+  return Err(Error::new("INSTALL_USE_SETUP", "请使用完整安装程序恢复旧版迁移"));
+ }
  let _instance=reserve_recovery_instance(&j)?;
- terminate_residual_processes(&j,dir,caller_session,0);
+ if !j.rejected_before_stop() { terminate_residual_processes(&j,dir,caller_session,0); }
  let _app=super::install_location::validate_target(Path::new(&j.root))?;
  let _runtime=if Path::new(&j.runtime).exists(){super::install_location::pin_runtime_chain(Path::new(&j.runtime),true)?}else{vec![]};
  resume_journal(&mut j,dir,token)?;
  Err(Error::new("UPDATE_RECOVERY_COMPLETED","Previous transaction recovered; restart the ordinary-user handshake"))
 }
-pub(super) fn clear_or_recover_before_setup(dir:&Path,token:&Handle,caller_session:u32,skip_pid:u32)->Result<()>{
- if !dir.exists(){return Ok(());}security::verify_protected(dir)?;let Some(mut j)=load(dir)?else{return Ok(())};
- let _instance=reserve_recovery_instance(&j)?;
- terminate_residual_processes(&j,dir,caller_session,skip_pid);
- let _app=super::install_location::validate_target(Path::new(&j.root))?;
- let _runtime=if Path::new(&j.runtime).exists(){super::install_location::pin_runtime_chain(Path::new(&j.runtime),true)?}else{vec![]};
- resume_journal(&mut j,dir,token)?;
- Ok(())
+/// Return true only for a terminal recovery. A normal registered update retains
+/// its existing in-place resume semantics. Hold InstallLock through dispatch.
+pub(super) fn clear_or_recover_before_setup(
+    dir: &Path, token: &Handle, caller_session: u32, skip_pid: u32,
+    recovery_only: bool, uninstall: bool, verify_setup: impl FnOnce() -> Result<()>,
+) -> Result<bool> {
+    use crate::install_location::{SetupJournalKind, SetupJournalHeader};
+    if !dir.try_exists().map_err(io)? { return Ok(false); }
+    let _state = super::install_location::pin_runtime_chain(dir, true)?;
+    security::verify_protected(dir)?;
+    let main = dir.join(JOURNAL);
+    let path = if main.try_exists().map_err(io)? { main } else { dir.join(format!("{JOURNAL}.next")) };
+    let Some(header) = read_protected::<SetupJournalHeader>(&path, 4*1024*1024)? else { return Ok(false) };
+    // The header selects a decoder, never authority. Both decoders re-read and
+    // strictly validate the complete private journal, including its kind and SID.
+    if uninstall && header.kind == SetupJournalKind::Uninstall {
+        return Err(Error::new("INSTALL_USE_SETUP", "请使用完整安装程序恢复中断的卸载"));
+    }
+    if !uninstall { verify_setup()?; }
+    if header.kind == SetupJournalKind::Uninstall {
+        uninstall_tx::recover(dir, caller_session, skip_pid)?;
+        return Ok(true);
+    }
+    if recovery_only && header.kind != SetupJournalKind::Setup { return Err(bad()); }
+    let mut j = load(dir)?.ok_or_else(bad)?;
+    let _app = super::install_location::validate_target(Path::new(&j.root))?;
+    let _runtime = if Path::new(&j.runtime).try_exists().map_err(io)? {
+        super::install_location::pin_runtime_chain(Path::new(&j.runtime), true)?
+    } else { vec![] };
+    let legacy = j.kind == Kind::Setup && j.old_service && j.old_record.is_none();
+    if recovery_only && !legacy { return Err(bad()); }
+    if legacy && uninstall {
+        return Err(Error::new("INSTALL_USE_SETUP", "请使用完整安装程序恢复旧版迁移"));
+    }
+    if legacy {
+        let root = Path::new(&j.root);
+        if !security::same_path(root, &super::install_location::default_root()?)
+            || !security::same_path(root, Path::new(&j.old_service_root))
+            || j.old_binding.as_ref().is_none_or(|b| b.schema != 1 || b.sid != j.sid)
+            || (recovery_only && super::install_location::read()?.is_some()) { return Err(bad()); }
+        let binding: Binding = read_protected(&dir.join("binding.json"), 1024*1024)?.ok_or_else(bad)?;
+        if binding.schema != 1 || binding.sid != j.sid { return Err(bad()); }
+        let _legacy = super::install_location::pin_chain(root, true)?;
+        security::verify_protected(root)?;
+        let manager = scm::manager(SC_MANAGER_CONNECT)?;
+        let service = ScHandle(unsafe { OpenServiceW(manager.0,wide(scm::NAME).as_ptr(),SERVICE_ALL_ACCESS) });
+        if service.0.is_null() { return Err(bad()); }
+        scm::verify_protection(&service)?;
+        if scm::verify_configuration(&service, root).is_err() {
+            scm::verify_configuration(&service, Path::new(&j.runtime))?;
+        }
+        if j.live_started && j.phase.resume_action() == ResumeAction::Rollback {
+            j.verify_live_pair()?;
+        }
+    }
+    let _instance = reserve_recovery_instance(&j)?;
+    if !j.rejected_before_stop() { terminate_residual_processes(&j,dir,caller_session,skip_pid); }
+    resume_journal(&mut j,dir,token)?;
+    Ok(recovery_only)
 }
 // All privileged fixed modes require the approved installed helper AND approved GUI,
 // not merely another process with the same SID. Never accepts another admin account.
@@ -460,6 +563,7 @@ pub(super) fn finish(caller:&ApprovedCaller,stamp:u64,tx:&str,healthy:bool,dir:&
  if j.tx!=tx{return Err(Error::new("UPDATE_TRANSACTION","Transaction nonce does not match"));}
  let _runtime=super::install_location::pin_runtime_chain(Path::new(&j.runtime),true)?;
  if !healthy{
+  if j.phase != Phase::AwaitingHealth || j.health_epoch == 0 { return Err(bad()); }
   let kind=if j.kind==Kind::Core{"rollback-core"}else{"rollback"};
   super::update_handoff::helper_request_gui_stop(caller.pid,stamp,kind,None)?;
   ensure_target_processes_stopped(Path::new(&j.root),dir,&j.sid,caller.session,caller.pid)?;
@@ -525,10 +629,6 @@ pub(super) fn stop_release(service:&ScHandle)->Result<()>{
  scm::stop(service)?;
  if let Some(p)=process{if unsafe{WaitForSingleObject(p.0,15000)}!=WAIT_OBJECT_0{return Err(Error::new("SERVICE_NOT_READY","Service process has not released its approved client pins"));}}Ok(())
 }
-
-/// Only this mechanism's fixed protected metadata, after full uninstall succeeds.
-/// Never removes user workspace/intent/source/history or a pending transaction.
-pub(super) fn remove_uninstalled_metadata(root:&Path)->Result<()>{if security::journal_dir()?.join(JOURNAL).exists(){return Err(Error::new("UPDATE_RECOVERY_PENDING","保留未完成事务的恢复材料"));}for n in [METADATA,STATUS]{remove_regular(&root.join(n))?;}Ok(())}
 
 pub(super) fn ensure_legacy_recovered(dir:&Path,sid:&str)->Result<()>{
  if dir.join("network-journal.json").exists(){

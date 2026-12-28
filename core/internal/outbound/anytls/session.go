@@ -38,7 +38,7 @@ const (
 	// the reader is paused waiting to enqueue another heartbeat response.
 	responseHighWater = maxQueuedWrites - 3
 	// A physical write that makes no progress for this long fails the session
-	// (session-internal stall guard; stream deadlines never touch the transport).
+	// (session-internal guard; an exclusive upload may be cancelled earlier).
 	writeStall = 30 * time.Second
 )
 
@@ -57,6 +57,7 @@ func (e *sessionError) Error() string { return "anytls: session failed: " + e.ca
 func (e *sessionError) Unwrap() error { return e.cause }
 
 type writeReq struct {
+	owner *stream // stream data, not session controls
 	wire  []byte
 	taken bool
 	done  chan error // capacity 1; the writer never blocks
@@ -240,6 +241,8 @@ type session struct {
 	streams         map[uint32]*stream
 	nextID          uint32
 	writing         bool
+	writer          *stream // owner of the active upload, protected by mu
+	releaseOnFlush  bool    // peer ended writer's stream during its opening write
 	queue           []*writeReq
 	queueSpace      chan struct{} // non-nil only while the reader is backpressured
 	pendingSettings []byte
@@ -253,6 +256,7 @@ type session struct {
 	failOnce sync.Once
 	failed   atomic.Bool
 	partial  atomic.Bool  // recvLoop needs more bytes to complete a frame
+	buffered atomic.Bool  // unparsed plaintext after a frame; not yet safe to borrow
 	lastRecv atomic.Int64 // unix nanos of the last frame received
 	wg       sync.WaitGroup
 
@@ -305,6 +309,9 @@ func (s *session) fail(err error) {
 		}
 		s.mu.Lock()
 		se := s.err
+		// A pre-marked failure cancels an exclusive write, including a
+		// queued opening. TLS close_notify must not delay cancellation.
+		interrupt := se != nil
 		if se == nil {
 			se = &sessionError{err}
 			s.err = se
@@ -315,11 +322,11 @@ func (s *session) fail(err error) {
 		queue := s.queue
 		s.queue = nil
 		close(s.done)
+		abortRaw := interrupt || s.writing || len(streams) == 0 && s.partial.Load()
 		s.mu.Unlock()
-		if len(streams) == 0 && s.partial.Load() && s.rawWrite != nil {
-			// No stream owns this incomplete carrier. Abort the underlying
-			// connection directly: TLS close_notify can itself block on a
-			// peer that stopped reading as well as writing.
+		if abortRaw && s.rawWrite != nil {
+			// TLS close_notify can block behind a raw batch flush or a peer
+			// that stopped reading as well as writing.
 			_ = s.rawWrite.Close()
 		} else if s.conn != nil {
 			_ = s.conn.Close()
@@ -353,7 +360,9 @@ func (s *session) openStream(first []byte) (*stream, *writeReq, error) {
 	wire = appendFrame(wire, cmdSYN, st.id, nil)
 	wire = appendFrame(wire, cmdPSH, st.id, first)
 	st.sentAt = time.Now().UnixNano()
-	req := &writeReq{wire: wire, done: make(chan error, 1)}
+	// A fresh stream may already have a caller waiting on its first upload
+	// while the opening write is still in progress.
+	req := &writeReq{owner: st, wire: wire, done: make(chan error, 1)}
 	s.enqueueLocked(req)
 	return st, req, nil
 }
@@ -430,10 +439,48 @@ func (s *session) cancel(r *writeReq) bool {
 	return false
 }
 
-func (s *session) detachStream(id uint32) {
+// A fresh dial can return before the opening request is flushed. Do not
+// publish a carrier still writing for a detached stream. An untaken open
+// without settings can simply be withdrawn; no FIN is needed in that case.
+func (s *session) detachStream(st *stream, local bool) (sendFIN, release bool) {
 	s.mu.Lock()
-	delete(s.streams, id)
+	delete(s.streams, st.id)
+	retire := s.err == nil && s.writer == st && len(s.streams) == 0
+	if retire && !local {
+		// Data writes already pin the stream in writeData. A peer FIN or
+		// refusal can also beat the return of the opening Write. Let the
+		// writer release the slot after flushing; never block recvLoop here.
+		s.releaseOnFlush = true
+		s.mu.Unlock()
+		return false, false
+	}
+	withdrawn := false
+	for i, req := range s.queue {
+		if req.owner != st {
+			continue
+		}
+		if len(req.wire) != 0 && req.wire[0] == cmdSettings {
+			retire = len(s.streams) == 0
+			break
+		}
+		copy(s.queue[i:], s.queue[i+1:])
+		s.queue[len(s.queue)-1] = nil
+		s.queue = s.queue[:len(s.queue)-1]
+		s.notifySpaceLocked()
+		req.done <- net.ErrClosed
+		withdrawn = true
+		break
+	}
+	if retire {
+		// Fence writeLoop under the same lock as the queue check. fail
+		// owns the queued request and will deliver the terminal result.
+		s.err = &sessionError{net.ErrClosed}
+	}
 	s.mu.Unlock()
+	if retire {
+		s.fail(net.ErrClosed)
+	}
+	return local && !withdrawn && !retire, true
 }
 
 func (s *session) lookup(id uint32) *stream {
@@ -445,7 +492,9 @@ func (s *session) lookup(id uint32) *stream {
 // tryAcquireInlineWrite claims the writer token when the session has no active
 // writer and no queued requests ahead of the caller, preserving strict FIFO
 // ordering with queued control/FIN/other-stream frames.
-func (s *session) tryAcquireInlineWrite() (bool, error) {
+func (s *session) tryAcquireInlineWrite() (bool, error) { return s.acquireInline(nil) }
+
+func (s *session) acquireInline(owner *stream) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
@@ -455,12 +504,14 @@ func (s *session) tryAcquireInlineWrite() (bool, error) {
 		return false, nil
 	}
 	s.writing = true
+	s.writer = owner
 	return true, nil
 }
 
 func (s *session) releaseInlineWrite() {
 	s.mu.Lock()
 	s.writing = false
+	s.writer = nil
 	hasQueued := len(s.queue) > 0 && s.err == nil
 	s.mu.Unlock()
 	if hasQueued {
@@ -480,6 +531,7 @@ func (s *session) writeInline(wire []byte) error {
 		s.fail(e)
 		s.mu.Lock()
 		s.writing = false
+		s.writer = nil
 		cause := s.err
 		s.mu.Unlock()
 		return cause
@@ -512,6 +564,9 @@ func (s *session) writeLoop() {
 		n, size := 0, 0
 		for n < len(s.queue) && (n == 0 || size+len(s.queue[n].wire) <= maxBatch) {
 			s.queue[n].taken = true
+			if owner := s.queue[n].owner; owner != nil && len(s.streams) == 1 && s.streams[owner.id] == owner {
+				s.writer = owner
+			}
 			size += len(s.queue[n].wire)
 			n++
 		}
@@ -541,23 +596,26 @@ func (s *session) writeLoop() {
 		e := s.writePadded(payload)
 		if e != nil {
 			s.fail(e)
-			s.mu.Lock()
-			s.writing = false
-			cause := s.err
-			s.mu.Unlock()
-			for i, r := range batch {
-				r.done <- cause
-				batch[i] = nil
-			}
-			return
-		}
-		for i, r := range batch {
-			r.done <- nil
-			batch[i] = nil
 		}
 		s.mu.Lock()
 		s.writing = false
+		s.writer = nil
+		release := s.releaseOnFlush
+		s.releaseOnFlush = false
+		if e != nil {
+			e = s.err
+		}
 		s.mu.Unlock()
+		for i, r := range batch {
+			r.done <- e
+			batch[i] = nil
+		}
+		if release {
+			s.o.release(s)
+		}
+		if e != nil {
+			return
+		}
 		if cap(buf) > maxBatch*2 {
 			buf = nil
 		}
@@ -771,7 +829,7 @@ func (s *session) readFramesFast() error {
 	// The slab holds the largest possible body after consuming its header.
 	// Wait for all of it BEFORE borrowing a sink. A stream deadline or Close
 	// can then detach WriteTo while the session is still waiting on TLS.
-	ensure := func(need int, body bool) error {
+	ensure := func(need int, body bool, st *stream) error {
 		if end-start >= need {
 			return nil
 		}
@@ -779,12 +837,20 @@ func (s *session) readFramesFast() error {
 			end = copy(slab, slab[start:end])
 			start = 0
 		}
+		// Only bytes belonging to an identified PSH count. The first part
+		// may have arrived with the header. Never hold a sink across Read.
+		if st != nil && end > 0 {
+			st.bodyProgress()
+		}
 		for end < need {
 			if body || end > 0 {
 				s.partial.Store(true)
 			}
 			nr, err := s.conn.Read(slab[end:])
 			end += nr
+			if st != nil && nr > 0 {
+				st.bodyProgress()
+			}
 			if end >= need {
 				break
 			}
@@ -802,7 +868,10 @@ func (s *session) readFramesFast() error {
 	}
 
 	for {
-		if err := ensure(headerSize, false); err != nil {
+		if start == end && s.buffered.Load() {
+			s.buffered.Store(false)
+		}
+		if err := ensure(headerSize, false, nil); err != nil {
 			return err
 		}
 		cmd := slab[start]
@@ -812,23 +881,41 @@ func (s *session) readFramesFast() error {
 		if cmd > cmdServerSettings || cmd == cmdSYN || cmd == cmdSettings {
 			return fmt.Errorf("%w: command %d", errProtocol, cmd)
 		}
-		if err := ensure(n, true); err != nil {
-			return err
+		// Publish the incomplete body or unread tail before lookup or a
+		// progress hook can block and let a concurrent Close release the slot.
+		if end-start < n {
+			s.partial.Store(true)
+		} else if end-start > n {
+			s.buffered.Store(true)
 		}
-		if s.partial.Load() {
-			s.partial.Store(false)
-		}
-		body := slab[start : start+n]
-		start += n
-		switch cmd {
-		case cmdPSH:
-			var st *stream
+		var st *stream
+		if cmd == cmdPSH && n != 0 {
 			if id == lastID && lastSt != nil && !lastSt.stopped.Load() {
 				st = lastSt
 			} else {
 				st = s.lookup(id)
 				lastID, lastSt = id, st
 			}
+			if st != nil && end-start >= n {
+				st.bodyProgress()
+			}
+		}
+		if err := ensure(n, true, st); err != nil {
+			return err
+		}
+		body := slab[start : start+n]
+		start += n
+		// Publish before clearing partial or waking a FIN/refusal waiter. The
+		// tail might be complete padding: fence pick until parsed, don't retire
+		// the whole carrier just because multiple frames shared a TLS record.
+		if start < end && !s.buffered.Load() {
+			s.buffered.Store(true)
+		}
+		if s.partial.Load() {
+			s.partial.Store(false)
+		}
+		switch cmd {
+		case cmdPSH:
 			if st == nil || n == 0 {
 				continue
 			}

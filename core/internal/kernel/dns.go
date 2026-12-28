@@ -43,6 +43,9 @@ type dnsFlight struct {
 	dnsWaiters
 	canceled bool
 	cancel   context.CancelFunc
+	// Staged by the worker, published only while this flight owns the key.
+	expires   time.Time
+	cacheable bool
 }
 
 // Worker-local, one entry per configured step plus the optional system
@@ -227,7 +230,8 @@ type internalDNS struct {
 	wireFlights  map[dnsWireFlightKey]*dnsWireFlight
 	upstreams    []*dnsUpstream
 
-	wireAvailable chan struct{} // broadcast when a full flight table frees a place
+	wireAvailable *dnsWireQueue // only while callers are waiting for admission
+	wireWaking    int           // places reserved for notified groups (mu)
 	// Instance-local I/O seam; production always uses the ordinary direct dialer.
 	dial      func(context.Context, string, string) (net.Conn, error)
 	capacity  int
@@ -373,6 +377,13 @@ func (r *internalDNS) cachePutScoped(name string, ips []netip.Addr, ttl time.Dur
 		return
 	}
 	now := r.now()
+	r.storeAnswerLocked(name, ips, server, wanted, now, now.Add(ttl))
+}
+
+func (r *internalDNS) storeAnswerLocked(name string, ips []netip.Addr, server string, epoch uint64, now, expires time.Time) {
+	if r.capacity == 0 || !expires.After(now) {
+		return
+	}
 	var oldest string
 	var earliest time.Time
 	for k, e := range r.cache {
@@ -387,7 +398,7 @@ func (r *internalDNS) cachePutScoped(name string, ips []netip.Addr, ttl time.Dur
 	if _, ok := r.cache[name]; !ok && len(r.cache) >= r.capacity {
 		delete(r.cache, oldest)
 	}
-	r.cache[name] = dnsCacheEntry{ips: append([]netip.Addr(nil), ips...), expires: now.Add(ttl), server: server, epoch: wanted}
+	r.cache[name] = dnsCacheEntry{ips: append([]netip.Addr(nil), ips...), expires: expires, server: server, epoch: epoch}
 }
 func (r *internalDNS) lookup(ctx context.Context, name string) ([]netip.Addr, error) {
 	ips, _, _, err := r.lookupAnswer(ctx, name)
@@ -530,10 +541,17 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 	}
 	var fctx context.Context
 	var fcancel context.CancelFunc
-	if dl, ok := ctx.Deadline(); ok {
+	var systemEnd time.Time
+	if dl, ok := ctx.Deadline(); ok && len(r.upstreams) > 0 {
 		fctx, fcancel = context.WithTimeout(baseCtx, max(time.Until(dl), 5*time.Second))
 	} else {
 		fctx, fcancel = context.WithCancel(baseCtx)
+		if ok {
+			systemEnd = time.Now().Add(5 * time.Second)
+			if dl.After(systemEnd) {
+				systemEnd = dl
+			}
+		}
 	}
 	stopFlight := func() {
 		fcancel()
@@ -558,9 +576,27 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 			steps[len(r.upstreams)] = dnsStepPending
 		}
 		for {
-			ips, srv, err := r.lookupCold(fctx, fl, name, startSeq, epoch, hostScope, &steps)
+			attempt, stop := fctx, func() {}
+			if !systemEnd.IsZero() {
+				attempt, stop = context.WithDeadline(fctx, systemEnd)
+			}
+			ips, srv, err := r.lookupCold(attempt, fl, name, epoch, &steps)
+			systemExpired := !systemEnd.IsZero() && attempt.Err() == context.DeadlineExceeded
+			stop()
 			r.mu.Lock()
 			curMaxDL := fl.latest.Load()
+			// A later system caller can outlive the first work deadline. Keep
+			// the same flight, cancellation, epoch and clear sequence: only the
+			// expired attempt is replaced, never a quick resolver failure.
+			if systemExpired && err != nil && !fl.canceled && fctx.Err() == nil && epoch == r.dnsEpoch() &&
+				(fl.deadlines[0] > 0 || curMaxDL > time.Now().UnixNano()) {
+				systemEnd = time.Time{}
+				if fl.deadlines[0] == 0 {
+					systemEnd = time.Unix(0, curMaxDL)
+				}
+				r.mu.Unlock()
+				continue
+			}
 			if hard, ok := fctx.Deadline(); ok && curMaxDL > hard.UnixNano() {
 				curMaxDL = hard.UnixNano()
 			}
@@ -574,10 +610,21 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 			fl.ips = ips
 			fl.server = srv
 			fl.err = err
+			// Serialize publication with the last waiter leaving. A replacement
+			// can own the same name, epoch and clear sequence while we drain.
+			publish := err == nil && len(ips) > 0 && r.inflight[fkey] == fl &&
+				!fl.canceled && fl.waiters > 0 && fctx.Err() == nil &&
+				r.clearSeq == startSeq && epoch == r.dnsEpoch()
+			if publish && fl.cacheable {
+				r.storeAnswerLocked(name, ips, srv, epoch, r.now(), fl.expires)
+			}
 			if r.inflight[fkey] == fl {
 				delete(r.inflight, fkey)
 			}
 			r.mu.Unlock()
+			if publish {
+				r.recordHosts(name, ips, fl.expires.Sub(r.now()), false, hostScope)
+			}
 			close(fl.done)
 			return
 		}
@@ -601,15 +648,17 @@ func (r *internalDNS) lookupAnswer(ctx context.Context, name string) (answer []n
 	}
 }
 
-func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string, startSeq, epoch uint64, hostScope dnsHostScope, steps *dnsLookupSteps) ([]netip.Addr, string, error) {
+func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string, epoch uint64, steps *dnsLookupSteps) ([]netip.Addr, string, error) {
 	if len(r.upstreams) == 0 {
 		ips, err := r.bootstrap(ctx, "ip", name)
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
 		if epoch != r.dnsEpoch() {
 			return nil, "", context.Canceled
 		}
 		if err == nil && len(ips) > 0 {
-			r.cachePutScoped(name, ips, 45*time.Second, "system", startSeq, epoch)
-			r.recordHosts(name, ips, 45*time.Second, false, hostScope)
+			fl.expires, fl.cacheable = r.now().Add(45*time.Second), true
 		}
 		return ips, "system", err
 	}
@@ -699,7 +748,7 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 			}
 			return stepStart.Add(rem / stepsLeft)
 		})
-		ips, ttl, complete, terminal := u.lookup(uctx, name)
+		ips, expires, complete, terminal := u.lookup(uctx, name)
 		stepExpired := uctx.Err() != nil
 		stop()
 		if ctx.Err() != nil {
@@ -709,10 +758,7 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 			return nil, "", context.Canceled
 		}
 		if len(ips) > 0 {
-			if complete {
-				r.cachePutScoped(name, ips, ttl, u.ep.label(), startSeq, epoch)
-			}
-			r.recordHosts(name, ips, ttl, false, hostScope)
+			fl.expires, fl.cacheable = expires, complete
 			return ips, u.ep.label(), nil
 		}
 		if terminal {
@@ -752,15 +798,16 @@ func (r *internalDNS) lookupCold(ctx context.Context, fl *dnsFlight, name string
 	if epoch != r.dnsEpoch() {
 		return nil, "", context.Canceled
 	}
-	r.recordHosts(name, ips, 45*time.Second, false, hostScope)
+	fl.expires, fl.cacheable = r.now().Add(45*time.Second), false
 	return ips, "system", nil
 }
 
 // Families run concurrently, but results from different upstreams never mix.
-func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Addr, ttl time.Duration, complete, terminal bool) {
+func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Addr, expires time.Time, complete, terminal bool) {
 	type result struct {
-		answer dnsAnswer
-		err    error
+		answer  dnsAnswer
+		err     error
+		expires time.Time
 	}
 	var results [2]result
 	var wg sync.WaitGroup
@@ -772,14 +819,19 @@ func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Add
 		wg.Add(1)
 		go func(i int, typ dnsmessage.Type) {
 			defer wg.Done()
-			results[i].answer, results[i].err = r.query(qctx, name, typ)
+			v := &results[i]
+			v.answer, v.err = r.query(qctx, name, typ)
+			// Waiting for the other family must not restart this TTL.
+			if v.err == nil {
+				v.expires = r.resolver.now().Add(min(v.answer.ttl, 300*time.Second))
+			}
 		}(i, typ)
 	}
 	wg.Wait()
 	seen := map[netip.Addr]bool{}
 	complete = true
-	ttl = 300 * time.Second
 	nxdomain := false
+	cacheable := true
 	for _, v := range results[:len(types)] {
 		if v.err != nil {
 			complete = false
@@ -789,8 +841,11 @@ func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Add
 			nxdomain = true
 			complete = false
 		}
-		if len(v.answer.ips) > 0 && v.answer.ttl < ttl {
-			ttl = v.answer.ttl
+		if len(v.answer.ips) == 0 && v.answer.ttl <= 0 {
+			// The empty family is still terminal, just not cacheable.
+			cacheable = false
+		} else if expires.IsZero() || v.expires.Before(expires) {
+			expires = v.expires
 		}
 		for _, ip := range v.answer.ips {
 			ip = ip.Unmap()
@@ -798,17 +853,17 @@ func (r *dnsUpstream) lookup(qctx context.Context, name string) (ips []netip.Add
 				seen[ip] = true
 				ips = append(ips, ip)
 				if len(ips) > maxDNSAddresses {
-					return nil, 0, false, false
+					return nil, time.Time{}, false, false
 				}
 			}
 		}
 	}
 	if len(ips) > 0 {
-		return ips, ttl, complete, false
+		return ips, expires, complete && cacheable, false
 	}
 	// One valid NXDOMAIN is conclusive. NODATA is conclusive only if both
 	// families are valid empty answers; empty + transient may still have IPs.
-	return nil, 0, false, nxdomain || complete
+	return nil, time.Time{}, false, nxdomain || complete
 }
 func (r *internalDNS) lookupBootstrap(ctx context.Context, name string) ([]netip.Addr, error) {
 	name, e := dnsName(name)

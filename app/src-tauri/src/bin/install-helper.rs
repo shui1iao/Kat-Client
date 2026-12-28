@@ -15,6 +15,7 @@ fn main() {
     let (pid, stamp) = match &parsed {
         InstallHelperCli::SetupInstall { pid, stamp, .. }
         | InstallHelperCli::SetupUninstall { pid, stamp }
+        | InstallHelperCli::SetupRecover { pid, stamp }
         | InstallHelperCli::CoreUpdate { pid, stamp, .. }
         | InstallHelperCli::UpdateFinalize { pid, stamp, .. }
         | InstallHelperCli::UpdateRollback { pid, stamp, .. }
@@ -27,6 +28,7 @@ fn main() {
     let (result, fw_err) = match parsed {
         InstallHelperCli::SetupInstall { root, .. } => installer::setup(false, pid, stamp, Some(&root)),
         InstallHelperCli::SetupUninstall { .. } => installer::setup(true, pid, stamp, None),
+        InstallHelperCli::SetupRecover { .. } => installer::recover_setup(pid, stamp),
         InstallHelperCli::CoreUpdate { offer, .. } => installer::core_update(pid, stamp, &offer),
         InstallHelperCli::UpdateFinalize { tx, .. } => installer::finish_update(pid, stamp, &tx, true),
         InstallHelperCli::UpdateRollback { tx, .. } => installer::finish_update(pid, stamp, &tx, false),

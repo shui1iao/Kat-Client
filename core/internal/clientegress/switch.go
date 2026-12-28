@@ -227,6 +227,11 @@ func (s *Switch) DialContext(ctx context.Context, n, a string) (net.Conn, error)
 	}
 	return w, nil
 }
+
+// A query admitted before FreezeNew may still be queued, try another owner,
+// or retry over TCP. Carry the switch to each individual socket admission.
+type dnsSwitchKey struct{}
+
 func (s *Switch) Bootstrap(ctx context.Context, n, h string) ([]netip.Addr, error) {
 	p, _, frozen := s.PolicySnapshot()
 	if frozen {
@@ -235,14 +240,17 @@ func (s *Switch) Bootstrap(ctx context.Context, n, h string) ([]netip.Addr, erro
 	if p == nil {
 		return net.DefaultResolver.LookupNetIP(ctx, n, h)
 	}
-	return p.Bootstrap(ctx, n, h)
+	return p.Bootstrap(context.WithValue(ctx, dnsSwitchKey{}, s), n, h)
 }
 func (s *Switch) SystemQuery(ctx context.Context, b []byte) ([]byte, error) {
-	p := s.policy()
+	p, _, frozen := s.PolicySnapshot()
+	if frozen {
+		return nil, errors.New("physical egress fenced")
+	}
 	if p == nil {
 		return nil, errors.New("no controlled DNS lease")
 	}
-	return p.SystemQuery(ctx, b)
+	return p.SystemQuery(context.WithValue(ctx, dnsSwitchKey{}, s), b)
 }
 func (s *Switch) DNSContext(ctx context.Context) (context.Context, func(), uint64) {
 	s.mu.Lock()

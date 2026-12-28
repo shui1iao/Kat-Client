@@ -6,7 +6,7 @@ use crate::{
     lifecycle::update_confirmation::{Gate, Reservation},
     update_check::{CheckOutcome, UpdateChecker, UpdateTransport, VerifiedOffer},
     update_manifest::UpdateKind,
-    update_store::{CachedCheck, Saved},
+    update_store::{resume, CachedCheck, Saved},
     user_store::Store,
 };
 use serde::Serialize;
@@ -148,6 +148,7 @@ pub struct State {
     notice: AtomicBool,
     preparing: AtomicBool,
     recovery_needed: AtomicBool,
+    recovery_bridge: Mutex<Option<resume::Bridge>>,
     error: Mutex<String>,
 }
 
@@ -279,6 +280,7 @@ impl State {
             notice: AtomicBool::new(false),
             preparing: AtomicBool::new(false),
             recovery_needed: AtomicBool::new(false),
+            recovery_bridge: Mutex::new(None),
             error: Mutex::<String>::default(),
         };
         Ok((state, startup))
@@ -938,18 +940,31 @@ fn start_listener(app: tauri::AppHandle) {
                 let request = crate::windows::update_handoff::read_prepare(p.0)?;
                 let peer = crate::windows::update_handoff::verify_peer(p.0, true, &request.kind)?;
                 let state = app.state::<State>();
-                let result = preflight_handoff(&app, &request, &peer.peer.version).and_then(|_| {
-                    let is_rollback = matches!(request.kind.as_str(), "rollback" | "rollback-core")
+                let result = (|| {
+                    // The helper publishes Prepared before requesting a core handoff.
+                    // Never replace the original intent with a failed core's status.
+                    let core = match request.kind.as_str() {
+                        "core" | "rollback-core" => {
+                            let phase = if request.kind == "core" { "prepared" } else { "awaiting_health" };
+                            let status = crate::windows::update_install::pending_update()?
+                                .filter(|p| p.kind == "core" && p.phase == phase)
+                                .ok_or_else(|| Error::new("UPDATE_TRANSACTION", "内核更新交接状态不一致"))?;
+                            Some((status.tx, (peer.peer.pid, peer.peer.stamp)))
+                        }
+                        _ => None,
+                    };
+                    preflight_handoff(&app, &request, &peer.peer.version)?;
+                    // An ACK failure can race helper rollback and status cleanup.
+                    *state.recovery_bridge.lock().unwrap() = core.as_ref().map(|(_, bridge)| *bridge);
+                    let is_rollback = request.kind == "rollback-core" || (request.kind == "rollback"
                         && crate::windows::update_install::pending_update()
-                            .ok()
-                            .flatten()
-                            .is_some_and(|u| u.phase == "awaiting_health");
+                            .ok().flatten().is_some_and(|u| u.phase == "awaiting_health"));
                     if is_rollback {
-                        tauri::async_runtime::block_on(prepare_rollback_shutdown(&app))
+                        tauri::async_runtime::block_on(prepare_rollback_shutdown(&app, core))
                     } else {
-                        tauri::async_runtime::block_on(prepare_shutdown(&app))
+                        tauri::async_runtime::block_on(prepare_shutdown(&app, core))
                     }
-                });
+                })();
                 if let Err(e) = result {
                     let mut error = state.error.lock().unwrap();
                     if error.is_empty() {
@@ -992,7 +1007,7 @@ fn start_listener(app: tauri::AppHandle) {
     });
 }
 
-async fn prepare_shutdown(app: &tauri::AppHandle) -> Result<()> {
+async fn prepare_shutdown(app: &tauri::AppHandle, core: Option<resume::CoreHandoff>) -> Result<()> {
     let h = app.state::<Host>();
     let Some(c) = &h.core else {
         app.state::<State>().preparing.store(false, Ordering::SeqCst);
@@ -1020,11 +1035,7 @@ async fn prepare_shutdown(app: &tauri::AppHandle) -> Result<()> {
         let status = c
             .request("status", serde_json::Value::Null, Duration::from_secs(5))
             .await?;
-        h.store.save(
-            "update-resume.json",
-            &serde_json::json!({"schema": 1, "at": now(), "core_running": status["runtime"]["state"] == "running"}),
-            1024,
-        )?;
+        resume::save(&h.store, now(), status["runtime"]["state"] == "running", core)?;
         shutdown_started = true;
         h.network.prepare_update_shutdown().await
     }
@@ -1056,7 +1067,8 @@ async fn recover_shutdown(app: &tauri::AppHandle) {
         Err(Error::new("CORE_UPDATE_RECOVERY_PENDING", "内核恢复未确认"))
     };
     if recovered.is_ok() {
-        let keep_stopped = keep_core_stopped(&h.store).unwrap_or(true);
+        let bridge = app.state::<State>().recovery_bridge.lock().unwrap().take();
+        let keep_stopped = resume_stopped(&h.store, bridge).unwrap_or(true);
         if !keep_stopped {
             if let Ok(intent) = crate::preferences::intent(&h.store) {
                 if let Err(e) = crate::lifecycle::startup(
@@ -1277,13 +1289,18 @@ pub async fn complete_pending(app: &tauri::AppHandle) -> Result<()> {
     }
     drop(_health_control);
     super::prepare_uac_window(app);
-    let tx = p.tx;
+    let tx = p.tx.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         crate::windows::update_bridge::elevate("--update-finalize", &tx)
     })
     .await
     .map_err(|_| Error::new("UPDATE_HEALTH", "更新确认尚未完成，恢复材料已保留"))?;
     result?;
+    if p.kind == "core" {
+        // Already committed. A cleanup failure cannot authorize a replay: the
+        // next ordinary launch has neither this tx nor this handoff parent.
+        let _ = resume::confirmed(&h.store, &p.tx);
+    }
     super::refresh_shell_icons();
     let s = app.state::<State>();
     *s.error.lock().unwrap() = String::new();
@@ -1464,17 +1481,19 @@ pub(super) fn confirm_install(app: tauri::AppHandle, reservation: Reservation) -
 }
 
 pub fn keep_core_stopped(store: &Store) -> Result<bool> {
-    let Some(v) = store.load::<serde_json::Value>("update-resume.json", 1024)? else {
-        return Ok(false);
-    };
-    store.remove("update-resume.json")?;
-    if v["schema"] != 1
-        || v["at"].as_u64().is_none()
-        || now().saturating_sub(v["at"].as_u64().unwrap_or(0)) > 86400
-    {
-        return Ok(false);
-    }
-    Ok(v["core_running"] == false)
+    // installed_handoff::receive has already authenticated this exact parent.
+    let parent = (|| {
+        let mut args = std::env::args().skip(1);
+        if args.next()? != "--installed-handoff" { return None; }
+        Some((args.next()?.parse().ok()?, args.next()?.parse().ok()?))
+    })();
+    resume_stopped(store, parent)
+}
+
+fn resume_stopped(store: &Store, parent: Option<resume::Bridge>) -> Result<bool> {
+    resume::keep_stopped(store, now(), parent, || {
+        Ok(crate::windows::update_install::pending_update()?.map(|p| (p.kind, p.tx, p.phase)))
+    })
 }
 
 pub async fn recover(app: &tauri::AppHandle) -> Result<()> {
@@ -1503,7 +1522,7 @@ pub async fn recover(app: &tauri::AppHandle) -> Result<()> {
     Ok(())
 }
 
-async fn prepare_rollback_shutdown(app: &tauri::AppHandle) -> Result<()> {
+async fn prepare_rollback_shutdown(app: &tauri::AppHandle, core: Option<resume::CoreHandoff>) -> Result<()> {
     let h = app.state::<Host>();
     if let Err(e) = h.lifecycle.begin_rollback_shutdown() {
         app.state::<State>().preparing.store(false, Ordering::SeqCst);
@@ -1511,6 +1530,14 @@ async fn prepare_rollback_shutdown(app: &tauri::AppHandle) -> Result<()> {
     }
     emit(app);
     let _control = h.control.lock().await;
+    if let Some((tx, bridge)) = core {
+        if let Err(e) = resume::bind_rollback(&h.store, now(), &tx, bridge) {
+            h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
+            app.state::<State>().preparing.store(false, Ordering::SeqCst);
+            emit(app);
+            return Err(e);
+        }
+    }
     save_window_async(app).await;
     if let Err(e) = h.network.cleanup().await {
         h.lifecycle.app_restarting.store(false, Ordering::SeqCst);

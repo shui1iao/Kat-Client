@@ -154,19 +154,55 @@ func (r *Runtime) writeRawBatch(bw PacketBatchWriter, pkts [][]byte) bool {
 	return true
 }
 
-// dispatchPacket parses a raw L3 packet and either:
+// Optional readers call before synchronously just before probing an empty
+// batch (or a single packet). Only an empty result permits another sample,
+// after waiting. Never refresh the boundary once any packet has been taken.
+type packetProbeReader interface {
+	ReadPacketWithProbe(dst []byte, before func()) (int, error)
+}
+type packetBatchProbeReader interface {
+	ReadPacketsWithProbe(dst [][]byte, sizes []int, before func()) (int, error)
+}
+
+// The native reader holds readMu. Finish the snapshot before probing or
+// waiting; no device calls under Runtime.mu (including Close in stop).
+func (r *Runtime) fragmentReadStamp() fragmentStamp {
+	if r.reasm == nil {
+		return fragmentStamp{blocked: true}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.paused || !r.cfg.Admitting() {
+		return fragmentStamp{blocked: true}
+	}
+	return fragmentStamp{epoch: r.cfg.Epoch(), generation: r.reasm.generation.Load()}
+}
+func (r *Runtime) fragmentCurrent(stamp fragmentStamp, epoch uint64) bool {
+	return !stamp.blocked && stamp.epoch == epoch && r.reasm != nil && stamp.generation == r.reasm.generation.Load()
+}
+func (r *Runtime) dispatchPacket(raw []byte) []byte {
+	return r.dispatchReadPacket(raw, r.fragmentReadStamp())
+}
+
+// dispatchReadPacket parses a raw L3 packet and either:
 //   - rewrites TCP packets in-place (returning out = pkt.raw or an explicit RST)
 //   - reassembles fragmented IPv4/IPv6 packets and routes UDP/ICMP directly
 //
 // Returning a non-nil slice asks the pump to write that frame back to the TUN device.
-func (r *Runtime) dispatchPacket(raw []byte) []byte {
+func (r *Runtime) dispatchReadPacket(raw []byte, stamp fragmentStamp) []byte {
 	pkt, frag, ok := parseIPPacket(raw)
 	if !ok {
 		r.dropped.Add(1)
 		return nil
 	}
 	if frag != nil {
-		if r.reasm == nil {
+		// Do not let a paused device seed the next generation. Stamp each
+		// fragment, not just the one that completes the datagram.
+		r.mu.Lock()
+		frag.fragmentStamp = stamp
+		admitted := !r.stopping && !r.paused && r.cfg.Admitting() && r.ctx.Err() == nil && r.fragmentCurrent(stamp, r.cfg.Epoch())
+		r.mu.Unlock()
+		if !admitted {
 			r.dropped.Add(1)
 			return nil
 		}
@@ -189,8 +225,7 @@ func (r *Runtime) dispatchPacket(raw []byte) []byte {
 		}
 		return rst
 	case ipProtoUDP:
-		r.handleUDP(pkt)
-		return nil
+		return r.handleUDP(pkt)
 	case ipProtoICMPv4:
 		if r.hasICMP {
 			r.icmpPacket4(pkt)
@@ -210,6 +245,8 @@ func (r *Runtime) dispatchPacket(raw []byte) []byte {
 func (r *Runtime) readPackets() {
 	br, hasBatchRead := r.cfg.Device.(PacketBatchReader)
 	bw, hasBatchWrite := r.cfg.Device.(PacketBatchWriter)
+	var stamp fragmentStamp
+	beforeProbe := func() { stamp = r.fragmentReadStamp() }
 
 	if hasBatchRead {
 		backing := make([]byte, tunReadBatchSize*tunBatchSlotSize)
@@ -219,8 +256,18 @@ func (r *Runtime) readPackets() {
 		}
 		sizes := make([]int, tunReadBatchSize)
 		outBatch := make([][]byte, 0, tunReadBatchSize)
+		probe, _ := br.(packetBatchProbeReader)
 		for {
-			cnt, e := br.ReadPackets(bufs, sizes)
+			var cnt int
+			var e error
+			if probe != nil {
+				stamp = fragmentStamp{blocked: true}
+				cnt, e = probe.ReadPacketsWithProbe(bufs, sizes, beforeProbe)
+			} else {
+				// Legacy readers cannot distinguish waiting from copying.
+				beforeProbe()
+				cnt, e = br.ReadPackets(bufs, sizes)
+			}
 			if e != nil && cnt == 0 {
 				r.fatal("TUN_DEVICE_READ_FAILED", e)
 				return
@@ -235,7 +282,7 @@ func (r *Runtime) readPackets() {
 					r.dropped.Add(1)
 					continue
 				}
-				if out := r.dispatchPacket(bufs[i][:n]); len(out) > 0 {
+				if out := r.dispatchReadPacket(bufs[i][:n], stamp); len(out) > 0 {
 					outBatch = append(outBatch, out)
 				}
 			}
@@ -261,8 +308,17 @@ func (r *Runtime) readPackets() {
 	}
 
 	scratch := make([]byte, 65535)
+	probe, _ := r.cfg.Device.(packetProbeReader)
 	for {
-		n, e := r.cfg.Device.ReadPacket(scratch)
+		var n int
+		var e error
+		if probe != nil {
+			stamp = fragmentStamp{blocked: true}
+			n, e = probe.ReadPacketWithProbe(scratch, beforeProbe)
+		} else {
+			beforeProbe()
+			n, e = r.cfg.Device.ReadPacket(scratch)
+		}
 		if e != nil {
 			r.fatal("TUN_DEVICE_READ_FAILED", e)
 			return
@@ -274,7 +330,7 @@ func (r *Runtime) readPackets() {
 			r.dropped.Add(1)
 			continue
 		}
-		if out := r.dispatchPacket(scratch[:n]); len(out) > 0 {
+		if out := r.dispatchReadPacket(scratch[:n], stamp); len(out) > 0 {
 			r.writeRawPacket(out)
 		}
 	}

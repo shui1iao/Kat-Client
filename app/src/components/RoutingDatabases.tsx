@@ -39,16 +39,11 @@ export function RoutingDatabases({ c }: { c: Client }) {
   const [loading, setLoading] = useState(false);
   const [busyKind, setBusyKind] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [days, setDays] = useState<RoutingDBUpdateDays>(c.desktop?.preferences?.routing_db_update_days ?? 7);
+  const days = c.desktop?.preferences?.routing_db_update_days ?? 7;
   const [cycleError, setCycleError] = useState('');
   const gen = useRef(0);
 
-  useEffect(() => {
-    setDays(c.desktop?.preferences?.routing_db_update_days ?? 7);
-  }, [c.desktop?.preferences?.routing_db_update_days]);
-
   const saveCycle = async (nextDays: RoutingDBUpdateDays) => {
-    setDays(nextDays);
     setCycleError('');
     try {
       if (!(await c.setPreferences({ routing_db_update_days: nextDays }))) {

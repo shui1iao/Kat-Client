@@ -54,14 +54,20 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 		key = ""
 	}
 	g.mu.Lock()
+	// Close may have cleared and returned the site quota since awaitFirst.
+	if g.closed {
+		g.mu.Unlock()
+		return nil, net.ErrClosed
+	}
 	now := g.clk.Now()
 	g.useLocked(now)
 	g.reevaluateLocked(now, triggerReselect)
 	priorFlight := g.siteFlightSeq
 	cands := g.candidatesLocked(key, false, now)
 	var flight uint64
-	if e := g.sites.get(key, now); e != nil && e.flight > priorFlight {
-		flight = e.flight
+	site := g.sites.get(key, now)
+	if site != nil && site.flight > priorFlight {
+		flight = site.flight
 	}
 	ownsHalfOpen := false
 	if len(cands) == 0 && !g.halfOpen && (g.allRetry.IsZero() || now.Sub(g.allRetry) >= 10*time.Second) {
@@ -71,7 +77,19 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 				earliest = i
 			}
 		}
-		if !now.Before(g.st[earliest].openUntil) {
+		ready := !now.Before(g.st[earliest].openUntil)
+		// An empty order can mean that only the failed pin remains.
+		// Global half-open must respect the same site's retry and owner.
+		if ready && earliest == g.cfg.fixedIndex && site != nil && site.failedRecently(earliest, now) {
+			r := site.recs[earliest]
+			ready = site.flight == 0 && !r.halfOpen && !now.Before(r.retryAt)
+			if ready {
+				g.siteFlightSeq++
+				site.flight, flight = g.siteFlightSeq, g.siteFlightSeq
+				r.halfOpen = true
+			}
+		}
+		if ready {
 			g.halfOpen = true
 			ownsHalfOpen = true
 			g.allRetry = now
@@ -79,6 +97,8 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 		}
 	}
 
+	// Snapshot the pin with the candidates; SetFixed may change it mid-dial.
+	fixedFirst := len(cands) > 0 && cands[0] == g.cfg.fixedIndex
 	g.unlock()
 	if len(cands) == 0 {
 		return nil, fmt.Errorf("ALL_UNAVAILABLE: %w", noMember(g.cfg.name, "TCP"))
@@ -177,6 +197,11 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 			cleanup(-1)
 			return nil, ctx.Err()
 		case <-timer:
+			// Only an actual dial failure may advance past the fixed member.
+			// An early failure still allows the remaining backups to race.
+			if fixedFirst && next == 1 {
+				continue
+			}
 			if !launch(true) && next < len(cands) {
 				b.mu.Lock()
 				pending := b.total < 3
@@ -201,9 +226,19 @@ func (g *autoGroup) smartDialTCP(ctx context.Context, dst outbound.Addr) (net.Co
 				return wrapConn(r.conn, g.smartObserver(r.i, key, r.dial, flight)), nil
 			}
 			cancels[r.i]()
+			if fixedFirst && ctx.Err() != nil {
+				cleanup(-1)
+				return nil, ctx.Err()
+			}
 			errs = append(errs, r.err)
-			if !ignoredFailure(ctx, r.err) {
+			if !tcpDeclinedOnly(r.err) && !ignoredFailure(ctx, r.err) {
 				g.smartAttemptFailure(r.i, key, confirmedProxyFailure(g.members[r.i], r.err))
+			}
+			// A failed pin trial has finished. A long-lived fallback cannot
+			// validate that pin or own its permit through the next retry.
+			if fixedFirst && r.i == cands[0] && flight != 0 {
+				g.releaseSiteFlight(key, flight)
+				flight = 0
 			}
 			if next < len(cands) {
 				if active == 0 {
@@ -297,8 +332,10 @@ func (g *autoGroup) smartObserver(i int, key string, dial time.Duration, owned .
 		threshold = msDur(min(10000, max(3000, 3**p.RealMS)))
 	}
 	var confirmed atomic.Bool
-	var soft bool
-	var softAt time.Time
+	var softRec *siteRec
+	var softSeq uint64
+	var softAt, softEpoch time.Time
+	var suspect *time.Time
 	if !observing {
 		threshold = 0
 	}
@@ -320,32 +357,43 @@ func (g *autoGroup) smartObserver(i int, key string, dial time.Duration, owned .
 		now := g.clk.Now()
 		s := &g.st[i]
 		if !ok {
-			if soft {
+			if softRec != nil {
 				return
 			}
-			soft = true
-			softAt = now
-			if !confirmed.Load() {
-				g.addSuspectLocked(i, key, now)
-			}
+			softAt, softEpoch = now, s.epoch
 			if confirmed.Load() {
 				g.smartFailLocked(i, now)
-			}
-			g.sites.record(key, i, false, now, g.cur)
-			e := g.sites.get(key, now)
-			e.recs[i].quality.result(false, now, true)
-			if !confirmed.Load() {
+			} else {
+				suspect = g.addSuspectLocked(i, key, now)
 				s.real.result(false, now, false)
 			}
+			g.sites.record(key, i, false, now, g.cur)
+			softRec = g.sites.get(key, now).recs[i]
+			softSeq = softRec.failureSeq
+			softRec.quality.result(false, now, true)
 			g.scheduleRecoveryLocked(i, now)
 		} else {
-			if soft {
-				correctOutcome(&s.real, softAt, now)
+			keepFailure := false
+			if softRec != nil {
+				// Withdraw only this observation. A later failure can have the
+				// same timestamp or belong to a rebuilt entry for the same key.
+				if host := suspectHost(key); suspect != nil && s.suspectHosts[host] == suspect {
+					delete(s.suspectHosts, host)
+				}
+				if s.epoch == softEpoch {
+					correctOutcome(&s.real, softAt, now, suspect == nil)
+				}
 				if e := g.sites.get(key, now); e != nil && e.recs[i] != nil {
-					correctOutcome(&e.recs[i].quality, softAt, now)
+					r := e.recs[i]
+					if r == softRec {
+						correctOutcome(&r.quality, softAt, now, true)
+					}
+					keepFailure = !r.failAt.IsZero() && (r != softRec || r.failureSeq != softSeq)
 				}
 			}
-			g.sites.record(key, i, true, now, g.cur)
+			if !keepFailure {
+				g.sites.record(key, i, true, now, g.cur)
+			}
 			e := g.sites.get(key, now)
 			r := e.recs[i]
 			s.real.result(true, now, true)
@@ -368,37 +416,43 @@ func (g *autoGroup) smartObserver(i int, key string, dial time.Duration, owned .
 		}
 	}}
 }
-func correctOutcome(q *quality, at, now time.Time) {
-	s, f := q.outcomes(now)
-	q.success, q.failure, q.at = s, max(0, f-math.Exp2(-float64(max(time.Duration(0), now.Sub(at)))/float64(120*time.Second))), now
+func correctOutcome(q *quality, at, now time.Time, attributed bool) {
+	if attributed {
+		s, f := q.outcomes(now)
+		q.success, q.failure, q.at = s, max(0, f-math.Exp2(-float64(max(time.Duration(0), now.Sub(at)))/float64(120*time.Second))), now
+	}
 	minute := at.Unix() / 60
 	b := &q.buckets[minute%10]
 	if b.minute == minute && b.failed > 0 {
 		b.failed--
 	}
 }
-func (g *autoGroup) addSuspectLocked(i int, key string, now time.Time) {
-	s := &g.st[i]
-	if s.suspectHosts == nil {
-		s.suspectHosts = map[string]time.Time{}
-	}
-	g.suspectCountLocked(i, now)
+func suspectHost(key string) string {
 	host := strings.TrimPrefix(key, "tcp|")
 	if h, _, e := net.SplitHostPort(host); e == nil {
-		host = h
+		return h
 	}
-	if s.suspectHosts[host].IsZero() && len(s.suspectHosts) >= 2 {
+	return host
+}
+func (g *autoGroup) addSuspectLocked(i int, key string, now time.Time) *time.Time {
+	s := &g.st[i]
+	if s.suspectHosts == nil {
+		s.suspectHosts = map[string]*time.Time{}
+	}
+	g.suspectCountLocked(i, now)
+	host := suspectHost(key)
+	if s.suspectHosts[host] == nil && len(s.suspectHosts) >= 2 {
 		// Keep the two latest sites. Ignoring this one would let the older
 		// entries expire and lose the count although failures continue.
 		oldest := ""
 		for h, at := range s.suspectHosts {
-			if oldest == "" || at.Before(s.suspectHosts[oldest]) {
+			if oldest == "" || at.Before(*s.suspectHosts[oldest]) {
 				oldest = h
 			}
 		}
 		delete(s.suspectHosts, oldest)
 	}
-	s.suspectHosts[host] = now
+	s.suspectHosts[host] = &now
 	// Two sites and one failed check convict a member. When the second site
 	// follows a check that failed for one site alone, the next check may be
 	// minutes away; run it as soon as a first one. The caller schedules it. A
@@ -407,11 +461,12 @@ func (g *autoGroup) addSuspectLocked(i int, key string, now time.Time) {
 		s.recoveryStop = nil
 		s.recoveryStep = 0
 	}
+	return &now
 }
 func (g *autoGroup) suspectCountLocked(i int, now time.Time) int {
 	m := g.st[i].suspectHosts
 	for k, at := range m {
-		if now.Sub(at) > 30*time.Second {
+		if now.Sub(*at) > 30*time.Second {
 			delete(m, k)
 		}
 	}
@@ -429,13 +484,16 @@ func (g *autoGroup) releaseSiteFlight(key string, flight uint64) {
 	if g.closed {
 		return
 	}
+	if g.exploreFlight == flight {
+		g.exploring, g.exploreFlight = "", 0
+	}
 	if e := g.sites.get(key, g.clk.Now()); e != nil && e.flight == flight {
 		e.flight = 0
 		e.trialBusy = false
 		for _, r := range e.recs {
 			r.halfOpen = false
 		}
-		if g.exploring == key {
+		if g.exploreFlight == 0 && g.exploring == key {
 			g.exploring = ""
 		}
 	}

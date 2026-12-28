@@ -14,7 +14,7 @@ func (g *autoGroup) InheritLearning(previous Group) {
 	defer old.mu.Unlock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.cfg.kind != old.cfg.kind || g.cfg.url != old.cfg.url || g.cfg.unified != old.cfg.unified || g.cfg.head != old.cfg.head || len(g.cfg.members) != len(old.cfg.members) {
+	if g.closed || g.cfg.kind != old.cfg.kind || g.cfg.url != old.cfg.url || g.cfg.unified != old.cfg.unified || g.cfg.head != old.cfg.head || len(g.cfg.members) != len(old.cfg.members) {
 		return
 	}
 	for i, n := range g.cfg.members {
@@ -29,7 +29,7 @@ func (g *autoGroup) InheritLearning(previous Group) {
 		s.samples = append([]latencySample(nil), s.samples...)
 		s.failTimes = append([]time.Time(nil), s.failTimes...)
 		if s.suspectHosts != nil {
-			copy := map[string]time.Time{}
+			copy := map[string]*time.Time{}
 			for k, v := range s.suspectHosts {
 				copy[k] = v
 			}

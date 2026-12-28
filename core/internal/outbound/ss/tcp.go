@@ -140,9 +140,11 @@ type tcpConn struct {
 	s    *Outbound
 	addr []byte
 
-	wmu     sync.Mutex
-	sent    bool
-	sentCh  chan struct{} // closed once the request header is on the wire
+	wmu     sync.Mutex    // serialize whole Writes, including their trailing batches
+	sendMu  sync.Mutex    // protects first-send state
+	sent    bool          // complete first Write succeeded
+	merged  bool          // first Write also contains a second record
+	sentCh  chan struct{} // closed once reqSalt is final and Read may start
 	reqSalt []byte
 	enc     cipher.AEAD
 	wn      nonce
@@ -151,6 +153,8 @@ type tcpConn struct {
 	wbuf    []byte
 
 	rmu     sync.Mutex
+	onRead  func()
+	partial bool
 	br      *bufio.Reader
 	dec     cipher.AEAD
 	rn      nonce
@@ -218,7 +222,7 @@ func randInt(lo, hi int) int {
 }
 
 // header builds salt+request header carrying as much of p as possible, and
-// returns the wire and the number of payload bytes consumed. The caller holds wmu.
+// returns the wire and the number of payload bytes consumed. The caller holds sendMu.
 func (c *tcpConn) header(p []byte) ([]byte, int, error) {
 	m := c.s.m
 	salt := make([]byte, m.keySize)
@@ -289,31 +293,18 @@ func writeFull(w io.Writer, b []byte) error {
 func (c *tcpConn) Write(p []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	total := 0
+	select {
+	case <-c.sentCh:
+	default:
+		n, err := c.sendHeader(p, false)
+		if err != nil || len(p) == 0 {
+			return 0, err
+		}
+		total, p = n, p[n:]
+	}
 	if c.werr != nil {
 		return 0, c.werr
-	}
-	if len(p) == 0 {
-		return 0, nil
-	}
-	total := 0
-	if !c.sent {
-		w, n, e := c.header(p)
-		if e == nil && c.s.m.v2022 && len(p) > n && len(p) <= writeBatch2022 {
-			w, e = c.appendChunks(w, p[n:])
-			if e == nil {
-				n = len(p)
-			}
-		}
-		if e == nil {
-			e = writeFull(c.Conn, w)
-		}
-		if e != nil {
-			c.werr = e
-			return 0, e
-		}
-		c.sent = true
-		close(c.sentCh)
-		total, p = n, p[n:]
 	}
 	batch := writeBatch2017
 	if c.s.m.v2022 {
@@ -340,28 +331,77 @@ func (c *tcpConn) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// ensureSent sends the request header without payload (with random padding
-// for SIP022) when nothing has been written yet.
-func (c *tcpConn) ensureSent() error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
+// A server-first Read waits only for the request, never for later upload
+// batches: the peer may be waiting for us to consume its first response.
+func (c *tcpConn) sendHeader(p []byte, force bool) (int, error) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
 	if c.sent {
-		return nil
+		return 0, nil
 	}
-	if c.werr != nil {
-		return c.werr
+	if c.merged || c.werr != nil || (!force && len(p) == 0) {
+		return 0, c.werr
 	}
-	w, _, e := c.header(nil)
-	if e == nil {
+	w, n, e := c.header(p)
+	if e == nil && c.s.m.v2022 && len(p) > n && len(p) <= writeBatch2022 {
+		w, e = c.appendChunks(w, p[n:])
+		if e == nil {
+			n = len(p)
+			// Keep one transport Write, but let the peer reply after just
+			// the header. wmu still excludes other writers and CloseWrite.
+			c.merged = true
+			close(c.sentCh)
+			c.sendMu.Unlock()
+			e = writeFull(c.Conn, w)
+			c.sendMu.Lock()
+		}
+	} else if e == nil {
 		e = writeFull(c.Conn, w)
 	}
 	if e != nil {
 		c.werr = e
-		return e
+		return 0, e
 	}
 	c.sent = true
-	close(c.sentCh)
+	if !c.merged {
+		close(c.sentCh)
+	}
+	return n, nil
+}
+
+// A merged send can still fail after publishing sentCh. Only its initial
+// error is sticky for Read, not errors from subsequent upload batches.
+func (c *tcpConn) mergedSendError() error {
+	if c.merged {
+		c.sendMu.Lock()
+		defer c.sendMu.Unlock()
+		if !c.sent {
+			return c.werr
+		}
+	}
 	return nil
+}
+
+// SetReadProgress is installed by the relay before copying and cleared
+// after the copy stops. It signals transport activity, never payload bytes.
+func (c *tcpConn) SetReadProgress(fn func()) {
+	c.rmu.Lock()
+	c.onRead = fn
+	c.rmu.Unlock()
+}
+
+// Credit a fragment only when the same record needs another wire read.
+// Complete records already advance the relay on plaintext delivery; neither
+// buffered reads nor complete empty records should keep the drain alive.
+type wireReader struct{ c *tcpConn }
+
+func (r wireReader) Read(p []byte) (int, error) {
+	if r.c.partial && r.c.onRead != nil {
+		r.c.onRead()
+	}
+	n, err := r.c.Conn.Read(p)
+	r.c.partial = n > 0
+	return n, err
 }
 
 func (c *tcpConn) Read(p []byte) (int, error) {
@@ -374,11 +414,11 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 		t := time.NewTimer(firstWriteWait)
 		select {
 		case <-c.sentCh:
+			t.Stop()
 		case <-t.C:
-		}
-		t.Stop()
-		if e := c.ensureSent(); e != nil {
-			return 0, e
+			if _, e := c.sendHeader(nil, true); e != nil {
+				return 0, e
+			}
 		}
 	}
 	c.rmu.Lock()
@@ -387,16 +427,23 @@ func (c *tcpConn) Read(p []byte) (int, error) {
 		return 0, c.rerr
 	}
 	if c.br == nil {
+		if e := c.mergedSendError(); e != nil {
+			return 0, e
+		}
 		n := readBufSize2017
 		if c.s.m.v2022 {
 			n = readBufSize2022
 		}
-		c.br = bufio.NewReaderSize(c.Conn, n)
+		c.br = bufio.NewReaderSize(wireReader{c}, n)
 	}
+	c.partial = false
 	for len(c.pending) == 0 {
 		if c.rerr != nil {
 			return 0, c.rerr
 		}
+		// A complete empty record earns no credit, but the same wire
+		// read may have supplied the beginning of the next record.
+		c.partial = c.partial && c.br.Buffered() != 0
 		if e := c.readRecord(); e != nil {
 			c.rerr = e
 			c.pending = nil
@@ -457,10 +504,8 @@ func (c *tcpConn) readRecord() error {
 			if !checkTime(binary.BigEndian.Uint64(h[1:9]), c.s.now()) {
 				return errTime
 			}
-			c.wmu.Lock()
-			req := c.reqSalt
-			c.wmu.Unlock()
-			if subtle.ConstantTimeCompare(h[9:9+m.keySize], req) != 1 {
+			// sendHeader published the immutable request salt before closing sentCh.
+			if subtle.ConstantTimeCompare(h[9:9+m.keySize], c.reqSalt) != 1 {
 				return errSalt
 			}
 			return c.readPayload(int(binary.BigEndian.Uint16(h[9+m.keySize:])))
@@ -504,8 +549,11 @@ func (c *tcpConn) Close() error {
 		c.rmu.Unlock()
 	}
 	if c.wmu.TryLock() {
-		if c.werr == nil {
-			c.werr = net.ErrClosed
+		if c.sendMu.TryLock() {
+			if c.werr == nil {
+				c.werr = net.ErrClosed
+			}
+			c.sendMu.Unlock()
 		}
 		c.wbuf = nil
 		c.wmu.Unlock()
@@ -515,7 +563,10 @@ func (c *tcpConn) Close() error {
 
 // CloseWrite sends the header if needed, then half-closes the transport.
 func (c *tcpConn) CloseWrite() error {
-	if e := c.ensureSent(); e != nil {
+	c.wmu.Lock()
+	_, e := c.sendHeader(nil, true)
+	c.wmu.Unlock()
+	if e != nil {
 		return e
 	}
 	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
@@ -579,16 +630,19 @@ func IsProxyFailure(err error) bool {
 }
 
 // SSReadIssue is queried by the relay only after a failed download Read.
-// Read may first call ensureSent. Its failure is sticky and leaves sentCh
-// open; a response read is not attempted before sentCh is closed. Avoid
-// wrapping transport errors: callers rely on the exact error and net.Error.
+// Read may first call sendHeader. Keep its sticky failure distinct from a
+// response error, even when a merged first write published sentCh early.
 func (c *tcpConn) SSReadIssue(e error) (issue, origin string) {
 	if e == nil {
 		return "", ""
 	}
+	firstSend := true
 	select {
 	case <-c.sentCh:
+		firstSend = errors.Is(e, c.mergedSendError())
 	default:
+	}
+	if firstSend {
 		if errors.Is(e, io.ErrShortWrite) {
 			return "first_send_short_write", ""
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +69,9 @@ type Decision struct {
 	Kind       Kind
 	Outbound   string       // Kind==Proxy: outbound or group name; the original Host is handed to it
 	Candidates []netip.Addr // Kind==Direct: allowed IPs in resolver order; an IP target is itself
+	// DirectLeafCandidates is set only for TCP groups/proxies chosen after
+	// DNS. Only a direct member may consume these; proxies keep the host.
+	DirectLeafCandidates []netip.Addr
 	// Rule identifies the deciding rule for statistics: the 1-based index into
 	// Options.Rules, 0 for final, -1 for a built-in refusal (zone/empty target).
 	Rule int
@@ -436,6 +440,21 @@ type query struct {
 	processSkipped             func(ProcessUnavailableError)
 	skippedFirst64             uint64
 	skipped                    map[int]bool
+	sets                       map[*ruleSet]*setData
+}
+
+// A refresh can happen during DNS or process lookup. Reuse each set's
+// first observed root for this decision only; never hold a lock across I/O.
+func (q *query) set(rs *ruleSet) *setData {
+	if d, ok := q.sets[rs]; ok {
+		return d
+	}
+	if q.sets == nil {
+		q.sets = make(map[*ruleSet]*setData)
+	}
+	d := rs.data.Load()
+	q.sets[rs] = d
+	return d
 }
 
 func (q *query) srcInfo() *ipInfo {
@@ -475,14 +494,14 @@ func (e *Engine) eval(q *query, start int, x *ipInfo) verdict {
 func (e *Engine) preDNS(q *query) (verdict, int) {
 	for i := range e.rules {
 		v := e.tri(e.rules[i].c, q)
-		if v == triUnknown && !e.needsIP(e.rules[i].c) && q.loadProcess() {
+		if v == triUnknown && !e.needsIP(e.rules[i].c, q) && q.loadProcess() {
 			v = e.tri(e.rules[i].c, q)
 		}
 		switch v {
 		case triTrue:
 			return e.rules[i].v, -1
 		case triUnknown:
-			if !e.needsIP(e.rules[i].c) {
+			if !e.needsIP(e.rules[i].c, q) {
 				if q.skipProcess(i + 1) {
 					continue
 				}
@@ -558,6 +577,7 @@ func (e *Engine) DecideClientDNS(ctx context.Context, m Metadata, resolve, direc
 }
 
 func (e *Engine) staticSetDomainTri(d *setData, q *query) int8 {
+	defer runtime.KeepAlive(d)
 	if d == nil {
 		return triFalse
 	}
@@ -589,7 +609,7 @@ func (e *Engine) staticDomainTri(c *cond, q *query) int8 {
 		}
 		return triFalse
 	case kRuleSet:
-		return e.staticSetDomainTri(c.set.data.Load(), q)
+		return e.staticSetDomainTri(q.set(c.set), q)
 	case kInline:
 		return e.staticSetDomainTri(c.inline, q)
 	case kAnd, kOr:
@@ -725,7 +745,9 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 		if first == nil {
 			first = &c
 		}
-		if c.kind == Direct {
+		// Keep only addresses routed to this same destination policy. A
+		// group that ultimately selects direct must not retry rejected IPs.
+		if c.kind == first.kind && (c.kind == Direct || m.Network == "tcp" && c.out == first.out) {
 			direct = append(direct, ip)
 		}
 	}
@@ -735,7 +757,9 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 	case first.kind == Direct:
 		return Decision{Kind: Direct, Candidates: dedupe(direct), Rule: first.rule}, nil
 	}
-	return toDecision(*first), nil
+	d := toDecision(*first)
+	d.DirectLeafCandidates = dedupe(direct)
+	return d, nil
 }
 
 // ---- lifecycle ----

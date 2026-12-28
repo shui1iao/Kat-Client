@@ -25,6 +25,7 @@ func (r *Runtime) QuiesceExceptDirect(ctx context.Context, keepIPv6 bool) error 
 		return context.Canceled
 	}
 	r.paused = true
+	r.reasm.reset()
 	var wait []<-chan struct{}
 	for conn := range r.active {
 		c, ok := conn.(*sourceConn)
