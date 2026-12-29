@@ -1,10 +1,10 @@
-/** One motion for every sliding selection: the leading edge arrives first, the tail catches up. */
+/** Segmented controls stretch; navigation and node selections glide at their natural size. */
 export interface Box { x: number; y: number; w: number; h: number }
 
 export const STRETCH: KeyframeAnimationOptions = { duration: 270, easing: 'linear' };
 export const GLIDE = {
   nav: { duration: 140, easing: 'ease-out' },
-  member: { ...STRETCH, duration: 250 },
+  member: { duration: 210, easing: 'cubic-bezier(0.25, 0.1, 0.2, 1)' },
 } as const;
 
 const LEAD = 'cubic-bezier(0.3, 0, 0.2, 1)';

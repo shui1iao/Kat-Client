@@ -197,13 +197,14 @@
   --blur-modal: var(--blur-card);
   --font: "Twemoji Country Flags", "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
-  /* Distinct page, dialog and section headings above a shared 15px reading size. */
-  --fs-readout: 54px;   /* live hero readings (rates) */
-  --fs-kpi: 24px;       /* secondary totals */
-  --fs-page: 22px;      /* page title in the title bar */
-  --fs-modal: 18px;     /* dialog titles */
-  --fs-title: 16px;     /* card and section headings */
-  --fs-body: 15px;      /* navigation, item names, inputs, buttons, primary cells */
+  /* Headings step down to a 14px reading size; keep small data legible. */
+  --fs-readout: 50px;   /* live hero readings (rates) */
+  --fs-kpi: 23px;       /* secondary totals */
+  --fs-page: 20px;      /* page title in the title bar */
+  --fs-modal: 17px;     /* dialog titles */
+  --fs-section: 16px;   /* policy and settings groups, rate unit */
+  --fs-title: 15px;     /* card headings */
+  --fs-body: 14px;      /* navigation, item names, inputs, buttons, primary cells */
   --fs-meta: 14px;      /* numeric columns, secondary info, hints, footers, code */
   --fs-micro: 13px;     /* tags, badges, axis ticks */
   /* Control heights: one ladder for the whole app */
@@ -211,13 +212,13 @@
   --w-setting: 208px;
   --h-ctl: 34px;        /* standard input / button */
   --h-ctl-sm: 34px;     /* toolbar & card-header controls */
-  /* Soft Concentric Corner Radii */
-  --r-modal: 20px;
-  --r-pop: 16px;
-  --r-card: 20px;
-  --r-ctl: 12px;
-  --r-inner: 9px;
-  --r-chip: 7px;
+  /* Desktop corners: panels, menus, controls and inset details. */
+  --r-modal: 13px;
+  --r-pop: 11px;
+  --r-card: 13px;
+  --r-ctl: 9px;
+  --r-inner: 7px;
+  --r-chip: 6px;
   --r-xs: 5px;
   --r-row: var(--r-ctl);
   --r-thumb: var(--r-ctl); /* flush with the track */

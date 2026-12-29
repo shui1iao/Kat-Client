@@ -184,7 +184,7 @@ try {
             }
           }
           // 2. Window and mode keys share one height and the control radius.
-          const keyRadius = '12px';
+          const keyRadius = '9px';
           for (const b of document.querySelectorAll('.winbtns button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;

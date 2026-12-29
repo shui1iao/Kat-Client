@@ -510,7 +510,7 @@ textarea.inp {
 }
 
 /* Only the sliding surface is translucent, not its text or icons. */
-.glide-member { background: var(--picked); }
+.glide-member { z-index: 1; background: var(--picked); }
 
 .seg > button {
   position: relative;

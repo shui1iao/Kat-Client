@@ -201,14 +201,28 @@ function visiblePlate(el: HTMLElement, base: Box): Box {
 }
 
 function movePlate(el: HTMLElement, from: Box | null, to: Box, glide?: keyof typeof GLIDE) {
-  el.getAnimations().forEach(a => a.cancel());
+  const running = el.getAnimations();
+  const opacity = glide === 'member' && from && running.length ? Number(getComputedStyle(el).opacity) : 1;
+  running.forEach(a => a.cancel());
   if (!to.w || !to.h) { el.hidden = true; return; }
   const frame = (at: Box) => plateFrame(to, at);
   Object.assign(el.style, { width: `${to.w}px`, height: `${to.h}px`, ...frame(to) });
   el.hidden = false;
   if (!from || sameBox(from, to) || reducedMotion()) return;
-  if (glide === 'nav') el.animate([frame(from), frame(to)], GLIDE.nav);
-  else el.animate(stretch(from, to, frame), glide === 'member' ? GLIDE.member : STRETCH);
+  if (glide === 'member') {
+    // Keep the plate intact. Dim it in transit across unrelated tiles, never their labels.
+    const distance = Math.hypot((to.x - from.x) / to.w, (to.y - from.y) / to.h);
+    const frames: Keyframe[] = [{ ...frame(from), opacity }];
+    if (distance > 1.3) {
+      // Fade within one tile at either end, even when jumping across many rows.
+      const edge = Math.min(0.5, 0.85 / distance);
+      frames.push({ opacity: 0.25, offset: edge });
+      if (edge < 0.5) frames.push({ opacity: 0.25, offset: 1 - edge });
+    }
+    frames.push({ ...frame(to), opacity: 1 });
+    el.animate(frames, GLIDE.member);
+  } else if (glide === 'nav') el.animate([frame(from), frame(to)], GLIDE.nav);
+  else el.animate(stretch(from, to, frame), STRETCH);
 }
 
 /** Selection that glides between items of a positioned container; the selected item carries `data-picked`. */
