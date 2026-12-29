@@ -10,20 +10,11 @@
   min-width: 0;
   min-height: 0;
   background: var(--card);
-  backdrop-filter: var(--blur-card);
   border-radius: var(--r-card);
   border: 0;
-  box-shadow: var(--shadow-card, none);
+  box-shadow: var(--edge);
   overflow: hidden;
 }
-
-/* A list is one panel with an edge. */
-.main:not(.is-home) .card:not(.pcard, .sub-card) {
-  background: var(--panel);
-  backdrop-filter: none;
-  box-shadow: var(--panel-edge);
-}
-.main.is-home .card { box-shadow: var(--shadow-raise); }
 
 .card-h {
   display: flex;
@@ -63,8 +54,8 @@
 .btn,
 .kat-select,
 .seg {
-  background-color: var(--panel);
-  box-shadow: var(--ctl-edge);
+  background-color: var(--card);
+  box-shadow: var(--edge);
 }
 
 .btn {
@@ -84,11 +75,11 @@
   transition: background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), color var(--t-fast) var(--ease), transform 90ms var(--ease);
 }
 
-:is(.btn, .kat-select):hover:not(:disabled) {
+:is(.btn, .kat-select):hover:not(:disabled, .is-on) {
   background-color: var(--ctl-hover);
 }
 
-:is(.btn, .kat-select):active:not(:disabled) {
+:is(.btn, .kat-select):active:not(:disabled, .is-on) {
   background-color: var(--press);
 }
 
@@ -98,6 +89,8 @@
   background-color: var(--picked);
   box-shadow: none;
 }
+:is(.btn, .kat-select).is-on:hover:not(:disabled) { background-color: color-mix(in srgb, var(--accent) 7%, var(--picked)); }
+:is(.btn, .kat-select).is-on:active:not(:disabled) { background-color: color-mix(in srgb, var(--accent) 12%, var(--picked)); }
 
 .btn.sm {
   height: var(--h-ctl-sm);
@@ -1550,6 +1543,7 @@ input[type="checkbox"]:disabled {
 
 /* Forced Colors High-Contrast Overrides (loaded after component rules) */
 @media (forced-colors: active) {
+  .card { border: 1px solid CanvasText; }
   .kat-select,
   .kat-select.sm {
     background-image: none;
@@ -1574,7 +1568,7 @@ input[type="checkbox"]:disabled {
   /* High contrast suppresses gradients and shadows. Keep a system-color cue
      on the current control without replacing its keyboard focus outline. */
   :is(.seg > button.on, .navcard.active, .rail-btn.on, .rail-btn[data-open],
-      .reader-kind.is-on, .btn.is-on, .kat-select[data-open], .check-chip.on) {
+      .reader-kind.is-on, .btn.is-on, .kat-select:is([data-open], .is-on), .check-chip.on) {
     border: 1px solid Highlight;
   }
   .sw {
@@ -1619,7 +1613,8 @@ input[type="checkbox"]:disabled {
 .ic-indigo { color: var(--ic-indigo); }
 .ic-red { color: var(--ic-red); }
 .ic-gray { color: var(--ic-gray); }
-.btn.primary .ic { color: inherit; }
+/* On a filled button and in a group's glyph the icon takes the colour around it. */
+:is(.btn.primary, .pc-glyph) .ic { color: inherit; }
 
 /* ---------- Dialog heights: long 512, medium 440, short 380 ---------- */
 .subscription-modal {

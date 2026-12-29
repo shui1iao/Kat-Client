@@ -8,18 +8,8 @@
 .app {
   position: relative;
   height: 100vh;
-  background: var(--canvas);
+  background: var(--window);
   overflow: hidden;
-}
-
-/* Only open a window onto a positively verified native surface. */
-@media (forced-colors: none) and (not (prefers-reduced-transparency: reduce)) {
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus] .app {
-    background: color-mix(in srgb, var(--canvas) 88%, transparent);
-  }
-  :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"] .app {
-    background: color-mix(in srgb, var(--canvas) 95%, transparent);
-  }
 }
 
 .body {
@@ -79,7 +69,6 @@
   clip-path: inset(0 84px 88px 0 round 15px);
   border-radius: var(--r-pop);
   background: var(--card);
-  backdrop-filter: var(--blur-card);
   box-shadow: none;
   color: var(--text);
   font-size: var(--fs-meta);
@@ -93,7 +82,6 @@
 .orbit-pin:hover,
 .orbit-pin.is-open {
   z-index: 2;
-  background: var(--card);
 }
 
 .orbit-pin.is-open {
@@ -298,7 +286,7 @@
 /* The selection itself is the gliding pane underneath. */
 .navcard.active {
   background: none;
-  color: var(--selected-label);
+  color: var(--accent-text);
 }
 
 .nav-list > .glide-thumb { background: var(--pick); }
@@ -324,7 +312,7 @@
   padding: 0 7px;
   border-radius: var(--r-pill);
   background: var(--chip);
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   line-height: 20px;
   text-align: center;
@@ -616,7 +604,7 @@
   margin: 0 0 8px 1px;
 }
 
-.rail-btn[data-open] { background: var(--pick); color: var(--selected-label); }
+.rail-btn[data-open] { background: var(--pick); color: var(--accent-text); }
 .rail-mode { font-size: var(--fs-meta); font-weight: 500; }
 .side-rail-controls.rail-mode { margin-bottom: 2px; }
 

@@ -733,10 +733,8 @@
   overflow-anchor: none;
 }
 
-/* Every group is the same card, open or closed; opening only makes it taller. */
-.pcard { background: var(--raise); backdrop-filter: none; box-shadow: var(--shadow-low); border-radius: var(--r-card); }
-
-/* Clip retained contents inside the rounded card, never its outer shadow. */
+/* Every group is the same card, open or closed; opening only makes it taller.
+   Clip retained contents inside the rounded card, never its outer shadow. */
 .policy-slot:not(.expanded) > .pcard {
   height: var(--group-head);
 }
@@ -849,9 +847,9 @@
   opacity: 1;
 }
 
-.pc-health i.hd-ok { background: var(--ic-green); }
+.pc-health i.hd-ok { background: var(--ok); }
 .pc-health i.hd-mid { background: var(--warn); }
-.pc-health i.hd-bad { background: var(--ic-red); }
+.pc-health i.hd-bad { background: var(--bad); }
 
 .pc-health em {
   margin-left: 2px;
@@ -913,7 +911,7 @@
   font-weight: 400;
 }
 
-.smart-usage[data-tone="top"] { color: var(--selected-label); }
+.smart-usage[data-tone="top"] { color: var(--accent-text); }
 .smart-usage[data-tone="quiet"] { color: var(--text-hint); }
 
 .member-grid > .empty {
@@ -949,7 +947,7 @@
   box-shadow: none;
 }
 
-.member.on .row-t { color: var(--selected-label); }
+.member.on .row-t { color: var(--accent-text); }
 
 
 /* The latency is its own button: it measures this one node and nothing else. */
@@ -1434,10 +1432,6 @@
 
 
 .sub-card {
-  background: var(--panel);
-  backdrop-filter: none;
-  box-shadow: var(--panel-edge);
-  border-radius: var(--r-card);
   padding: 9px 8px 11px 14px;
   justify-content: space-between;
   scroll-snap-align: start;
@@ -3012,7 +3006,7 @@
   translate: 0 -50%;
   padding: 1px 6px;
   border-radius: var(--r-chip);
-  background: var(--card-solid);
+  background: var(--card);
   pointer-events: none;
   font-size: var(--fs-micro);
   font-weight: 600;
@@ -3308,8 +3302,7 @@
 
 :is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]
   :is(.flow-head:not(.is-nested), .conn-grid-head, .kernel-log-head, .safe-log-head) {
-  background: var(--sticky-bg);
-  backdrop-filter: var(--sticky-blur);
+  background: var(--card);
 }
 
 

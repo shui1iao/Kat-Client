@@ -43,6 +43,10 @@ const ARC_STEPS = 72;
 /** Points of the whole sphere; the sea keeps every seventh. */
 const POINTS = 42000;
 
+/** The planet's two inks on a light and a dark ground: land points, then routes and their ends. */
+const INK = { light: { land: '#2B5CB3', route: '#0071E3' }, dark: { land: '#73A3F0', route: '#5AB0FF' } } as const;
+const glsl = (hex: string) => `vec3(${[1, 3, 5].map(i => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(3)).join()})`;
+
 const VERTEX = `attribute vec4 p;uniform vec3 c;uniform vec2 size,lo,tilt;uniform float dpr,lt,quiet;varying vec4 col;
 void main(){
  vec3 q=vec3(p.x*lo.y-p.z*lo.x,p.y,p.x*lo.x+p.z*lo.y);q=vec3(q.x,q.y*tilt.y-q.z*tilt.x,q.y*tilt.x+q.z*tilt.y);
@@ -50,7 +54,7 @@ void main(){
  vec2 at=vec2(c.x+q.x*c.z,c.y-q.y*c.z);gl_Position=vec4(at.x/size.x*2.-1.,1.-at.y/size.y*2.,0.,1.);
  float f=smoothstep(-.12,.55,q.z),back=1.-smoothstep(-.35,.02,q.z);
  // One plain blue for the whole planet.
- vec3 k=mix(vec3(.17,.36,.70),vec3(.45,.64,.94),dk);
+ vec3 k=mix(${glsl(INK.light.land)},${glsl(INK.dark.land)},dk);
  float al=mix(.09,.84,f)*land+(1.-land)*mix(.03,.18,f);al=mix(al,land*mix(.16,.22,dk),back);
  // The sidebar and the readings stay on clear ground.
  al=clamp(al,0.,1.)*smoothstep(quiet-20.,quiet+300.,at.x);
@@ -239,7 +243,7 @@ class Planet {
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
     g.scale(dpr, dpr);
-    g.fillStyle = light ? '#2B5CB3' : '#73A3F0';
+    g.fillStyle = INK[light ? 'light' : 'dark'].land;
     const size = 1.9 * Math.pow(cam.r / 300, 0.8);
     for (let i = 0; i < points.length; i += 4) {
       const x = points[i] * rot.cosLon - points[i + 2] * rot.sinLon;
@@ -710,10 +714,10 @@ export class Globe {
     g.lineJoin = 'round';
     g.globalCompositeOperation = light ? 'source-over' : 'lighter';
     for (const pin of pins) this.drawRoute(pin, light);
-    this.drawNode(this.routes.get(pins[0].id)!.projected[0], light ? '#0071E3' : '#5AB0FF', 3.6, light);
+    this.drawNode(this.routes.get(pins[0].id)!.projected[0], INK[light ? 'light' : 'dark'].route, 3.6, light);
     for (const pin of pins) {
       if (!this.born.has(pin.id)) {
-        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], light ? '#0071E3' : '#5AB0FF', 3, light);
+        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], INK[light ? 'light' : 'dark'].route, 3, light);
       }
     }
     g.globalAlpha = 1;
@@ -824,7 +828,7 @@ export class Globe {
       else g.moveTo(p[0], p[1]);
     }
     const strength = 0.45 + Math.min(0.55, pin.weight * 1.3);
-    const color = light ? '#0071E3' : '#5AB0FF';
+    const color = INK[light ? 'light' : 'dark'].route;
     const stroke = (width: number, color: string, a: number) => {
       g.strokeStyle = color;
       g.lineWidth = width;

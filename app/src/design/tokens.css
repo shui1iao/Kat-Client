@@ -1,7 +1,8 @@
 /* ==========================================================================
    Kat Desktop — design tokens
-   Plain and quiet: one ground for the window, white panels and controls with hairlines.
-   One blue for actions and selection; icons are grey. Orange is upload, green is healthy.
+   A clear blue ground and opaque cards. Cards and controls share one fill and one hairline; only what
+   floats (menus, dialogs) has a shadow.
+   One blue for actions and selection. Orange is upload, green is healthy.
    ========================================================================== */
 
 @font-face {
@@ -22,47 +23,46 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #15161A;
-  --card: rgb(31 33 38 / 90%);
-  --card-solid: #1F2126;
+  --canvas: #0B0F19;
+  --window: var(--canvas);
+  --card: #161C2C;
   --card-2: rgb(255 255 255 / 5%);
-  --switch-off: rgb(118 118 128 / 40%);
-  --switch-off-hover: rgb(118 118 128 / 52%);
-  --selected-label: #6CB6FF;
-  --pop: rgb(42 44 51 / 94%);
-  --modal-bg: rgb(33 35 41 / 97%);
-  --pop-solid: #2A2C33;
-  --hover: rgb(255 255 255 / 6%);
-  --press: rgb(255 255 255 / 11%);
+  --switch-off: rgba(255, 255, 255, 0.16);
+  --switch-off-hover: rgba(255, 255, 255, 0.22);
+  --pop: rgba(22, 28, 44, 0.95);
+  --modal-bg: rgba(22, 28, 44, 0.98);
+  --pop-solid: #161C2C;
+  --hover: rgba(150, 170, 255, 0.075);
+  --press: rgba(150, 170, 255, 0.12);
   --accent: #0077ED;
   --accent-hover: #2A8FF7;
   --accent-text: #6CB6FF;
-  --accent-soft: rgb(255 255 255 / 11%);
-  --accent-soft-hover: rgb(255 255 255 / 16%);
+  --accent-soft: rgba(10, 132, 255, 0.20);
+  --accent-soft-hover: rgba(10, 132, 255, 0.28);
   --bad-solid: #D12F2F;
   --on-accent: #FFFFFF;
-  --line: rgb(255 255 255 / 11%);
-  --line-2: rgb(255 255 255 / 14%);
-  --line-3: rgba(255, 255, 255, 0.20);
-  --text: #F5F5F7;
-  --text-body: #E8E8ED;
-  --text-2: #C6C8D0;
-  --text-3: #ABAEB9;
-  --text-hint: #9295A0;
-  --down: #5FC4FF;
-  --up: #FF9A70;
+  --line: rgba(160, 175, 255, 0.10);
+  --line-2: rgba(160, 175, 255, 0.13);
+  --line-3: rgba(160, 175, 255, 0.22);
+  --text: #EEF1FA;
+  --text-body: #DFE4F1;
+  --text-2: #A7B0C7;
+  --text-3: #8A94AE;
+  --text-hint: #8F98B1;
+  --down: #3CC8FF;
+  --up: #FFAE3C;
   --proxy: #4F7BFF;
   --direct: #9CC3FF;
-  --ok: #4FE3A8;
-  --warn: #FFCF7A;
+  --ok: #3DDC84;
+  --warn: #FFC53D;
   --warn-soft: rgba(255, 197, 61, 0.14);
-  --bad: #FF9A94;
+  --bad: #FF7A7A;
   --bad-soft: rgba(255, 93, 93, 0.14);
-  --track: rgb(255 255 255 / 10%);
+  --track: rgba(255, 255, 255, 0.08);
   --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.46);
   --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.58);
   --ic-blue: #A1A1A8;
-  --ic-green: #30D158;
+  --ic-green: #3DDC84;
   --ic-orange: #A1A1A8;
   --ic-purple: #A1A1A8;
   --ic-teal: #A1A1A8;
@@ -82,66 +82,57 @@
   --code: #E8ECF5;
   --gutter: #6A7390;
   --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%238A93AA' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --shadow-card: none;
-  --sticky-bg: #1F2126;
-  --chip: rgb(118 118 128 / 22%);
-  --chip-hover: rgb(118 118 128 / 36%);
-  --pick: rgb(64 140 255 / 24%);
-  --raise: #1F2126;
-  --shadow-low: inset 0 0 0 1px rgb(255 255 255 / 8%);
-  --member: rgb(255 255 255 / 5%);
-  --picked: rgb(10 132 255 / 34%);
-  --shadow-raise: inset 0 0 0 1px rgb(255 255 255 / 9%);
-  --panel: #1F2126;
-  --ctl-hover: #2A2C33;
-  --panel-edge: inset 0 0 0 1px rgb(255 255 255 / 8%);
+  --chip: rgba(150, 170, 255, 0.10);
+  --chip-hover: rgba(150, 170, 255, 0.16);
+  --pick: rgba(10, 132, 255, 0.24);
+  --member: rgba(150, 170, 255, 0.06);
+  --picked: rgba(10, 132, 255, 0.26);
+  --ctl-hover: #1F273B;
   --light: #0077ED;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --canvas: #EDF0F6;
-  --card: rgb(255 255 255 / 90%);
-  --card-solid: #FFFFFF;
-  --card-2: rgb(10 16 32 / 4%);
-  --shadow-card: none;
-  --switch-off: rgb(118 118 128 / 24%);
-  --switch-off-hover: rgb(118 118 128 / 32%);
-  --selected-label: #0062C4;
-  --pop: rgb(250 250 252 / 95%);
-  --modal-bg: rgb(251 251 253 / 98%);
-  --pop-solid: #FFFFFF;
-  --hover: rgb(10 16 32 / 4%);
-  --press: rgb(10 16 32 / 8%);
+  --canvas: #E3EDFA;
+  --window: var(--canvas);
+  --card: #F8FBFF;
+  --card-2: rgba(24, 36, 92, 0.045);
+  --switch-off: rgba(120, 125, 136, 0.28);
+  --switch-off-hover: rgba(120, 125, 136, 0.36);
+  --pop: rgba(248, 251, 255, 0.95);
+  --modal-bg: rgba(248, 251, 255, 0.98);
+  --pop-solid: #F8FBFF;
+  --hover: rgba(40, 60, 160, 0.06);
+  --press: rgba(40, 60, 160, 0.10);
   --accent: #006BE0;
   --accent-hover: #147CE5;
-  --accent-text: #0062C4;
-  --accent-soft: rgb(10 16 32 / 5.5%);
-  --accent-soft-hover: rgb(10 16 32 / 8%);
+  --accent-text: #0059B5;
+  --accent-soft: rgba(0, 107, 224, 0.12);
+  --accent-soft-hover: rgba(0, 107, 224, 0.18);
   --bad-solid: #C93030;
   --on-accent: #FFFFFF;
-  --line: rgb(0 0 0 / 11%);
-  --line-2: rgb(0 0 0 / 16%);
-  --line-3: rgb(10 16 32 / 22%);
-  --text: #111114;
-  --text-body: #1D1D20;
-  --text-2: #3F4148;
-  --text-3: #54565E;
-  --text-hint: #5F6169;
-  --down: #006BE0;
-  --up: #C93400;
+  --line: rgba(24, 36, 92, 0.09);
+  --line-2: rgba(24, 36, 92, 0.11);
+  --line-3: rgba(24, 36, 92, 0.22);
+  --text: #0D1326;
+  --text-body: #161D33;
+  --text-2: #3A4461;
+  --text-3: #5C6685;
+  --text-hint: #505A73;
+  --down: #0873BF;
+  --up: #B45C00;
   --proxy: #2A4FD0;
   --direct: #4C8BD9;
-  --ok: #1A7F37;
-  --warn: #9A5B00;
+  --ok: #0E7F3D;
+  --warn: #945C00;
   --warn-soft: rgba(196, 140, 0, 0.12);
-  --bad: #C4322B;
+  --bad: #C92C2C;
   --bad-soft: rgba(220, 58, 58, 0.09);
-  --track: rgb(10 16 32 / 8%);
-  --shadow-pop: 0 2px 6px rgb(20 48 90 / 8%), 0 14px 36px rgb(20 48 90 / 18%);
-  --shadow-modal: 0 4px 12px rgb(20 48 90 / 8%), 0 28px 72px rgb(20 48 90 / 26%);
+  --track: rgba(24, 36, 92, 0.08);
+  --shadow-pop: 0 2px 6px rgba(20, 30, 80, 0.06), 0 16px 40px rgba(20, 30, 80, 0.18);
+  --shadow-modal: 0 28px 70px rgba(20, 30, 80, 0.24);
   --ic-blue: #6E6E73;
-  --ic-green: #16823E;
+  --ic-green: #0E7F3D;
   --ic-orange: #6E6E73;
   --ic-purple: #6E6E73;
   --ic-teal: #6E6E73;
@@ -161,23 +152,18 @@
   --code: #0D1326;
   --gutter: #8A92A8;
   --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1.5 1.75 4.5 4.5 4.5-4.5' fill='none' stroke='%235F6884' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  --sticky-bg: #FFFFFF;
-  --chip: rgb(100 112 140 / 12%);
-  --chip-hover: rgb(100 112 140 / 20%);
-  --pick: #D5E4FD;
-  --raise: #FFFFFF;
-  --shadow-low: inset 0 0 0 1px rgb(0 0 0 / 8%);
-  --member: #F0F2F6;
-  --picked: #D3E6FF;
-  --shadow-raise: inset 0 0 0 1px rgb(0 0 0 / 8%);
-  --panel: #FFFFFF;
-  --ctl-hover: #F0F2F6;
-  --panel-edge: inset 0 0 0 1px rgb(0 0 0 / 10%), 0 1px 2px rgb(20 30 50 / 5%);
+  --chip: rgba(24, 36, 92, 0.07);
+  --chip-hover: rgba(24, 36, 92, 0.11);
+  --pick: rgba(30, 110, 255, 0.16);
+  --member: #EDF3FC;
+  --picked: rgba(30, 110, 255, 0.16);
+  --ctl-hover: #EEF4FD;
   --light: #006BE0;
 }
 
 /* The sidebar keeps one colour per place; icons on the page stay grey. */
 :root[data-theme="dark"] .nav-list {
+  --ic-green: #32D74B;
   --ic-blue: #409CFF;
   --ic-orange: #FF9F0A;
   --ic-purple: #BF5AF2;
@@ -188,21 +174,22 @@
   --ic-gray: #A2AABD;
 }
 :root[data-theme="light"] .nav-list {
-  --ic-blue: #0869D9;
-  --ic-orange: #C56500;
-  --ic-purple: #AF52DE;
-  --ic-teal: #0A9DB5;
-  --ic-cyan: #1E9BE0;
-  --ic-coral: #F0603A;
+  --ic-green: #24A862;
+  --ic-blue: #0F77EB;
+  --ic-orange: #E58D15;
+  --ic-purple: #A94FD8;
+  --ic-teal: #0FA7CB;
+  --ic-cyan: #2FA5DD;
+  --ic-coral: #EE6A3A;
   --ic-indigo: #5856D6;
-  --ic-gray: #6E7689;
+  --ic-gray: #7C8296;
 }
 
 /* Read by the native tray menu too: src-tauri/build.rs turns the names it uses into constants. */
 :root {
-  --ctl-edge: inset 0 0 0 1px var(--line-2);
+  /* The one edge of cards and controls. */
+  --edge: inset 0 0 0 1px var(--line-2);
   --window-key: 44px;
-  --sticky-blur: none;
   /* Frosted secondary surfaces: the popover/menu and dialog panels blur what is
      behind themselves; the dimmed page around a dialog stays sharp. */
   --blur-card: blur(26px) saturate(135%);
@@ -249,14 +236,21 @@
   --t: 0.19s;
 }
 
+/* Over verified desktop acrylic only the ground lets the desktop through; an unfocused
+   window is denser. Cards stay opaque, so nothing is seen through two layers. */
+:root[data-native-acrylic="enabled"][data-theme="dark"] { --window: rgba(10, 14, 24, 0.88); }
+:root[data-native-acrylic="enabled"][data-theme="light"] { --window: rgba(224, 235, 250, 0.86); }
+:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="dark"] { --window: rgba(10, 14, 24, 0.95); }
+:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] { --window: rgba(224, 235, 250, 0.94); }
+
 @media (prefers-reduced-transparency: reduce) {
   :root,
-  :root[data-theme]{
-    --card: var(--card-solid);
+  :root[data-theme],
+  :root[data-native-acrylic="enabled"][data-theme],
+  :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
+    --window: var(--canvas);
     --pop: var(--pop-solid);
     --modal-bg: var(--pop-solid);
-    --sticky-bg: var(--card-solid);
-    --sticky-blur: none;
     --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
@@ -464,9 +458,10 @@ time {
 /* Forced Colors High-Contrast Mode */
 @media (forced-colors: active) {
   :root,
-  :root[data-theme]{
-    --sticky-bg: Canvas;
-    --sticky-blur: none;
+  :root[data-theme],
+  :root[data-native-acrylic="enabled"][data-theme],
+  :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
+    --window: Canvas;
     --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
