@@ -20,7 +20,7 @@ fn design_tokens() {
   let a=parts.get(3).map_or(1.0,|p|p.strip_suffix('%').map_or_else(||p.parse::<f32>().unwrap_or_else(|_|unsupported(text)),|p|p.parse::<f32>().unwrap_or_else(|_|unsupported(text))/100.0));
   [c(0),c(1),c(2),(a*255.0).round() as u8]
  };
- let colors=[("card","pop-solid"),("edge","line-2"),("line","line"),("hover","hover"),("current","accent-soft"),("notice","pick"),("solid","light"),("on_solid","on-accent"),("accent","accent-text"),("text","text"),("text2","text-2"),("text3","text-3"),("ok","ok"),("mid","warn"),("bad","bad"),("bad_soft","bad-soft"),("switch_off","switch-off"),("scroll","scroll")];
+ let colors=[("card","pop-solid"),("edge","line-2"),("line","line"),("hover","hover"),("notice","pick"),("solid","light"),("on_solid","on-accent"),("accent","accent-text"),("text","text"),("text2","text-2"),("text3","text-3"),("ok","ok"),("mid","warn"),("bad","bad"),("bad_soft","bad-soft"),("switch_off","switch-off"),("scroll","scroll")];
  let mut out=String::new();
  for (name,head) in [("DARK",":root[data-theme=\"dark\"] {"),("LIGHT",":root[data-theme=\"light\"] {")]{
   let b=block(head);out.push_str(&format!("pub const {name}: Palette = Palette {{\n"));
@@ -28,7 +28,7 @@ fn design_tokens() {
   out.push_str("};\n");
  }
  let root=block("\n:root {");
- for (name,token) in [("OUTER_RADIUS","r-pop"),("ROW_RADIUS","r-ctl"),("INNER_RADIUS","r-inner"),("CONTROL_H","h-ctl"),("FS_TITLE","fs-title"),("FS_META","fs-meta"),("FS_MICRO","fs-micro")]{
+ for (name,token) in [("OUTER_RADIUS","r-card"),("ROW_RADIUS","r-ctl"),("CONTROL_H","h-seg"),("FS_TITLE","fs-title"),("FS_META","fs-meta"),("FS_MICRO","fs-micro")]{
   let v:f32=get(&root,token).strip_suffix("px").and_then(|v|v.parse().ok()).unwrap_or_else(||panic!("--{token} must be in px"));
   out.push_str(&format!("pub const {name}: f32 = {v:?};\n"));
  }

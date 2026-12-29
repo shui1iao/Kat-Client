@@ -5,8 +5,9 @@
 use crate::tray_controls::Node;
 use crate::tray_popup::PopupSize;
 
-pub const POPUP_WIDTH_LOGICAL: f32 = 288.0;
+pub const POPUP_WIDTH_LOGICAL: f32 = 308.0;
 pub const POPUP_MAX_HEIGHT_LOGICAL: f32 = 560.0;
+/// As in the dropdown menus: row radius + pad = outer radius.
 pub const OUTER_PAD: f32 = 8.0;
 pub const BORDER_WIDTH: f32 = 1.0;
 
@@ -80,7 +81,6 @@ pub struct Palette {
     pub edge: Color,
     pub line: Color,
     pub hover: Color,
-    pub current: Color,
     pub notice: Color,
     pub solid: Color,
     pub on_solid: Color,
@@ -101,7 +101,7 @@ mod design {
     include!(concat!(env!("OUT_DIR"), "/design_tokens.rs"));
 }
 pub use design::OUTER_RADIUS;
-use design::{CONTROL_H, FS_META, FS_MICRO, FS_TITLE, INNER_RADIUS, ROW_RADIUS};
+use design::{CONTROL_H, FS_META, FS_MICRO, FS_TITLE, ROW_RADIUS};
 
 impl Palette {
     pub const fn for_theme(theme: Theme) -> Self {
@@ -234,6 +234,75 @@ pub enum FontWeight {
     Regular,
     Medium,
     SemiBold,
+}
+
+/// The Windows face of a character, as in the main window: Segoe UI for letters, figures and
+/// punctuation, Microsoft YaHei UI for Chinese and symbols. Never left to GDI font linking, whose
+/// choice for Chinese depends on the system locale.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn system_face(c: char) -> &'static str {
+    if c < '\u{2190}' {
+        "Segoe UI"
+    } else {
+        CJK_FACE
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+const CJK_FACE: &str = "Microsoft YaHei UI";
+
+/// Byte offsets between which a label may be cut: never inside a flag or a joined emoji.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cuts(text: &str) -> Vec<usize> {
+    let flag = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let (mut out, mut last, mut flags) = (Vec::new(), None, 0);
+    for (i, c) in text.char_indices() {
+        let joins = matches!(c, '\u{0300}'..='\u{036F}' | '\u{200D}' | '\u{20E3}' | '\u{3099}' | '\u{309A}' | '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}')
+            || last == Some('\u{200D}')
+            || (flag(c) && flags % 2 == 1);
+        if i == 0 || !joins {
+            out.push(i);
+        }
+        flags = if flag(c) { flags + 1 } else { 0 };
+        last = Some(c);
+    }
+    out.push(text.len());
+    out
+}
+
+/// A label as stretches of one face each.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn face_runs(text: &str) -> Vec<(&'static str, &str)> {
+    let mut runs: Vec<(&'static str, usize, usize)> = Vec::new();
+    for w in cuts(text).windows(2) {
+        let Some(c) = text[w[0]..w[1]].chars().next() else { continue };
+        let face = system_face(c);
+        match runs.last_mut() {
+            Some(run) if run.0 == face => run.2 = w[1],
+            _ => runs.push((face, w[0], w[1])),
+        }
+    }
+    runs.into_iter().map(|(face, a, b)| (face, &text[a..b])).collect()
+}
+
+/// Shortens a label at its end, between whole characters.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn elide(text: &str, room: i32, width: impl Fn(&str) -> i32) -> std::borrow::Cow<'_, str> {
+    if width(text) <= room {
+        return text.into();
+    }
+    let cuts = cuts(text);
+    let shortened = |kept: usize| format!("{}\u{2026}", text[..cuts[kept]].trim_end());
+    let (mut fits, mut over) = (0, cuts.len() - 1);
+    while over - fits > 1 {
+        let kept = (fits + over) / 2;
+        if width(&shortened(kept)) <= room {
+            fits = kept;
+        } else {
+            over = kept;
+        }
+    }
+    shortened(fits).into()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -428,7 +497,8 @@ struct Row<'a> {
     label: &'a str,
     icon: Option<IconKind>,
     enabled: bool,
-    current: bool,
+    /// For choices: whether this is the chosen one. Its tick has a column of its own.
+    choice: Option<bool>,
     trailing: Trailing<'a>,
     target: HitTarget,
 }
@@ -469,13 +539,11 @@ impl Painter {
     }
 
     fn row(&mut self, row: Row<'_>) {
-        let Row { rect, label, icon, enabled, current, trailing, target } = row;
+        let Row { rect, label, icon, enabled, choice, trailing, target } = row;
+        let current = choice == Some(true);
         let quit = matches!(&target, HitTarget::SelectItem { id, .. } if id == "quit");
         let hovered = self.hit(rect, true, enabled, false, target);
         let pal = self.pal;
-        if current {
-            self.fill(rect, ROW_RADIUS, pal.current, true);
-        }
         if hovered {
             self.fill(rect, ROW_RADIUS, if quit { pal.bad_soft } else { pal.hover }, true);
         }
@@ -490,9 +558,15 @@ impl Painter {
         .with_alpha_scale(dim);
         let mut left = rect.x + ROW_PAD;
         if let Some(kind) = icon {
-            let color = if (hovered && quit) || current { ink } else { pal.text2.with_alpha_scale(dim) };
+            let color = if hovered && quit { ink } else { pal.text2.with_alpha_scale(dim) };
             self.icon(kind, left, rect, 16.0, color, true);
             left += 26.0;
+        }
+        if choice.is_some() {
+            if current {
+                self.icon(IconKind::Check, left - 1.0, rect, 14.0, ink, true);
+            }
+            left += 20.0;
         }
         let mut right = rect.right() - ROW_PAD;
         let aside = match trailing {
@@ -548,9 +622,9 @@ impl Layout {
                 "Kat"
             };
             let back_w = (44.0 + (parent_title.chars().count().min(8) as f32) * 9.0).clamp(66.0, 118.0);
-            let back = RectF::new(x, header.y + 3.0, back_w, 28.0);
+            let back = RectF::new(x + 3.0, header.y + 3.0, back_w, 28.0);
             if p.hit(back, false, true, false, HitTarget::Back) {
-                p.fill(back, INNER_RADIUS, pal.hover, false);
+                p.fill(back, ROW_RADIUS, pal.hover, false);
             }
             p.icon(IconKind::ChevLeft, back.x + 5.0, back, 14.0, pal.accent, false);
             p.text(RectF::new(back.x + 22.0, back.y, back.w - 26.0, back.h), parent_title, FS_META, FontWeight::Medium, pal.accent, TextAlign::Left, false);
@@ -592,7 +666,8 @@ impl Layout {
                 && !n.children.is_empty()
                 && n.children.iter().all(|c| c.checked.is_some() && c.children.is_empty())
             {
-                let track = RectF::new(x, y, w, CONTROL_H);
+                // In line with the labels and switches below, like the sidebar.
+                let track = RectF::new(x + ROW_PAD, y, w - 2.0 * ROW_PAD, CONTROL_H);
                 p.shapes.push(ShapeDraw::RoundedStroke { rect: track, radius: ROW_RADIUS, stroke: 1.0, color: pal.edge, in_list: true });
                 let cell_w = track.w / n.children.len() as f32;
                 for (ci, child) in n.children.iter().enumerate() {
@@ -604,6 +679,10 @@ impl Layout {
                     let dim = if enabled { 1.0 } else { DISABLED };
                     if checked {
                         p.fill(cell, ROW_RADIUS, pal.solid.with_alpha_scale(dim), true);
+                        if hovered {
+                            let ring = RectF::new(cell.x + 2.0, cell.y + 2.0, cell.w - 4.0, cell.h - 4.0);
+                            p.shapes.push(ShapeDraw::RoundedStroke { rect: ring, radius: ROW_RADIUS - 2.0, stroke: 1.0, color: pal.on_solid.with_alpha_scale(0.6), in_list: true });
+                        }
                     }
                     let ink = if checked {
                         pal.on_solid
@@ -628,7 +707,7 @@ impl Layout {
                         label,
                         icon: None,
                         enabled: !busy && n.enabled && g.enabled,
-                        current: false,
+                        choice: None,
                         trailing: Trailing::Open(value),
                         target: HitTarget::OpenSubmenu(vec![n.id.clone(), g.id.clone()]),
                     });
@@ -665,9 +744,9 @@ impl Layout {
             p.row(Row {
                 rect: RectF::new(x, y, w, ROW_H),
                 label,
-                icon: if panel.is_none() { icon_for_id(&n.id) } else if choice && checked { Some(IconKind::Check) } else { None },
+                icon: if panel.is_none() { icon_for_id(&n.id) } else { None },
                 enabled: !busy && n.enabled && !(panel.is_none() && n.id == "groups"),
-                current: choice && checked,
+                choice: choice.then_some(checked),
                 trailing,
                 target,
             });
@@ -1428,13 +1507,14 @@ mod win_imp {
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
             CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-            GetDC, GetMonitorInfoW, IntersectClipRect, MonitorFromPoint, ReleaseDC, RestoreDC,
+            GetDC, GetMonitorInfoW, GetTextMetricsW, IntersectClipRect, MonitorFromPoint, ReleaseDC, RestoreDC,
             SaveDC, ScreenToClient, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA,
             AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
-            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
-            DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER,
+            CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT,
+            DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
             FF_DONTCARE, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, HGDIOBJ,
-            MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TRANSPARENT,
+            MONITORINFO, MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, TEXTMETRICW,
+            TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -1560,8 +1640,8 @@ mod win_imp {
 
     struct OwnedFont(HFONT);
     impl OwnedFont {
-        fn create(height_px: i32, weight: FontWeight) -> Option<Self> {
-            let face: Vec<u16> = "Microsoft YaHei UI\0".encode_utf16().collect();
+        fn create(height_px: i32, weight: FontWeight, face: &str) -> Option<Self> {
+            let face: Vec<u16> = face.encode_utf16().chain([0]).collect();
             let w = match weight {
                 FontWeight::Regular => FW_NORMAL as i32,
                 FontWeight::Medium => FW_MEDIUM as i32,
@@ -1592,6 +1672,56 @@ mod win_imp {
         fn drop(&mut self) {
             unsafe {
                 DeleteObject(self.0);
+            }
+        }
+    }
+
+    /// The fonts of one frame: created once per size, weight and face, deleted with it.
+    struct Fonts {
+        dc: HDC,
+        made: std::cell::RefCell<HashMap<(i32, FontWeight, &'static str), (OwnedFont, TEXTMETRICW)>>,
+    }
+    impl Fonts {
+        /// Runs `f` with the font selected and hands it the font's metrics.
+        fn with<T>(&self, px: i32, weight: FontWeight, face: &'static str, f: impl FnOnce(&TEXTMETRICW) -> T) -> Option<T> {
+            let (font, metrics) = {
+                let mut made = self.made.borrow_mut();
+                let (font, metrics) = match made.entry((px, weight, face)) {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(v) => {
+                        let font = OwnedFont::create(px, weight, face)?;
+                        let _selected = SelectedObject::select(self.dc, font.0);
+                        let mut metrics: TEXTMETRICW = unsafe { std::mem::zeroed() };
+                        if unsafe { GetTextMetricsW(self.dc, &mut metrics) } == 0 {
+                            return None;
+                        }
+                        v.insert((font, metrics))
+                    }
+                };
+                (font.0, *metrics)
+            };
+            let _selected = SelectedObject::select(self.dc, font);
+            Some(f(&metrics))
+        }
+
+        fn width(&self, px: i32, weight: FontWeight, text: &str) -> i32 {
+            face_runs(text)
+                .into_iter()
+                .filter_map(|(face, run)| self.with(px, weight, face, |_| self.measure(run)))
+                .sum()
+        }
+
+        /// The width of one run in the selected font.
+        fn measure(&self, run: &str) -> i32 {
+            let mut extent = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            self.draw(run, &mut extent, DT_CALCRECT);
+            extent.right
+        }
+
+        fn draw(&self, run: &str, at: &mut RECT, flags: u32) {
+            let wide: Vec<u16> = run.encode_utf16().collect();
+            unsafe {
+                DrawTextW(self.dc, wide.as_ptr(), wide.len() as i32, at, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | flags);
             }
         }
     }
@@ -1858,9 +1988,8 @@ mod win_imp {
             canvas.draw_layout_shapes(layout, plan.theme);
         }
 
-        // Stage 2: GDI ClearType text rendering onto the same DIBSection, reusing a
-        // per-frame font handle cache keyed by (font_px, weight); RAII OwnedFont
-        // guarantees every created HFONT is DeleteObject-ed after being deselected.
+        // Stage 2: GDI ClearType text onto the same DIBSection. Every label is drawn run by run on
+        // one baseline, that of the Chinese face, so names and figures line up across a row.
         let pal = Palette::for_theme(plan.theme);
         unsafe {
             SetBkMode(mem_dc.0, TRANSPARENT as i32);
@@ -1872,7 +2001,7 @@ mod win_imp {
             bottom: (layout.list_rect.bottom() * s).ceil() as i32,
         };
         {
-            let mut font_cache: HashMap<(i32, FontWeight), OwnedFont> = HashMap::new();
+            let fonts = Fonts { dc: mem_dc.0, made: Default::default() };
             for t in &layout.texts {
                 let r_log = if t.in_list {
                     t.rect.offset_y(-layout.scroll_y)
@@ -1885,18 +2014,6 @@ mod win_imp {
                     continue;
                 }
                 let font_px = (t.size * s).round().max(8.0) as i32;
-                let font_handle = match font_cache.entry((font_px, t.weight)) {
-                    Entry::Occupied(e) => Some(e.get().0),
-                    Entry::Vacant(v) => OwnedFont::create(font_px, t.weight).map(|f| {
-                        let hf = f.0;
-                        v.insert(f);
-                        hf
-                    }),
-                };
-                let Some(hf) = font_handle else {
-                    continue;
-                };
-                let _sel_font = SelectedObject::select(mem_dc.0, hf);
                 let eff_color = if t.color.a < 255 {
                     t.color.over_opaque(pal.card)
                 } else {
@@ -1917,22 +2034,32 @@ mod win_imp {
                 unsafe {
                     SetTextColor(mem_dc.0, colorref(eff_color));
                 }
-                let mut rc = RECT {
-                    left: (r_log.x * s).round() as i32,
-                    top: (r_log.y * s).round() as i32,
-                    right: (r_log.right() * s).round() as i32,
-                    bottom: (r_log.bottom() * s).round() as i32,
+                let left = (r_log.x * s).round() as i32;
+                let right = (r_log.right() * s).round() as i32;
+                let middle = ((r_log.y + r_log.h * 0.5) * s).round() as i32;
+                let text = elide(&t.text, right - left, |text| fonts.width(font_px, t.weight, text));
+                let runs: Vec<_> = face_runs(&text)
+                    .into_iter()
+                    .map(|(face, run)| (face, run, fonts.with(font_px, t.weight, face, |_| fonts.measure(run)).unwrap_or(0)))
+                    .collect();
+                let slack = right - left - runs.iter().map(|run| run.2).sum::<i32>();
+                let mut x = left + match t.align {
+                    TextAlign::Left => 0,
+                    TextAlign::Center => slack / 2,
+                    TextAlign::Right => slack,
                 };
-                let wide: Vec<u16> = t.text.encode_utf16().collect();
-                let align_flag = match t.align {
-                    TextAlign::Left => DT_LEFT,
-                    TextAlign::Center => DT_CENTER,
-                    TextAlign::Right => DT_RIGHT,
-                };
-                let flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align_flag;
-                unsafe {
-                    DrawTextW(mem_dc.0, wide.as_ptr(), wide.len() as i32, &mut rc, flags);
-                    if saved != 0 {
+                let baseline = fonts
+                    .with(font_px, t.weight, CJK_FACE, |m| middle - m.tmHeight / 2 + m.tmAscent)
+                    .unwrap_or(middle);
+                for (face, run, width) in runs {
+                    fonts.with(font_px, t.weight, face, |m| {
+                        let top = baseline - m.tmAscent;
+                        fonts.draw(run, &mut RECT { left: x, top, right, bottom: top + m.tmHeight }, 0);
+                    });
+                    x += width;
+                }
+                if saved != 0 {
+                    unsafe {
                         RestoreDC(mem_dc.0, saved);
                     }
                 }
@@ -2899,9 +3026,10 @@ mod win_imp {
                 }
                 st.revision = revision;
                 // Ids are positions. A new latency keeps the click in progress;
-                // an id that now does something else drops it.
+                // an id that now does something else drops it, and the keyboard's place with it.
                 if !same_actions(&st.nodes, &nodes) {
                     st.pressed = None;
+                    st.hovered = None;
                 }
                 st.nodes = nodes;
                 st.theme = resolved_theme;
@@ -3038,11 +3166,48 @@ mod tests {
     }
 
     #[test]
+    fn labels_split_into_the_windows_face_of_each_script() {
+        const LATIN: &str = "Segoe UI";
+        assert_eq!(face_runs("US \u{203A} DataWave"), [(LATIN, "US \u{203A} DataWave")]);
+        assert_eq!(face_runs("系统代理"), [(CJK_FACE, "系统代理")]);
+        assert_eq!(face_runs("香港 01"), [(CJK_FACE, "香港"), (LATIN, " 01")]);
+        assert_eq!(face_runs("HK（04）"), [(LATIN, "HK"), (CJK_FACE, "（"), (LATIN, "04"), (CJK_FACE, "）")]);
+        assert_eq!(face_runs("\u{1F1ED}\u{1F1F0} HK"), [(CJK_FACE, "\u{1F1ED}\u{1F1F0}"), (LATIN, " HK")]);
+        assert_eq!(face_runs("\u{1F468}\u{200D}\u{1F4BB}a"), [(CJK_FACE, "\u{1F468}\u{200D}\u{1F4BB}"), (LATIN, "a")]);
+        assert!(face_runs("").is_empty());
+    }
+
+    #[test]
+    fn a_ticked_list_leaves_names_the_room_they_had() {
+        let nodes = sample_snapshot().menu();
+        let path = vec!["groups".to_owned(), "k3-group-0".to_owned()];
+        let sub = Layout::compute(&nodes, &path, Theme::Light, false, None, None, 0.0, 0.0, 560.0);
+        let name = sub.texts.iter().find(|t| t.in_list && t.align == TextAlign::Left).unwrap();
+        assert!(name.rect.w >= 188.0, "{}", name.rect.w);
+    }
+
+    #[test]
+    fn long_names_are_cut_at_the_end_between_whole_characters() {
+        let width = |s: &str| s.chars().map(|c| if c < '\u{2190}' { 8 } else { 14 }).sum::<i32>();
+        assert_eq!(elide("香港 01", 188, width), "香港 01");
+        assert_eq!(elide("香港九龙联通高速专线节点01", 188, width), "香港九龙联通高速专线节点01");
+        assert!(elide("香港联通中转专线01（流媒体）", 188, width).starts_with("香港联通中转专线01"));
+        assert!(!elide(&"カ\u{3099}".repeat(9), 100, width).contains("カ\u{2026}"));
+        // A flag is dropped whole, never cut into a letter; no room at all still ends.
+        let flags = "\u{1F1ED}\u{1F1F0}".repeat(8);
+        for room in 0..120 {
+            let kept = elide(&flags, room, width);
+            assert_eq!(kept.chars().filter(|c| *c != '\u{2026}').count() % 2, 0);
+            assert!(width(&kept) <= room.max(8));
+        }
+    }
+
+    #[test]
     fn layout_structure_hit_test_navigation_and_copy_notice() {
         let snap = sample_snapshot();
         let nodes = snap.menu();
         let layout = Layout::compute(&nodes, &[], Theme::Dark, false, None, None, 0.0, 0.0, 560.0);
-        assert_eq!(layout.width, 288.0);
+        assert_eq!(layout.width, POPUP_WIDTH_LOGICAL);
         assert!(layout.height > 280.0 && layout.height <= 560.0);
 
         // Mode 3-segment items exist and are horizontally ordered
@@ -3404,7 +3569,7 @@ mod tests {
             Layout::compute(&nodes, &[], Theme::Dark, false, None, None, 0.0, 0.0, 560.0);
 
         let (w, h, dark_main) = render_preview_png(&nodes, &[], Theme::Dark, None, Some(5), 0.0);
-        assert_eq!(w, 576); // 288 * 2x
+        assert_eq!(w as f32, POPUP_WIDTH_LOGICAL * 2.0);
         assert!(h > 600);
         assert_eq!(&dark_main[0..8], b"\x89PNG\r\n\x1a\n");
 

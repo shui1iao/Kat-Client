@@ -116,7 +116,6 @@ export function Dashboard({ c, diagnostics, onConnections }: {
 
   const panelTabs = (
     <Segmented
-      size="sm"
       ariaLabel="流量面板"
       value={panel}
       onChange={setPanel}
@@ -209,7 +208,6 @@ export function Dashboard({ c, diagnostics, onConnections }: {
               <div className="ov-tools" ref={setToolSlot}>
                 {panel === 'rate' && (
             <Segmented
-              size="sm"
               ariaLabel="速率时段"
               value={range}
               onChange={onSpeedRangeChange}
@@ -222,7 +220,6 @@ export function Dashboard({ c, diagnostics, onConnections }: {
                 )}
                 {panel === 'usage' && (
             <Segmented
-              size="sm"
               ariaLabel="用量时段"
               value={usageRange}
               onChange={setUsageRange}
@@ -235,7 +232,6 @@ export function Dashboard({ c, diagnostics, onConnections }: {
                 )}
                 {panel === 'dest' && (
             <Segmented
-              size="sm"
               ariaLabel="去向分类"
               value={destTab}
               onChange={setDestTab}

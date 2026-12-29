@@ -66,9 +66,9 @@
   width: 196px;
   height: 118px;
   overflow: hidden;
-  clip-path: inset(0 84px 88px 0 round 15px);
-  border-radius: var(--r-pop);
-  background: var(--card);
+  clip-path: inset(0 84px 88px 0 round var(--r-ctl));
+  border-radius: var(--r-card);
+  background: var(--pop-solid);
   box-shadow: none;
   color: var(--text);
   font-size: var(--fs-meta);
@@ -85,7 +85,7 @@
 }
 
 .orbit-pin.is-open {
-  clip-path: inset(0 0 0 0 round var(--r-pop));
+  clip-path: inset(0 0 0 0 round var(--r-card));
 }
 
 .op-line {
@@ -196,13 +196,12 @@
 
 .brand-name {
   font: 600 var(--fs-page) var(--font);
-  letter-spacing: -0.02em;
 }
 
 .sidebar-toggle {
   width: 30px;
   height: 30px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
   color: var(--text-3);
@@ -270,7 +269,7 @@
   gap: 11px;
   height: 36px;
   padding: 0 11px;
-  border-radius: var(--r-row);
+  border-radius: var(--r-ctl);
   color: var(--text-body);
   font-size: var(--fs-body);
   text-align: left;
@@ -412,7 +411,7 @@
 .rail-btn {
   position: relative;
   height: 36px;
-  border-radius: var(--r-row);
+  border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
   color: var(--text-3);
@@ -512,7 +511,7 @@
   right: 4px;
   width: 28px;
   height: 28px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
   color: var(--text-2);
@@ -583,7 +582,6 @@
 .page-title {
   font-size: var(--fs-page);
   font-weight: 700;
-  letter-spacing: -0.02em;
   white-space: nowrap;
 }
 
@@ -601,7 +599,8 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   flex: none;
-  margin: 0 0 8px 1px;
+  /* In line with the switch labels and the switches below. */
+  margin: 0 8px 8px 11px;
 }
 
 .rail-btn[data-open] { background: var(--pick); color: var(--accent-text); }
@@ -618,7 +617,7 @@
 .winbtns button {
   width: var(--window-key);
   height: var(--h-ctl);
-  border-radius: var(--r-thumb);
+  border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
   color: var(--text-2);
@@ -675,7 +674,7 @@
 }
 
 .pb-tabs > .seg > button {
-  min-width: 84px;
+  min-width: 72px;
 }
 
 .pb-tabs:empty,
@@ -687,8 +686,10 @@
 .page-bar:not(:has(.search)) > .pb-filter { grid-column: 2 / 4; justify-self: end; }
 .page-bar:not(:has(.search)) > .pb-search { display: none; }
 
-.card > .page-bar { padding: 0; margin: 10px 10px 4px; }
-.pb-title { padding-left: 6px; font-size: var(--fs-title); }
+.card > .page-bar { padding: 0; margin: var(--inset) var(--inset) 4px; }
+/* Lower than the buttons beside it: 3px in, so it is as far from the side as from the top. */
+.card > .page-bar > .pb-tabs > .seg { margin-left: 3px; }
+.pb-title { padding-left: 8px; font-size: var(--fs-title); }
 .pb-title > span { margin-left: 4px; font-size: var(--fs-meta); font-weight: 400; color: var(--text-3); }
 
 .pb-group {
@@ -776,7 +777,7 @@
   align-items: center;
   gap: 10px;
   padding: 8px 8px 8px 16px;
-  border-radius: var(--r-pop);
+  border-radius: var(--r-card);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);

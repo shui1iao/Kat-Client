@@ -106,7 +106,7 @@ test('CSS tokens, selectors, classes and !important stay 100% deduplicated and w
   assert.deepEqual(dupSelectors, [], 'duplicate top-level CSS selectors');
 
   // 3. Every .class in CSS (including @media / @container) matches TSX or approved dynamic prefix
-  const dynamicAllowed = new Set(['lat-ok', 'lat-mid', 'lat-off', 'seg-sm', 'si-openai', 'si-gemini', 'si-netflix', 'page-settings']);
+  const dynamicAllowed = new Set(['lat-ok', 'lat-mid', 'lat-off', 'si-openai', 'si-gemini', 'si-netflix', 'page-settings']);
   const orphanCssClasses: string[] = [];
   for (const cp of cssFiles) {
     let txt = stripComments(readFileSync(cp, 'utf8'));

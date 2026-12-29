@@ -21,7 +21,7 @@
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 4px 12px 6px 16px;
+  padding: var(--inset) var(--inset) var(--inset) 16px;
   flex: none;
 }
 
@@ -54,9 +54,10 @@
 .btn,
 .kat-select,
 .seg {
-  background-color: var(--card);
+  background-color: var(--ctl);
   box-shadow: var(--edge);
 }
+:is(.card, .modal, .kat-pop, .rule-judge-pop, .dns-addr-pop, .toast) { --ctl: transparent; }
 
 .btn {
   height: var(--h-ctl);
@@ -101,7 +102,7 @@
 .btn.xs {
   height: 26px;
   padding: 0 10px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
 }
 
 .btn svg {
@@ -174,7 +175,7 @@
 .ib {
   width: 28px;
   height: 28px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   display: inline-grid;
   place-items: center;
   color: var(--text-3);
@@ -200,7 +201,7 @@
 .ib-xs {
   width: 20px;
   height: 20px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-tag);
 }
 
 .row-actions {
@@ -244,9 +245,14 @@ input[type="number"]::-webkit-outer-spin-button {
   transition: background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease);
 }
 
-.inp:not(.kat-select) {
+.inp:not(.kat-select),
+:where(.modal, .rule-judge-pop, .menu-pop) .inp.kat-select {
   background-color: var(--chip);
 }
+
+/* In a form every field looks the same, typed or chosen; only buttons are outlined. */
+:where(.modal, .rule-judge-pop, .menu-pop) .inp.kat-select { box-shadow: none; }
+:where(.modal, .rule-judge-pop, .menu-pop) .inp.kat-select:hover:not(:disabled, :active) { background-color: var(--chip-hover); }
 
 :is(input, textarea).inp:hover:not(:disabled):not(:focus) {
   background-color: var(--chip-hover);
@@ -391,7 +397,7 @@ textarea.inp {
   height: 18px;
   margin-right: -3px;
   padding: 0;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-tag);
   display: grid;
   place-items: center;
   color: var(--text-3);
@@ -412,18 +418,11 @@ textarea.inp {
   align-items: center;
   flex: none;
   max-width: 100%;
-  height: var(--h-ctl-sm);
+  height: var(--h-seg);
   padding: 0;
   gap: 0;
   border-radius: var(--r-ctl);
 }
-
-.seg.seg-sm {
-  --r-thumb: var(--r-inner);
-  height: 26px;
-  border-radius: var(--r-inner);
-}
-
 
 .seg.seg-block {
   display: flex;
@@ -439,7 +438,7 @@ textarea.inp {
   pointer-events: none;
 }
 .seg-fill {
-  border-radius: var(--r-thumb);
+  border-radius: var(--r-ctl);
 }
 .seg-fill::after {
   content: "";
@@ -454,7 +453,7 @@ textarea.inp {
   inset: 0;
   pointer-events: none;
   color: var(--on-accent);
-  font-size: var(--fs-body);
+  font-size: var(--fs-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -505,7 +504,7 @@ textarea.inp {
 /* ---------- Selection that travels between rows, tiles and navigation items ---------- */
 .glide-thumb {
   z-index: 0;
-  border-radius: var(--r-row);
+  border-radius: var(--r-ctl);
   background: var(--pick);
 }
 
@@ -520,9 +519,9 @@ textarea.inp {
   justify-content: center;
   gap: 5px;
   height: 100%;
-  padding: 0 14px;
-  border-radius: var(--r-thumb);
-  font-size: var(--fs-body);
+  padding: 0 12px;
+  border-radius: var(--r-ctl);
+  font-size: var(--fs-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
@@ -534,16 +533,6 @@ textarea.inp {
   flex: 1 1 0;
   min-width: 0;
   padding: 0;
-}
-
-.seg.seg-sm > :is(button, .seg-ink) {
-  font-size: var(--fs-meta);
-}
-
-.seg.seg-sm > button {
-  height: 26px;
-  padding: 0 11px;
-  border-radius: var(--r-thumb);
 }
 
 .seg > button:hover:not(.on):not(:disabled) {
@@ -668,7 +657,7 @@ textarea.inp {
   text-align: center;
   height: 20px;
   padding: 0;
-  border-radius: var(--r-chip);
+  border-radius: var(--r-tag);
   font-family: var(--font);
   font-variant-numeric: tabular-nums;
   font-size: var(--fs-micro);
@@ -865,13 +854,13 @@ textarea.inp {
   z-index: 1100;
 }
 
-/* Dialogs are as translucent as cards and share the same text levels. */
+/* A dialog is laid out like a card: text on the 16px line, buttons concentric with its corners. */
 .modal {
   width: min(var(--w-modal), calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   background: var(--modal-bg);
   backdrop-filter: var(--blur-modal);
-  border-radius: var(--r-modal);
+  border-radius: var(--r-card);
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
@@ -889,9 +878,9 @@ textarea.inp {
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 46px;
-  padding: 0 13px 0 20px;
+  gap: var(--inset);
+  min-height: 50px;
+  padding: var(--inset) 11px var(--inset) 16px;
   background: transparent;
   flex: none;
 }
@@ -906,6 +895,8 @@ textarea.inp {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+:is(.modal > header, .rule-judge-head) > .ib > svg { width: 16px; height: 16px; }
 
 .modal-tools {
   display: flex;
@@ -923,7 +914,7 @@ textarea.inp {
   overflow-y: auto;
   scrollbar-gutter: stable;
   /* The 8px gutter completes the right inset, so fields, title and footer share both edges. */
-  padding: 14px 12px 18px 20px;
+  padding: 8px 8px 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -949,14 +940,12 @@ textarea.inp {
   text-align-last: start;
 }
 
-.modal :is(.form-set, .editor-field) > .seg:not(.seg-sm) {
+.modal :is(.form-set, .editor-field) > .seg {
   display: flex;
-  height: var(--h-ctl);
 }
 
-.modal :is(.form-set, .editor-field) > .seg:not(.seg-sm) > button {
+.modal :is(.form-set, .editor-field) > .seg > button {
   flex: 1;
-  height: 100%;
 }
 
 .modal textarea.inp {
@@ -969,8 +958,9 @@ textarea.inp {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 20px 14px;
+  gap: var(--inset);
+  padding: var(--inset);
+  box-shadow: inset 0 1px var(--line);
   background: transparent;
   flex: none;
 }
@@ -989,7 +979,7 @@ textarea.inp {
 }
 
 .modal-note {
-  margin-right: auto;
+  margin-inline: 8px auto;
   font-size: var(--fs-meta);
   color: var(--text-3);
 }
@@ -1061,7 +1051,7 @@ input[type="checkbox"] {
   width: 16px;
   height: 16px;
   margin: 0;
-  border-radius: var(--r-xs);
+  border-radius: var(--r-tag);
   background: var(--card-2);
   box-shadow: inset 0 0 0 1.25px var(--line-3);
   cursor: pointer;
@@ -1102,7 +1092,7 @@ input[type="checkbox"]:disabled {
 .check-chip {
   height: 28px;
   padding: 0 10px 0 8px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   background: var(--card-2);
   color: var(--text-2);
   font-size: var(--fs-meta);
@@ -1142,7 +1132,7 @@ input[type="checkbox"]:disabled {
   gap: 8px;
   min-height: 30px;
   padding: 4px 10px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   background: color-mix(in srgb, var(--accent) 7%, transparent);
   font-size: var(--fs-meta);
   color: var(--text-2);
@@ -1232,8 +1222,8 @@ input[type="checkbox"]:disabled {
 .kat-pop {
   position: fixed;
   z-index: 1200;
-  padding: 4px;
-  border-radius: var(--r-pop);
+  padding: var(--inset);
+  border-radius: var(--r-card);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
@@ -1266,7 +1256,7 @@ input[type="checkbox"]:disabled {
   overflow: hidden;
   font-size: var(--fs-meta);
   font-weight: 500;
-  color: var(--text-2);
+  color: var(--text);
   text-align: left;
   white-space: nowrap;
   transition: background-color var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
@@ -1289,8 +1279,12 @@ input[type="checkbox"]:disabled {
   color: var(--text-3);
 }
 
+/* The current choice is ticked; a fill only ever means "under the pointer". */
+.kat-opt[role="option"] { position: relative; padding-left: 30px; }
+.kat-opt.cur > svg:first-child { position: absolute; left: 9px; color: inherit; }
+
 /* Actions: set apart at the end of a choice list, or a menu of their own. */
-.kat-opt.is-action { position: relative; margin-top: 7px; overflow: visible; }
+.kat-opt.is-action { margin-top: 7px; overflow: visible; }
 .kat-opt.is-action::before {
   content: "";
   position: absolute;
@@ -1301,29 +1295,17 @@ input[type="checkbox"]:disabled {
 .menu-pop { width: 260px; }
 .menu-item { min-height: 34px; justify-content: flex-start; }
 
+/* A choice list has one highlight, moved by the pointer and the arrow keys alike. */
 .kat-opt.active,
-.kat-opt:focus-visible {
+.kat-opt:focus-visible,
+.menu-item:hover:not(:disabled) {
   background: var(--hover);
-  color: var(--text);
   outline: none;
 }
 
-.kat-opt:hover:not(:disabled) {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.kat-opt.cur {
-  background: var(--accent-soft);
+.kat-opt.cur,
+.kat-opt.cur > em {
   color: var(--accent-text);
-}
-
-.kat-opt.cur.active,
-.kat-opt.cur:focus-visible,
-.kat-opt.cur:hover:not(:disabled) {
-  background: var(--accent-soft-hover);
-  color: var(--accent-text);
-  outline: none;
 }
 
 @keyframes kat-tip-in {
@@ -1387,7 +1369,7 @@ input[type="checkbox"]:disabled {
 .chart-tip > div > i {
   width: 7px;
   height: 7px;
-  border-radius: var(--r-bar);
+  border-radius: var(--r-tag);
   display: inline-block;
   flex: none;
 }
@@ -1461,7 +1443,7 @@ input[type="checkbox"]:disabled {
   align-items: center;
   gap: 10px;
   padding: 9px 12px 9px 14px;
-  border-radius: var(--r-pop);
+  border-radius: var(--r-ctl);
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
@@ -1516,7 +1498,7 @@ input[type="checkbox"]:disabled {
 .page-fault .page-fault-detail {
   width: 100%;
   padding: 7px 10px;
-  border-radius: var(--r-inner);
+  border-radius: var(--r-ctl);
   background: var(--card-2);
   color: var(--text-3);
   font: 400 var(--fs-meta)/1.5 var(--mono, ui-monospace, monospace);

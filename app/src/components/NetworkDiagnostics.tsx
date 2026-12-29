@@ -148,7 +148,6 @@ export function NetworkDiagnostics({ c, tools, state }: {
                 onClick={() => void detect(kind)}
               />
               <Segmented
-                size="sm"
                 ariaLabel="检测项目"
                 value={kind}
                 onChange={setKind}

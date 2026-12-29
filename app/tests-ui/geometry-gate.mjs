@@ -184,7 +184,7 @@ try {
             }
           }
           // 2. Window and mode keys share one height and the control radius.
-          const keyRadius = '9px';
+          const keyRadius = '8px';
           for (const b of document.querySelectorAll('.winbtns button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
@@ -203,7 +203,8 @@ try {
           }
           for (const c of document.querySelectorAll('.page-bar .seg, .page-bar .search, .pb-group > *, .pb-action > .btn')) {
             const h = Math.round(c.getBoundingClientRect().height);
-            if (h !== 34) out.push(`${tag}: page bar ${c.className} height=${h}px != 34px`);
+            const want = c.classList.contains('seg') ? 28 : 34;
+            if (h !== want) out.push(`${tag}: page bar ${c.className} height=${h}px != ${want}px`);
           }
           for (const b of document.querySelectorAll('.pb-tabs button:not(:disabled)')) {
             const r = b.getBoundingClientRect();
@@ -347,7 +348,7 @@ try {
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
-      // 3b. SubscriptionImport modal (both Segmented controls MUST match 34px!)
+      // 3b. SubscriptionImport modal (both Segmented controls share the one 28px size)
       const subs = p.getByRole('button', { name: /^订阅 \d+$/ });
       await subs.click();
       assert.equal(await subs.getAttribute('aria-expanded'), 'false');
@@ -363,7 +364,7 @@ try {
         const secretH = Math.round(dlg.querySelector('.secret-input').getBoundingClientRect().height);
         return { segHeights, secretH, overflowX: dlg.scrollWidth - dlg.clientWidth };
       });
-      if (subModal.segHeights.some((h) => h !== 34)) failures.push(`SubscriptionModal .seg heights=${JSON.stringify(subModal.segHeights)} (expected all 34)`);
+      if (subModal.segHeights.some((h) => h !== 28)) failures.push(`SubscriptionModal .seg heights=${JSON.stringify(subModal.segHeights)} (expected all 28)`);
       if (subModal.secretH !== 34) failures.push(`SubscriptionModal secretH=${subModal.secretH}`);
       if (subModal.overflowX > 1) failures.push(`SubscriptionModal overflowX=${subModal.overflowX}`);
       await p.keyboard.press('Escape');

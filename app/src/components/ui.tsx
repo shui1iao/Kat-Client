@@ -303,7 +303,6 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
-  size,
   block = false,
   role = 'tablist',
   itemRole,
@@ -315,7 +314,6 @@ export function Segmented<T extends string>({
   value: T | null | undefined;
   options: SegmentedOption<T>[];
   onChange: (v: T) => void;
-  size?: 'sm';
   block?: boolean;
   role?: 'tablist' | 'radiogroup';
   itemRole?: 'tab' | 'radio' | 'menuitemradio';
@@ -336,7 +334,7 @@ export function Segmented<T extends string>({
     const { width, height } = bounds.current;
     const r = Math.max(0, width - b.x - b.w);
     const bottom = Math.max(0, height - b.y - b.h);
-    return { clipPath: `inset(${b.y}px ${r}px ${bottom}px ${b.x}px round var(--r-thumb))` };
+    return { clipPath: `inset(${b.y}px ${r}px ${bottom}px ${b.x}px round var(--r-ctl))` };
   };
   const buttons = () => [...ref.current!.querySelectorAll<HTMLElement>(':scope > button')];
   const settle = (from: Box | null, to: Box) => {
@@ -445,7 +443,6 @@ export function Segmented<T extends string>({
   const btnRole = itemRole ?? (role === 'radiogroup' ? 'radio' : 'tab');
   const cls = [
     'seg',
-    size ? 'seg-' + size : '',
     block ? 'seg-block' : '',
     className,
   ].filter(Boolean).join(' ');
@@ -726,7 +723,7 @@ export function Select<T extends string = string>({
   const openMenu = useCallback(() => {
     const el = btnRef.current;
     if (!el || disabled || !options.length) return;
-    const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 288, minWidth: options.some((o) => o.hint) ? 240 : beside ? 120 : 148, beside });
+    const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 296, minWidth: options.some((o) => o.hint) ? 264 : beside ? 148 : 168, beside });
     if (!measured) return;
     setPos(measured);
     setActive(selectedIndex >= 0 ? selectedIndex : Math.max(0, options.findIndex((o) => !o.disabled)));
@@ -900,11 +897,13 @@ export function Select<T extends string = string>({
               disabled={o.disabled}
               className={'kat-opt' + (o.action ? ' is-action' : '') + (i === active ? ' active' : '') + (i === selectedIndex ? ' cur' : '')}
               onMouseDown={(e) => e.preventDefault()}
-              onMouseEnter={() => {
-                if (!o.disabled && active !== i) setActive(i);
+              onMouseMove={(e) => {
+                // Only a real move: rows scrolled under a resting pointer must not take the highlight back.
+                if ((e.movementX || e.movementY) && !o.disabled && active !== i) setActive(i);
               }}
               onClick={() => commit(i)}
             >
+              {i === selectedIndex && <Icon name="check" size={14} />}
               <span {...tip(o.label + (hint ? ` → ${hint}` : ''), true)}>{o.label}</span>
               {hint && <em>{hint}</em>}
               {o.action && <Icon name="chevRight" size={13} />}

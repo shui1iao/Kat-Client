@@ -1,16 +1,9 @@
 /* ==========================================================================
    Kat Desktop — design tokens
-   A clear blue ground and opaque cards. Cards and controls share one fill and one hairline; only what
-   floats (menus, dialogs) has a shadow.
+   A clear blue ground and lightly frosted cards. Cards and controls share one fill and one hairline;
+   only what floats (menus, dialogs) has a shadow. Text is the system's own typeface.
    One blue for actions and selection. Orange is upload, green is healthy.
    ========================================================================== */
-
-@font-face {
-  font-family: "Geist";
-  src: url("/fonts/Geist.woff2") format("woff2");
-  font-weight: 100 900;
-  font-display: block;
-}
 
 @font-face {
   font-family: "Twemoji Country Flags";
@@ -25,7 +18,7 @@
   color-scheme: dark;
   --canvas: #0B0F19;
   --window: var(--canvas);
-  --card: #161C2C;
+  --card: rgba(27, 34, 52, 0.70);
   --card-2: rgb(255 255 255 / 5%);
   --switch-off: rgba(255, 255, 255, 0.16);
   --switch-off-hover: rgba(255, 255, 255, 0.22);
@@ -38,7 +31,6 @@
   --accent-hover: #2A8FF7;
   --accent-text: #6CB6FF;
   --accent-soft: rgba(10, 132, 255, 0.20);
-  --accent-soft-hover: rgba(10, 132, 255, 0.28);
   --bad-solid: #D12F2F;
   --on-accent: #FFFFFF;
   --line: rgba(160, 175, 255, 0.10);
@@ -59,8 +51,8 @@
   --bad: #FF7A7A;
   --bad-soft: rgba(255, 93, 93, 0.14);
   --track: rgba(255, 255, 255, 0.08);
-  --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.46);
-  --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.58);
+  --shadow-pop: 0 0 0 1px var(--line-2), 0 10px 30px rgba(0, 0, 0, 0.40);
+  --shadow-modal: 0 0 0 1px var(--line-2), 0 24px 64px rgba(0, 0, 0, 0.50);
   --ic-blue: #A1A1A8;
   --ic-green: #3DDC84;
   --ic-orange: #A1A1A8;
@@ -88,14 +80,14 @@
   --member: rgba(150, 170, 255, 0.06);
   --picked: rgba(10, 132, 255, 0.26);
   --ctl-hover: #1F273B;
-  --light: #0077ED;
+  --light: #0071E3;
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
   --canvas: #E3EDFA;
   --window: var(--canvas);
-  --card: #F8FBFF;
+  --card: rgba(253, 255, 255, 0.80); /* #F8FBFF over the plain ground */
   --card-2: rgba(24, 36, 92, 0.045);
   --switch-off: rgba(120, 125, 136, 0.28);
   --switch-off-hover: rgba(120, 125, 136, 0.36);
@@ -108,7 +100,6 @@
   --accent-hover: #147CE5;
   --accent-text: #0059B5;
   --accent-soft: rgba(0, 107, 224, 0.12);
-  --accent-soft-hover: rgba(0, 107, 224, 0.18);
   --bad-solid: #C93030;
   --on-accent: #FFFFFF;
   --line: rgba(24, 36, 92, 0.09);
@@ -129,8 +120,8 @@
   --bad: #C92C2C;
   --bad-soft: rgba(220, 58, 58, 0.09);
   --track: rgba(24, 36, 92, 0.08);
-  --shadow-pop: 0 2px 6px rgba(20, 30, 80, 0.06), 0 16px 40px rgba(20, 30, 80, 0.18);
-  --shadow-modal: 0 28px 70px rgba(20, 30, 80, 0.24);
+  --shadow-pop: 0 0 0 1px var(--line-2), 0 8px 28px rgba(20, 30, 80, 0.13);
+  --shadow-modal: 0 0 0 1px var(--line-2), 0 24px 60px rgba(20, 30, 80, 0.18);
   --ic-blue: #6E6E73;
   --ic-green: #0E7F3D;
   --ic-orange: #6E6E73;
@@ -187,15 +178,18 @@
 
 /* Read by the native tray menu too: src-tauri/build.rs turns the names it uses into constants. */
 :root {
+  /* Controls take the fill of the cards; on a card or a floating panel they show it as it is. */
+  --ctl: var(--card);
   /* The one edge of cards and controls. */
   --edge: inset 0 0 0 1px var(--line-2);
   --window-key: 44px;
-  /* Frosted secondary surfaces: the popover/menu and dialog panels blur what is
-     behind themselves; the dimmed page around a dialog stays sharp. */
+  /* Frosted surfaces blur what is behind themselves: cards over the planet, menus and dialogs.
+     The dimmed page around a dialog stays sharp. */
   --blur-card: blur(26px) saturate(135%);
   --blur-pop: var(--blur-card);
   --blur-modal: var(--blur-card);
-  --font: "Twemoji Country Flags", "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  /* Windows 11, Windows 10, then the Chinese system face. Flags are bundled: Windows draws none. */
+  --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
   /* Headings step down to a 14px reading size; keep small data legible. */
   --fs-readout: 50px;   /* live hero readings (rates) */
@@ -212,18 +206,15 @@
   --w-setting: 208px;
   --h-ctl: 34px;        /* standard input / button */
   --h-ctl-sm: 34px;     /* toolbar & card-header controls */
-  /* Desktop corners: panels, menus, controls and inset details. */
-  --r-modal: 13px;
-  --r-pop: 11px;
-  --r-card: 13px;
-  --r-ctl: 9px;
-  --r-inner: 7px;
-  --r-chip: 6px;
-  --r-xs: 5px;
-  --r-row: var(--r-ctl);
-  --r-thumb: var(--r-ctl); /* flush with the track */
+  --h-seg: 28px;        /* every segmented slider */
+  /* Three corners, each half the one before: what holds things (cards, dialogs, menus), what is
+     pressed or typed in, and small labels. A control sits --inset from the edge of its card, so
+     both arcs share one centre: --r-ctl = --r-card - --inset. */
+  --inset: 8px;
+  --r-card: 16px;
+  --r-ctl: 8px;
+  --r-tag: 4px;
   --r-pill: 999px;     /* switches, status marks and labels on the planet only */
-  --r-bar: 4px;
   /* One dialog width. Height is a fixed step per dialog, so it never jumps while editing. */
   --w-modal: 480px;
   --h-modal: 512px;     /* long forms; short ones step down in components.css */
@@ -238,11 +229,11 @@
 }
 
 /* Over verified desktop acrylic only the ground lets the desktop through; an unfocused
-   window is denser. Cards stay opaque, so nothing is seen through two layers. */
+   window is denser. The system has already blurred it, so cards need no filter of their own there. */
 :root[data-native-acrylic="enabled"][data-theme="dark"] { --window: rgba(10, 14, 24, 0.88); }
-:root[data-native-acrylic="enabled"][data-theme="light"] { --window: rgba(224, 235, 250, 0.86); }
+:root[data-native-acrylic="enabled"][data-theme="light"] { --window: rgba(226, 236, 250, 0.94); }
 :root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="dark"] { --window: rgba(10, 14, 24, 0.95); }
-:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] { --window: rgba(224, 235, 250, 0.94); }
+:root[data-native-acrylic="enabled"][data-native-acrylic-focus="inactive"][data-theme="light"] { --window: rgba(226, 236, 250, 0.97); }
 
 @media (prefers-reduced-transparency: reduce) {
   :root,
@@ -250,6 +241,7 @@
   :root[data-native-acrylic="enabled"][data-theme],
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
     --window: var(--canvas);
+    --card: var(--pop-solid);
     --pop: var(--pop-solid);
     --modal-bg: var(--pop-solid);
     --blur-card: none;
@@ -284,7 +276,6 @@ body,
 
 body {
   font: 400 var(--fs-body)/1.45 var(--font);
-  letter-spacing: -0.006em;
   color: var(--text-body);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -294,7 +285,6 @@ body {
 
 h1, h2, h3, h4, h5, h6 {
   font-weight: 600;
-  letter-spacing: -0.012em;
   color: var(--text);
 }
 
@@ -374,7 +364,7 @@ time {
   border: 2px solid transparent;
   background-clip: padding-box;
   background-color: var(--scroll);
-  border-radius: var(--r-xs);
+  border-radius: var(--r-tag);
 }
 
 ::-webkit-scrollbar-thumb:hover {
