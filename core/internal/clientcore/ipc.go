@@ -343,7 +343,7 @@ func (h *Host) ServeTransport(ctx context.Context, in io.Reader, out io.Writer, 
 		go func() {
 			defer wg.Done()
 			defer release()
-			rctx, stop := context.WithTimeout(parentCtx, requestBudget(r.Method))
+			rctx, stop := context.WithTimeout(parentCtx, r.budget())
 			defer stop()
 			result, err := h.Request(rctx, r.Method, r.Params)
 			if err != nil {
@@ -377,6 +377,18 @@ func isBackgroundIPCMethod(method string) bool {
 	default:
 		return false
 	}
+}
+
+// Only an explicit exit batch may need more than the normal diagnostics budget.
+func (r Request) budget() time.Duration {
+	if r.Method == "diagnostics.network" {
+		var fields map[string]json.RawMessage
+		var kind string
+		if json.Unmarshal(r.Params, &fields) == nil && string(fields["run"]) == "true" && json.Unmarshal(fields["kind"], &kind) == nil && kind == "exit" {
+			return exitBatchBudget
+		}
+	}
+	return requestBudget(r.Method)
 }
 
 // Only these methods admit configured work beyond the ordinary frame budget.

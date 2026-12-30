@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"github.com/shui1iao/Kat/internal/clientdiag"
+	"github.com/shui1iao/Kat/internal/kernel"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +19,64 @@ import (
 	"testing"
 	"time"
 )
+
+func TestAllReferencedExitGroups(t *testing.T) {
+	cfg := kernel.Config{Routing: &kernel.RoutingOptions{Final: "Last"}}
+	cfg.Groups = []kernel.GroupConfig{{Name: "OnlyNested"}, {Name: "Last"}, {Name: "Unused"}}
+	cfg.Routing.Rules = []kernel.RouteRule{{Outbound: "direct"}, {Outbound: "FixtureNode"}}
+	want := []string{}
+	for i := 0; i < 25; i++ {
+		n := fmt.Sprintf("group-%02d", i)
+		cfg.Groups = append(cfg.Groups, kernel.GroupConfig{Name: n, Members: []string{"OnlyNested"}})
+		cfg.Routing.Rules = append(cfg.Routing.Rules, kernel.RouteRule{Outbound: n}, kernel.RouteRule{Outbound: n})
+		want = append(want, n)
+	}
+	if got := primaryDiagnosticGroups(cfg); !reflect.DeepEqual(got, append(want, "Last")) {
+		t.Fatalf("order, coverage or deduplication: %v", got)
+	}
+	cfg.Routing.Final = want[0]
+	if got := primaryDiagnosticGroups(cfg); !reflect.DeepEqual(got, want) {
+		t.Fatalf("duplicate Final: %v", got)
+	}
+	if got := primaryDiagnosticGroups(kernel.Config{}); got == nil || len(got) != 0 {
+		t.Fatal("empty groups must be []")
+	}
+}
+
+func TestExitBudgetAndCacheCoverAllGroups(t *testing.T) {
+	for param, expected := range map[string]time.Duration{`{"kind":"exit","run":true}`: 265 * time.Second, `{"kind":"exit"}`: 70 * time.Second, `{"kind":"exit","Run":true}`: 70 * time.Second, `{"kind":"exit","run":false}`: 70 * time.Second, `{"kind":"unlock","run":true}`: 70 * time.Second, `{"kind":"connectivity","run":true}`: 70 * time.Second} {
+		req := Request{Method: "diagnostics.network", Params: json.RawMessage(param)}
+		if got := req.budget(); got != expected {
+			t.Fatalf("%s: %v", param, got)
+		}
+	}
+	h := newHost(t)
+	reply := &diagnosticReply{At: time.Now(), Items: []diagnosticRow{}}
+	for i := range kernel.MaxGroups {
+		n := fmt.Sprintf("group-%03d", i)
+		reply.Items = append(reply.Items, diagnosticRow{Name: n, Group: n, Node: "p", Chain: []string{n, "p"}, Verdict: clientdiag.Verdict{Result: "ok"}})
+	}
+	if err := h.saveDiagnosticCache("exit", reply); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.readDiagnosticCache("exit"); got == nil || !reflect.DeepEqual(got.Items, reply.Items) {
+		t.Fatal("incomplete exit cache")
+	}
+	if err := h.saveDiagnosticCache("unlock", reply); err != nil {
+		t.Fatal(err)
+	}
+	if h.readDiagnosticCache("unlock") != nil {
+		t.Fatal("other cache limits must stay unchanged")
+	}
+	reply.Items = append(reply.Items, reply.Items[0])
+	if err := h.saveDiagnosticCache("exit", reply); err != nil || h.readDiagnosticCache("exit") != nil {
+		t.Fatal("oversized cache accepted", err)
+	}
+	path := filepath.Join(h.workspace, "network-diagnostic-exit.json")
+	if err := os.WriteFile(path, append(rawJSON(diagnosticReply{At: time.Now(), Items: []diagnosticRow{}}), []byte("{}")...), 0600); err != nil || h.readDiagnosticCache("exit") != nil {
+		t.Fatal("trailing object accepted", err)
+	}
+}
 
 func TestK3RealLocalSOCKSRuleAndForcedGroup(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,8 +130,13 @@ func TestK3CachedReadNoRequestsAndStrictParams(t *testing.T) {
 	if e != nil || v.(*diagnosticReply) != nil {
 		t.Fatal(v, e)
 	}
-	for _, p := range []string{`{"kind":"unknown"}`, `{"kind":"exit","urls":["https://a"]}`, `{"kind":"connectivity","urls":["http://a"]}`, `{"kind":"unlock","_override":"x"}`} {
-		if _, e := h.diagnosticsNetwork(context.Background(), []byte(p)); e == nil {
+	for _, raw := range []string{`{"kind":"unlock","Run":false}`, `{"Kind":"exit"}`, `{"KIND":"connectivity","URLS":[]}`} {
+		if _, err := h.Request(t.Context(), "diagnostics.network", []byte(raw)); err != nil {
+			t.Fatal(raw, err)
+		}
+	}
+	for _, p := range []string{`{"kind":"unknown"}`, `{"kind":"exit","Run":true}`, `{"Kind":"exit","run":true}`, `{"kind":"origin","Run":false}`, `{"kind":"unlock","run":true,"Run":false}`, `{"kind":"exit","run":null}`, `{"kind":"exit","urls":["https://a"]}`, `{"kind":"connectivity","urls":["http://a"]}`, `{"kind":"unlock","_override":"x"}`} {
+		if _, e := h.diagnosticsNetwork(context.Background(), []byte(p)); e == nil || e.Code != "invalid_params" {
 			t.Fatal(p)
 		}
 	}
@@ -333,5 +398,121 @@ func TestRound5LegacyCacheFiltersRemovedServicesReadOnly(t *testing.T) {
 				t.Fatal("changed other kinds")
 			}
 		})
+	}
+}
+
+func exitFixture(n int, node string) map[string]any {
+	groups := make([]any, n)
+	rules := make([]any, 0, n)
+	final := "direct"
+	for i := range n {
+		name := fmt.Sprintf("exit-%03d", i)
+		groups[n-1-i] = map[string]any{"name": name, "type": "select", "members": []string{node}}
+		if i == n-1 {
+			final = name
+		} else {
+			rules = append(rules, map[string]any{"domain": name + ".invalid", "outbound": name})
+		}
+	}
+	return map[string]any{"dns": map[string]any{"server": "system"}, "groups": groups, "routing": map[string]any{"rules": rules, "final": final}}
+}
+
+func TestExitUsesSavedRulesInEveryMode(t *testing.T) {
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "ip=203.0.113.9\nloc=JP\n")
+	}))
+	defer target.Close()
+	port := diagnosticFixtureSOCKS(t, target.Listener.Addr().String())
+	for _, mode := range []string{"rule", "direct", "global"} {
+		t.Run(mode, func(t *testing.T) {
+			count := 7
+			if mode == "rule" {
+				count = kernel.MaxGroups
+			}
+			k := exitFixture(count, "FixtureNode")
+			k["security"] = map[string]any{"allow_loopback": true}
+			k["outbounds"] = []any{map[string]any{"name": "FixtureNode", "type": "socks5", "server": "127.0.0.1", "port": port}}
+			h, before := startSettings(t, k, map[string]any{"mode": mode, "global_group": "exit-001"})
+			h.diagTransport = func(tr *http.Transport) http.RoundTripper {
+				tr.TLSClientConfig = target.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+				tr.TLSClientConfig.ServerName = "example.com"
+				return tr
+			}
+			v, e := h.Request(t.Context(), "diagnostics.network", []byte(`{"kind":"exit","run":true}`))
+			if e != nil {
+				t.Fatal(e)
+			}
+			rows := v.(*diagnosticReply).Items
+			if len(rows) != count || h.doc.text != before {
+				t.Fatalf("got %d groups, want %d; config unchanged: %t", len(rows), count, h.doc.text == before)
+			}
+			for i, row := range rows {
+				name := fmt.Sprintf("exit-%03d", i)
+				if row.Name != name || row.Group != name || row.Result != "ok" || row.IP != "203.0.113.9" || !reflect.DeepEqual(row.Chain, []string{name, "FixtureNode"}) {
+					t.Fatalf("row %d: %+v", i, row)
+				}
+			}
+			if got := h.readDiagnosticCache("exit"); got == nil || !reflect.DeepEqual(got.Items, rows) {
+				t.Fatal("incomplete exit cache")
+			}
+		})
+	}
+}
+
+func TestExitCancellationStopsDispatch(t *testing.T) {
+	h, _ := startSettings(t, exitFixture(kernel.MaxGroups, "direct"), nil)
+	var calls atomic.Int32
+	entered := make(chan struct{}, kernel.MaxGroups)
+	h.diagTransport = func(*http.Transport) http.RoundTripper {
+		calls.Add(1)
+		return diagnosticObserveRT(func(r *http.Request) (*http.Response, error) {
+			entered <- struct{}{}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+	}
+	done := make(chan *Error, 1)
+	go func() {
+		_, e := h.Request(t.Context(), "diagnostics.network", []byte(`{"kind":"exit","run":true}`))
+		done <- e
+	}()
+	for range diagnosticWorkers {
+		waitSignal(t, entered)
+	}
+	if _, e := h.Request(t.Context(), "diagnostics.network", []byte(`{"kind":"unlock","run":true}`)); e == nil || e.Code != "diagnostic_busy" {
+		t.Fatal(e)
+	}
+	if _, e := h.Stop(); e != nil {
+		t.Fatal(e)
+	}
+	if e := <-done; e == nil || calls.Load() != diagnosticWorkers || h.readDiagnosticCache("exit") != nil {
+		t.Fatalf("canceled batch: error=%v dispatched=%d", e, calls.Load())
+	}
+}
+
+func TestExitWireArraysAndFailedTrace(t *testing.T) {
+	for _, n := range []int{0, 1} {
+		h, _ := startSettings(t, exitFixture(n, "direct"), nil)
+		h.diagTransport = func(*http.Transport) http.RoundTripper {
+			return diagnosticObserveRT(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Request: req, Body: io.NopCloser(strings.NewReader("ip=203.0.113.9\nloc=JP\n"))}, nil
+			})
+		}
+		v, e := h.Request(t.Context(), "diagnostics.network", []byte(`{"kind":"exit","run":true}`))
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, result := range []*diagnosticReply{v.(*diagnosticReply), h.readDiagnosticCache("exit")} {
+			b, err := json.Marshal(result)
+			if err != nil || result == nil || result.Items == nil || len(result.Items) != n || strings.Contains(string(b), ":null") {
+				t.Fatalf("array contract: %s %v", b, err)
+			}
+			if n == 1 {
+				row := result.Items[0]
+				if row.Result != "failed" || row.Chain == nil || row.IP != "" || row.Region != "" {
+					t.Fatalf("unverified trace: %s", b)
+				}
+			}
+		}
 	}
 }

@@ -5,6 +5,7 @@ import { tip } from '../components/Tooltip';
 import { showBytes, trafficPercent } from '../client/display';
 
 interface TrafficSlice {
+  id: string;
   label: string;
   value: number;
   color: string;
@@ -26,12 +27,12 @@ export interface DomainRankItem {
 export function TrafficDistribution({ items, total, running = false }: { items: TrafficSlice[]; total: number; running?: boolean }) {
 
   if (!items.length || total <= 0) {
-    return <Empty icon="traffic" title="今天还没有策略流量" hint="有流量经过后，这里按用量展示各策略组占比" />;
+    return <Empty icon="traffic" title="本次运行还没有策略流量" hint="有流量经过后，这里按用量展示各策略组占比" />;
   }
 
   let folded = items;
   if (items.length > 5) {
-    const other = { label: '其他策略', value: 0, up: 0, down: 0, color: '#8A94A3' };
+    const other = { id: '\0rest', label: '其他策略', value: 0, up: 0, down: 0, color: '#8A94A3' };
     for (let i = 4; i < items.length; i++) {
       other.value += items[i].value;
       other.up += items[i].up ?? 0;
@@ -48,7 +49,7 @@ export function TrafficDistribution({ items, total, running = false }: { items: 
       <ul className="rank-list" role="list" aria-label="策略组流量占比">
         {folded.map((g) => (
           <li
-            key={g.label}
+            key={g.id}
             className="rank-row"
             aria-label={`${g.label} 下载 ${showBytes(g.down)}，上传 ${showBytes(g.up)}，合计 ${showBytes(g.value)}，占 ${percent(g.value)}`}
             {...tip(`${g.label} · ↓ ${showBytes(g.down)} · ↑ ${showBytes(g.up)} (${percent(g.value)})`)}
@@ -78,10 +79,9 @@ export function TrafficDistribution({ items, total, running = false }: { items: 
 }
 
 export function DomainRankList({ items }: { items: DomainRankItem[] }) {
-  const recorded = (items ?? []).filter((x) => x?.total > 0);
-  const top = recorded.slice(0, 5);
+  const top = items.slice(0, 5);
   const maxVal = Math.max(1, ...top.map((x) => x.total));
-  const totalAll = recorded.reduce((s, x) => s + x.total, 0);
+  const totalAll = items.reduce((s, x) => s + x.total, 0);
 
   if (!top.length) {
     return <Empty icon="traffic" title="这段时间没有域名记录" hint="仅按已记录的流量列出前 5 个域名" />;

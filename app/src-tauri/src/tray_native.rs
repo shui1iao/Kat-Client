@@ -90,6 +90,7 @@ pub struct Palette {
     pub text3: Color,
     pub ok: Color,
     pub mid: Color,
+    pub latency_bad: Color,
     pub bad: Color,
     pub bad_soft: Color,
     pub switch_off: Color,
@@ -115,7 +116,7 @@ impl Palette {
         match tone {
             Some("ok") => self.ok,
             Some("mid") => self.mid,
-            Some("bad") => self.bad,
+            Some("bad") => self.latency_bad,
             _ => self.text3,
         }
     }

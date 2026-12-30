@@ -4,6 +4,7 @@ import { parseConnectionRule, ruleColor } from '../client/presentation';
 import { ProcessIcon } from './EntityIcons';
 import { KTag, NetworkTag } from './labels';
 import { tip } from './Tooltip';
+import { nodeBesideFlag } from '../lib/region';
 
 /* Two-line flow cells shared by 连接 and 连接日志 (user decision 2026-11-27):
    the row's leading icon column shows the destination site icon (DomainIcon),
@@ -58,14 +59,14 @@ export function FlowTargetCell({
   );
 }
 
-export function FlowExitCell({ chain }: { chain: string[] }) {
+export function FlowExitCell({ chain, region }: { chain: string[]; region?: string }) {
   const landing = chain.at(-1) ?? '—';
   const path = chain.slice(0, -1).join(' → ');
   const full = chain.join(' → ') || '—';
   return (
-    <span className="flow-cell flow-exit-cell" {...tip(full, true)}>
-      <span className="flow-l1 flow-landing ell">{landing}</span>
-      <span className="flow-l2 ell">{path}</span>
+    <span className="flow-cell flow-exit-cell">
+      <span className="flow-l1 flow-landing ell" {...tip(full, true)}>{nodeBesideFlag(landing, region)}</span>
+      <span className="flow-l2 ell" {...tip(path ? full : null, true)}>{path}</span>
     </span>
   );
 }

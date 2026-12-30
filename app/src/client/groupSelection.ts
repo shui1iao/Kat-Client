@@ -14,6 +14,14 @@ export function smartHeaderMember(runtime: GroupStatus | undefined, cfg?: Group)
   return valid(runtime.current);
 }
 
+/** Selections are queued. Toggle the pin shown to the user, which may be
+ * one write ahead of the accepted group, without changing the runtime route. */
+export function pinChoice(member: string, fixed: string | undefined, pending?: { member: string; unpin: boolean }) {
+  const unpin = pending ? !pending.unpin && pending.member === member : fixed === member;
+  // The queue needs the identity of the pin being removed, even if it isn't accepted yet.
+  return { member, unpin };
+}
+
 export function durationNumber(v:string|number|undefined,unit:'ms'|'s'):number|''{
  if(v===undefined)return '';if(typeof v==='number')return unit==='ms'?v:v/1000;
  const ms=v==='0'?0:durationMS(v);if(!Number.isFinite(ms))return '';

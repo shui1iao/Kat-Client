@@ -136,7 +136,7 @@ async fn core_request(
         );
         return result;
     }
-    let timeout = crate::protocol::request_timeout(&method);
+    let timeout = crate::protocol::public_request_timeout(&method, &params);
     let quiet = matches!(
         method.as_str(),
         "logs.get"

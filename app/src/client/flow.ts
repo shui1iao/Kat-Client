@@ -21,6 +21,8 @@ export interface FlowPath {
 export interface FlowModel {
   paths: FlowPath[];
   slots: FlowSlots;
+  /** Include folded exits so the same name stays unambiguous when a row changes hands. */
+  exits: string[];
   connections: number;
   /** Share of the measured speed that left through a proxy, 0..100. Null while one side is still unmeasured. */
   proxied: number | null;
@@ -52,43 +54,85 @@ export function keepSlots(previous: readonly (string | null)[], weights: Readonl
 
 const usable = (v: number | null | undefined): v is number => v != null && Number.isFinite(v) && v >= 0;
 
-/** Exits are regions; a node whose name tells no region stands for itself. */
-export function flowExit(chain: readonly string[] | undefined, label: (name: string) => string) {
-  const last = chain?.at(-1);
-  if (!last) return '';
-  if (last === 'direct' || last === 'reject') return last;
-  const name = label(last);
-  return (regionOf(name) ?? regionOf(last))?.iso ?? name;
+/** Keep the actual last hop as identity. A display alias or country can describe several nodes. */
+export function flowExit(chain: readonly string[] | null | undefined): string {
+  return Array.isArray(chain) ? chain.at(-1) ?? '' : '';
+}
+
+/** Active lists partition logical connections into disjoint rows. Legacy snapshots
+ * without member IDs can confirm only one connection per row, never a close capability. */
+export function activeMultiplicity(row: { member_ids?: number[] }) {
+  const ids = row.member_ids;
+  // normalizeConnections rejects malformed lists as a whole; the core emits each ID once.
+  return ids?.length ? ids.length : 1;
+}
+
+export function activeCounts(items: readonly ConnectionInfo[]) {
+  let tcp = 0, udp = 0;
+  for (const row of items) {
+    if (row.network === 'udp') udp += activeMultiplicity(row);
+    else tcp += activeMultiplicity(row);
+  }
+  return { active: tcp + udp, tcp, udp };
+}
+
+/** Resolve display collisions without changing the raw identities or the region lookup. */
+export function exitLabels(exits: readonly string[], label: (key: string) => string) {
+  const names = new Map<string, string>();
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const key of exits) {
+    if (!key || names.has(key)) continue;
+    const name = label(key);
+    if (seen.has(name)) repeated.add(name);
+    seen.add(name);
+    names.set(key, name);
+  }
+  for (const [key, name] of names) {
+    if (repeated.has(name) && key !== name) names.set(key, `${name}（${key}）`);
+  }
+  return names;
+}
+
+export interface FlowPick {
+  /** 0 program, 1 policy, 2 node. Only the globe groups by region. */
+  column: 0 | 1 | 2 | 'region';
+  key: string;
+  label: string;
+}
+
+function flowKeys(x: ConnectionInfo): FlowKeys {
+  return [x.process_name || '', x.chain?.[0] ?? '', flowExit(x.chain)];
+}
+
+/** Match the uncollapsed path, never the display text or a middle relay. */
+export function matchesFlow(x: ConnectionInfo, pick: FlowPick, label: (name: string) => string) {
+  const keys = flowKeys(x);
+  if (pick.column !== 'region') return pick.key === keys[pick.column];
+  const exit = keys[2];
+  return !!exit && pick.key === (regionOf(label(exit)) ?? regionOf(exit))?.iso;
 }
 
 export function flowModel(
   items: readonly ConnectionInfo[],
   speeds: Readonly<Record<number, number | null>>,
-  label: (name: string) => string,
   previous: FlowSlots,
 ): FlowModel {
-  // Thousands of connections share a few exits.
-  const exits = new Map<string, string>();
-  const exitOf = (chain: readonly string[] | undefined) => {
-    const last = chain?.at(-1) ?? '';
-    let exit = exits.get(last);
-    if (exit === undefined) exits.set(last, (exit = flowExit(chain, label)));
-    return exit;
-  };
   const rows = items.map((x) => {
     const speed = speeds[x.id];
-    const first = x.chain?.[0] ?? '';
     return {
-      keys: [x.process_name || '', first, exitOf(x.chain)] as FlowKeys,
+      keys: flowKeys(x),
+      count: activeMultiplicity(x),
       rate: usable(speed) ? speed : null,
     };
   });
   const total = rows.reduce((sum, r) => sum + (r.rate ?? 0), 0);
-  // Mostly speed, a little head count: an idle program is still seen where it goes.
-  const weigh = (rate: number | null) => (total > 0 ? 0.85 * (rate ?? 0) / total : 0) + (total > 0 ? 0.15 : 1) / rows.length;
+  const connections = rows.reduce((sum, r) => sum + r.count, 0);
+  // Bytes are already aggregated. Only the head-count part is weighted by member IDs.
+  const weigh = ({ rate, count }: typeof rows[number]) => (total > 0 ? 0.85 * (rate ?? 0) / total : 0) + (total > 0 ? 0.15 : 1) * count / connections;
 
   const weights = [0, 1, 2].map(() => new Map<string, number>());
-  for (const r of rows) r.keys.forEach((k, i) => weights[i].set(k, (weights[i].get(k) ?? 0) + weigh(r.rate)));
+  for (const r of rows) r.keys.forEach((k, i) => weights[i].set(k, (weights[i].get(k) ?? 0) + weigh(r)));
   const slots = weights.map((w, i) => keepSlots(previous[i], w, FLOW_ROWS)) as FlowSlots;
 
   const paths = new Map<string, FlowPath>();
@@ -102,16 +146,16 @@ export function flowModel(
     const keys = r.keys.map((k, i) => (slots[i].includes(k) ? k : FLOW_REST)) as FlowKeys;
     const id = JSON.stringify(keys);
     const old = paths.get(id);
-    if (!old) paths.set(id, { keys, share: weigh(r.rate), rate: r.rate, connections: 1 });
+    if (!old) paths.set(id, { keys, share: weigh(r), rate: r.rate, connections: r.count });
     else {
-      old.share += weigh(r.rate);
+      old.share += weigh(r);
       old.rate = old.rate != null && r.rate != null ? old.rate + r.rate : null;
-      old.connections++;
+      old.connections += r.count;
     }
   }
   const { proxy, direct } = sides;
   const moved = proxy.rate + direct.rate;
   // A side nobody has measured yet is unknown, not zero.
   const known = moved > 0 && [proxy, direct].every((side) => side.rate > 0 || !side.unread);
-  return { paths: [...paths.values()], slots, connections: rows.length, proxied: known ? Math.round((proxy.rate / moved) * 100) : null };
+  return { paths: [...paths.values()], slots, exits: [...weights[2].keys()], connections, proxied: known ? Math.round((proxy.rate / moved) * 100) : null };
 }

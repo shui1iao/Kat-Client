@@ -8,9 +8,9 @@ const PAN = { duration: 340, easing: 'cubic-bezier(0.32, 0.72, 0, 1)' };
 
 export const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const LIST = '.node-table-scroll,.rule-table-scroll,.live-rules-body,.res-list,.conn-table-wrap,.log-scroll,.kernel-log-scroll,.safe-log-list';
-const ROW = '.row,.conn-entry,.conn-proc-bucket,.conn-log-entry,.kernel-log-row,.safe-log';
-const SCROLL = `${LIST},.diag-body,.subs-strip,.rank-list`;
+const LIST = '.node-table-scroll,.rule-table-scroll,.live-rules-body,.res-list,.conn-table-wrap,.log-scroll,.kernel-log-scroll,.safe-log-list,.diag-list';
+const ROW = '.row,.conn-entry,.conn-proc-bucket,.conn-log-entry,.kernel-log-row,.safe-log,.unlock-row,.exit-row';
+const SCROLL = `${LIST},.subs-strip,.rank-list`;
 
 /** Preserve the view, not the data behind it. Only walk paths to scroll containers;
  * for offscreen rows keep their height, not their icons, controls or detail trees. */

@@ -2,13 +2,12 @@ import { metric } from '../components/metric';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
-import { RuleEditor } from './Rules';
-import { flowRuleDraft, processCounts, type FlowRuleSource } from '../client/flowRule';
-import { FlowDetail } from '../components/FlowDetail';
-import { FlowExitCell, FlowNumCell, FlowTargetCell, useNodeProtoMap } from '../components/FlowCells';
+import { processCounts } from '../client/flowRule';
+import { FlowEntry, flowToggleProps, useFlowEntries } from '../components/FlowEntry';
+import { FlowNumCell } from '../components/FlowCells';
 import { PolicyReveal } from '../components/PolicyReveal';
 import { Icon } from '../components/Icon';
-import { DomainIcon, ProcessIcon } from '../components/EntityIcons';
+import { ProcessIcon } from '../components/EntityIcons';
 import { LocalError, Modal } from '../components/Editors';
 import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
 import { Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton, MenuItem, CopyButton } from '../components/ui';
@@ -19,8 +18,7 @@ import { errorText } from '../lib/errors';
 import { clockStr, showBytes, showRate } from '../client/display';
 import type { ClosedConnection, ConnectionInfo, ConnectionsReply } from '../client/types';
 import type { Client } from '../client/useClient';
-import { flowExit } from '../client/flow';
-import type { FlowPick } from '../charts/FlowChart';
+import { activeCounts, matchesFlow, type FlowPick } from '../client/flow';
 
 export type ConnTab = 'active' | 'closed';
 type ConnSort = 'newest' | 'rate' | 'traffic';
@@ -54,7 +52,7 @@ export function Connections({
   c: Client;
   tab: ConnTab;
   onTab: (t: ConnTab) => void;
-  /** Program, policy or region chosen on the overview. */
+  /** Program, policy, node or region chosen on the overview. */
   pick: FlowPick | null;
   onClearPick: () => void;
   selectedId?: number | null;
@@ -72,10 +70,10 @@ export function Connections({
   const [groupByProc, setGroupByProc] = useState(false);
   const [openProcs, setOpenProcs] = useState<Set<string>>(() => new Set());
   const [localSelectedId, setLocalSelectedId] = useState<number | null>(null);
-  const [ruleFlow, setRuleFlow] = useState<FlowRuleSource | null>(null);
+  const { entryProps, editor } = useFlowEntries(c);
   const [closing, setClosing] = useState(false);
   const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
-  const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; rowCount: number; label?: string; matched: boolean } | null>(null);
+  const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; label?: string; matched: boolean } | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const menu = useContextMenu(`${tab} ${live?.connection_instance}`);
 
@@ -171,10 +169,8 @@ export function Connections({
   useEffect(() => {
     if (live && (tab === 'active' || !loadingClosed) && process !== pickedProcess) setProcess('*');
   }, [live, tab, loadingClosed, process, pickedProcess]);
-  const inPick = (x: ConnectionInfo) =>
-    !pick || pick.key === (pick.column === 0 ? x.process_name || '' : pick.column === 1 ? x.chain?.[0] ?? '' : flowExit(x.chain, c.label));
   const narrowed = !!needle || process !== '*' || !!pick;
-  const byProcess = list.filter((x) => inPick(x) && (process === '*' || (x.process_name || '') === process));
+  const byProcess = list.filter((x) => (!pick || matchesFlow(x, pick, c.label)) && (process === '*' || (x.process_name || '') === process));
   const shown = needle
     ? byProcess.filter((x) =>
         [
@@ -204,6 +200,9 @@ export function Connections({
     const tb = Date.parse(tab === 'closed' ? (b as ClosedConnection).end : b.start) || 0;
     return tb - ta || b.id - a.id;
   });
+
+  const activeCount = activeCounts(active).active;
+  const closeShown = tab === 'active' ? captureCloseTargets(closeReply, sorted) : null;
 
   // Build process buckets when "按进程" mode is active
   const procBuckets: ProcessBucket[] = [];
@@ -317,94 +316,58 @@ export function Connections({
     }));
   }, [selectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, openProcs, needle]);
 
-  const nodeProtoMap = useNodeProtoMap(c);
-
   const renderConnRow = (x: ConnectionInfo | ClosedConnection, omitProcessCol: boolean) => {
     const name = x.dest_host || x.host || x.target;
-    const rawChain = Array.isArray(x.chain) ? x.chain : [];
-    const chain = rawChain.map(c.label);
     const spd = tab === 'active' ? rateOf(x.id) : null;
     const spdStr = spd == null ? '—' : spd === 0 ? '0 B/s' : showRate(spd);
     const isSel = activeSelectedId === x.id;
+    const disconnect = (captured: ReturnType<typeof captureCloseTargets>) =>
+      captured && captured.ids.length > 1 ? `断开 ${captured.ids.length} 个连接` : '断开连接';
 
     return (
-      <div className={'conn-entry' + (isSel ? ' is-open' : '')} key={x.id + (tab === 'closed' ? 'c' : 'a')}>
-        <div
-          className={
-            'row flow-row' + (omitProcessCol ? ' is-nested' : '') + (isSel ? ' on' : '')
-          }
-          role="row"
-          data-conn-id={x.id}
-          tabIndex={0}
-          aria-expanded={isSel}
-          onContextMenu={menu.on(String(x.id), name || '连接', () => {
-            const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
-            return (
-              <>
-                <MenuItem icon="info" onClick={() => toggleConn(x.id)}>{isSel ? '收起详情' : '查看详情'}</MenuItem>
-                <CopyButton variant="menu" text={name || x.target} label="复制目标" />
-                <MenuItem icon="rules" disabled={!c.connected || c.doc.saving} onClick={() => setRuleFlow(x)}>添加规则</MenuItem>
-                {tab === 'active' && <MenuItem icon="x" disabled={closing || !captured} onClick={() => void closeCaptured(captured)}>断开连接</MenuItem>}
-              </>
-            );
-          })}
-          onClick={() => toggleConn(x.id)}
-          onKeyDown={(e) => {
-            if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-              e.preventDefault();
-              toggleConn(x.id);
-            }
-          }}
-        >
-          <span className="flow-lead">
-            <DomainIcon domain={name} ip={x.dest_ip} rule={x.rule} />
-          </span>
-          <FlowTargetCell
-            name={name}
-            rule={x.rule}
-            title={name && name !== x.target ? `${name} · ${x.target}` : x.target}
-            network={x.network}
-            processName={omitProcessCol ? undefined : x.process_name ?? null}
-            processPath={x.process_path}
+      <FlowEntry
+        key={x.id + (tab === 'closed' ? 'c' : 'a')}
+        {...entryProps}
+        kind={tab}
+        entry={x}
+        nested={omitProcessCol}
+        open={isSel}
+        onToggle={() => toggleConn(x.id)}
+        onContextMenu={menu.on(String(x.id), name || '连接', () => {
+          const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
+          return (
+            <>
+              <MenuItem icon="info" onClick={() => toggleConn(x.id)}>{isSel ? '收起详情' : '查看详情'}</MenuItem>
+              <CopyButton variant="menu" text={name || x.target} label="复制目标" />
+              <MenuItem icon="rules" disabled={!entryProps.canCreateRule} onClick={() => entryProps.onCreateRule(x)}>添加规则</MenuItem>
+              {tab === 'active' && <MenuItem icon="x" disabled={closing || !captured} onClick={() => void closeCaptured(captured)}>{disconnect(captured)}</MenuItem>}
+            </>
+          );
+        })}
+        extraActions={tab === 'active' ? () => {
+          const captured = captureCloseTargets(closeReply, [x]);
+          return (
+            <button
+              type="button"
+              className="btn sm danger"
+              disabled={closing || !captured}
+              onClick={() => void closeCaptured(captured)}
+            >
+              {disconnect(captured)}
+            </button>
+          );
+        } : undefined}
+      >
+        {tab === 'active' ? (
+          <FlowNumCell
+            top={metric(spdStr)}
+            topClass={'conn-rate-cell' + (!spd ? ' is-zero' : '')}
+            bottom={metric(showBytes(x.up + x.down))}
           />
-          <FlowExitCell chain={chain} />
-          {tab === 'active' ? (
-            <FlowNumCell
-              top={metric(spdStr)}
-              topClass={'conn-rate-cell' + (!spd ? ' is-zero' : '')}
-              bottom={metric(showBytes(x.up + x.down))}
-            />
-          ) : (
-            <FlowNumCell top={clockStr((x as ClosedConnection).end)} topClass="dim" bottom={metric(showBytes(x.up + x.down))} />
-          )}
-        </div>
-
-        <PolicyReveal open={isSel}>
-          {() => {
-            const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
-            return (
-              <FlowDetail
-                e={tab === 'closed' ? (x as ClosedConnection) : { ...x, end: undefined }}
-                rawChain={rawChain}
-                labelOf={c.label}
-                nodeProtoMap={nodeProtoMap}
-                canCreateRule={c.connected && !c.doc.saving}
-                onCreateRule={() => setRuleFlow(x)}
-                extraActions={tab === 'active' ? (
-                  <button
-                    type="button"
-                    className="btn sm danger"
-                    disabled={closing || !captured}
-                    onClick={() => void closeCaptured(captured)}
-                  >
-                    断开连接
-                  </button>
-                ) : undefined}
-              />
-            );
-          }}
-        </PolicyReveal>
-      </div>
+        ) : (
+          <FlowNumCell top={clockStr((x as ClosedConnection).end)} topClass="dim" bottom={metric(showBytes(x.up + x.down))} />
+        )}
+      </FlowEntry>
     );
   };
 
@@ -420,7 +383,7 @@ export function Connections({
                 options={[
                   {
                     value: 'active',
-                    label: <StableText current={`活跃 ${data ? active.length : '—'}`}  items={['活跃 999']} />,
+                    label: <StableText current={`活跃 ${data ? activeCount : '—'}`}  items={['活跃 999']} />,
                   },
                   {
                     value: 'closed',
@@ -478,18 +441,12 @@ export function Connections({
             <button
               type="button"
               className="btn"
-              disabled={tab !== 'active' || !running || closing || !captureCloseTargets(closeReply, sorted)}
+              disabled={!running || closing || !closeShown}
               onClick={() => {
-                const captured = captureCloseTargets(closeReply, sorted);
-                if (!captured) return;
-                setConfirmation({
-                  ...captured,
-                  rowCount: sorted.length,
-                  matched: narrowed,
-                });
+                if (closeShown) setConfirmation({ ...closeShown, matched: narrowed });
               }}
             >
-              {tab === 'active' && narrowed ? `关闭 ${sorted.length} 个` : '关闭全部'}
+              {tab === 'active' && narrowed ? `关闭 ${closeShown?.ids.length ?? (sorted.length ? '—' : 0)} 个` : '关闭全部'}
             </button>
           }
         />
@@ -524,22 +481,16 @@ export function Connections({
                   if (h && !uniqHosts.includes(h)) uniqHosts.push(h);
                   if (uniqHosts.length >= 3) break;
                 }
+                // Closed history is aggregated by the core and has no member IDs.
+                const captured = tab === 'active' ? captureCloseTargets(closeReply, b.items) : null;
+                const count = tab === 'closed' ? b.items.length : captured?.ids.length ?? activeCounts(b.items).active;
                 const summaryText =
-                  uniqHosts.join('、') + (b.items.length > uniqHosts.length ? ` 等 ${b.items.length} 条连接` : '');
+                  uniqHosts.join('、') + (count > uniqHosts.length ? ` 等 ${count} 条${tab === 'active' ? '连接' : '记录'}` : '');
                 return (
                   <div className={'conn-proc-bucket' + (isOpen ? ' is-open' : '')} key={b.key}>
                     <div
                       className={'conn-proc-group-grid conn-proc-group-row' + (tab === 'active' ? ' has-action' : '')}
-                      role="row"
-                      tabIndex={0}
-                      aria-expanded={isOpen}
-                      onClick={() => toggleProcGroup(b)}
-                      onKeyDown={(e) => {
-                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                          e.preventDefault();
-                          toggleProcGroup(b);
-                        }
-                      }}
+                      {...flowToggleProps(isOpen, () => toggleProcGroup(b))}
                     >
                       <span className="conn-proc-group-main" {...tip(b.path || b.name, true)}>
                         <span className={'conn-proc-chev' + (isOpen ? ' is-open' : '')}>
@@ -547,7 +498,7 @@ export function Connections({
                         </span>
                         <ProcessIcon name={b.name} path={b.path} />
                         <b className="ell">{b.name}</b>
-                        <span className="conn-proc-count num">{b.items.length}</span>
+                        <span className="conn-proc-count num">{count}</span>
                       </span>
                       <span className="conn-proc-summary ell">{summaryText || '—'}</span>
                       {tab === 'active' ? (
@@ -565,19 +516,17 @@ export function Connections({
                           <IconButton
                             icon="x"
                             label={`断开 ${b.name} 的全部连接`}
-                            hint={`断开 ${b.name} (${b.items.length})`}
+                            hint={`断开 ${b.name} (${count})`}
                             xs
                             danger
                             className="row-more"
-                            disabled={closing || !captureCloseTargets(closeReply, b.items)}
+                            disabled={closing || !captured}
                             onClick={(ev) => {
                               ev.stopPropagation();
-                              const captured = captureCloseTargets(closeReply, b.items);
                               if (!captured) return;
                               setConfirmation({
                                 ...captured,
-                                rowCount: b.items.length,
-                                label: `${b.name} 的 ${b.items.length} 个活跃连接`,
+                                label: `${b.name} 的 ${captured.ids.length} 个活跃连接`,
                                 matched: true,
                               });
                             }}
@@ -621,7 +570,7 @@ export function Connections({
       </section>
 
       {menu.element}
-      {ruleFlow && <RuleEditor c={c} draft={flowRuleDraft(ruleFlow, c.source)} close={() => setRuleFlow(null)} />}
+      {editor}
       {confirmation && !readOnly && (
         <Modal
           readOnly
@@ -630,8 +579,8 @@ export function Connections({
             confirmation.label
               ? `关闭 ${confirmation.label}？`
               : confirmation.matched
-                ? `关闭匹配的 ${confirmation.rowCount} 个连接？`
-                : `关闭全部 ${confirmation.rowCount} 个活跃连接？`
+                ? `关闭匹配的 ${confirmation.ids.length} 个连接？`
+                : `关闭全部 ${confirmation.ids.length} 个活跃连接？`
           }
           saveLabel="关闭"
           danger

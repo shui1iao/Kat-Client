@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { RateCurve } from '../charts/RateCurve';
 import { columnAt } from '../charts/speedColumns';
 import { clockStr, hmStr, showRate } from '../client/display';
@@ -19,7 +19,12 @@ const peak = (samples: readonly SpeedSample[], since: number, key: 'down' | 'up'
   samples.reduce<number | null>((m, x) => (x.at > since && Number.isFinite(x[key]) && x[key] >= 0 ? Math.max(m ?? 0, x[key]) : m), null);
 
 /** Speed over time beside the planet: the peak of the range, or the moment under the pointer. */
-export function RatePanel({ c }: { c: Client }) {
+export function RatePanel({ c, status, action, children }: {
+  c: Client;
+  status: ReactNode;
+  action: ReactNode;
+  children: ReactNode;
+}) {
   const [range, setRange] = useState<Range>('5m');
   const [columns, setColumns] = useState<Columns>([]);
   const [mark, setMark] = useState<number | null>(null);
@@ -61,13 +66,9 @@ export function RatePanel({ c }: { c: Client }) {
   };
 
   return (
-    <div className="rate-panel">
-      <div className="rate-bar">
-        <div className="rate-read num" {...tip(at ? '该时段的平均速率' : '所选时段内的最高速率')}>
-          <span>{when}</span>
-          <span className="is-down"><Icon name="arrowDown" size={13} />{metric(showRate(down))}</span>
-          <span className="is-up"><Icon name="arrowUp" size={13} />{metric(showRate(up))}</span>
-        </div>
+    <>
+      <div className="hero-state rate-bar">
+        {status}
         <Segmented
           ariaLabel="速率时段"
           value={range}
@@ -83,19 +84,30 @@ export function RatePanel({ c }: { c: Client }) {
           ]}
         />
       </div>
-      <div
-        className="rate-plot"
-        role="img"
-        tabIndex={0}
-        aria-label={`速率曲线，${when}${at ? '平均' : ''}下载 ${showRate(down)}，上传 ${showRate(up)}。左右方向键查看各时刻`}
-        onMouseMove={onMove}
-        onMouseLeave={() => setMark(null)}
-        onKeyDown={onKeyDown}
-        onFocus={(e) => e.currentTarget.matches(':focus-visible') && columns.length > 0 && setMark(columns.length - 1)}
-        onBlur={() => setMark(null)}
-      >
-        <RateCurve samples={samples} now={now} windowMs={windowMs} slotMs={range === '5m' ? RATE_BEAT_MS : 30000} mark={mark} onColumns={setColumns} />
+      {children}
+      <div className="rate-panel">
+        <div className="rate-meta">
+          <div className="rate-read num" {...tip(at ? '该时段的平均速率' : '所选时段内的最高速率')}>
+            <span>{when}</span>
+            <span className="is-down"><Icon name="arrowDown" size={13} />{metric(showRate(down))}</span>
+            <span className="is-up"><Icon name="arrowUp" size={13} />{metric(showRate(up))}</span>
+          </div>
+          {action}
+        </div>
+        <div
+          className="rate-plot"
+          role="img"
+          tabIndex={0}
+          aria-label={`速率曲线，${when}${at ? '平均' : ''}下载 ${showRate(down)}，上传 ${showRate(up)}。左右方向键查看各时刻`}
+          onMouseMove={onMove}
+          onMouseLeave={() => setMark(null)}
+          onKeyDown={onKeyDown}
+          onFocus={(e) => e.currentTarget.matches(':focus-visible') && columns.length > 0 && setMark(columns.length - 1)}
+          onBlur={() => setMark(null)}
+        >
+          <RateCurve samples={samples} now={now} windowMs={windowMs} slotMs={range === '5m' ? RATE_BEAT_MS : 30000} mark={mark} onColumns={setColumns} />
+        </div>
       </div>
-    </div>
+    </>
   );
 }

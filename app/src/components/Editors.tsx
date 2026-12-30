@@ -1,3 +1,4 @@
+import { useExitFrame } from '../lib/exitGhost';
 import { createPortal } from 'react-dom';
 import { Children, cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { CopyButton, Select, StableText, IconButton } from './ui';
@@ -71,6 +72,7 @@ export function Modal({
 
   const content = Children.toArray(children);
 
+  const exitFrame = useExitFrame<HTMLDivElement>();
   const ref = useRef<HTMLElement>(null);
   useLayoutEffect(() => comeFromPress(ref.current), []);
   const closeRef = useRef(close);
@@ -107,6 +109,7 @@ export function Modal({
 
   return createPortal(
     <div
+      ref={exitFrame}
       className={'modal-mask' + (maskClassName ? ' ' + maskClassName : '')}
       role={!closable ? 'status' : undefined}
       aria-live={!closable ? 'polite' : undefined}

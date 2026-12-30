@@ -3,8 +3,8 @@ import { useNewestFirst } from '../lib/useNewestFirst';
 import { tip } from './Tooltip';
 import { diagnosticEvents, tunDiagnosticText } from '../client/daily';
 import { eventName } from '../client/eventNames';
-import { KTag } from './labels';
-import { BarTool, PageBarFill, filterClass, type PageBarSlots } from './PageBar';
+import { LogLevelFilter, LogLevelTag } from './LogLevel';
+import { BarTool, PageBarFill, type PageBarSlots } from './PageBar';
 import { Icon } from './Icon';
 import { Card, SettingRow, Empty, SearchInput, Select } from './ui';
 import { LocalError } from './Editors';
@@ -31,15 +31,12 @@ export function Diagnostics({
   const [error, setError] = useState('');
   const [level, setLevel] = useState('all');
   const [search, setSearch] = useState('');
-  const [days, setDays] = useState<1 | 7 | 30>(c.desktop?.preferences?.log_retention_days ?? 7);
+  const [pendingDays, setPendingDays] = useState<1 | 7 | 30 | null>(null);
+  const days = pendingDays ?? c.desktop?.preferences?.log_retention_days ?? 7;
   const [retentionError, setRetentionError] = useState('');
 
-  useEffect(() => {
-    setDays(c.desktop?.preferences?.log_retention_days ?? 7);
-  }, [c.desktop?.preferences?.log_retention_days]);
-
   const saveRetention = async (nextDays: 1 | 7 | 30) => {
-    setDays(nextDays);
+    setPendingDays(nextDays);
     setRetentionError('');
     try {
       if (!(await c.setPreferences({ log_retention_days: nextDays }))) {
@@ -47,6 +44,9 @@ export function Diagnostics({
       }
     } catch (e) {
       setRetentionError(errorText(e));
+    } finally {
+      // A failed save can read back exactly the old value, with no change event.
+      setPendingDays(null);
     }
   };
 
@@ -95,13 +95,7 @@ export function Diagnostics({
       search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索日志事件" />}
       filters={
         <>
-          <Select
-            ariaLabel="日志等级筛选"
-            className={filterClass(level !== 'all')}
-            value={level}
-            onChange={setLevel}
-            options={['all', 'info', 'warn', 'error', 'debug'].map((l) => ({ value: l, label: l === 'all' ? '全部等级' : l }))}
-          />
+          <LogLevelFilter ariaLabel="日志等级筛选" value={level} onChange={setLevel} />
           <BarTool icon="refresh" label="刷新诊断" disabled={!c.hasHost || c.busy.has('diagnostics')} onClick={() => void refresh()} />
         </>
       }
@@ -236,13 +230,7 @@ export function Diagnostics({
                       <time className="num" {...tip(shanghai(e.time), true)}>
                         {shanghai(e.time)}
                       </time>
-                      <span>
-                        <KTag
-                          label={e.level}
-                          className={'log-level is-' + e.level}
-                          color={e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'}
-                        />
-                      </span>
+                      <LogLevelTag level={e.level} />
                       <span {...tip(e.source, true)}>{e.source}</span>
                       <b className="event-text" {...tip((e.group ? c.label(e.group) + ' · ' : '') + `${name} (${e.event})`)}>
                         {e.group && <span>{c.label(e.group)} · </span>}

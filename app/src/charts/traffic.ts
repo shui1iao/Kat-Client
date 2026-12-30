@@ -1,4 +1,5 @@
-import type { CoreStatus } from '../client/types';
+import { SERIES_COLORS, trafficSlices } from '../client/display';
+import type { CoreStatus, Group } from '../client/types';
 import type { Bar } from './WeekBars';
 import type { DomainRankItem } from './TrafficDistribution';
 
@@ -25,7 +26,7 @@ export function todayTraffic(t: Traffic | undefined, date: string) {
     proxy_down: t?.today_proxy_down ?? 0,
   };
   const values = split(counters);
-  return { date, ...values, total: entry ? values.direct + values.proxy : values.total };
+  return { date, ...values };
 }
 
 // The key is already a Shanghai calendar date. Step through date-only keys
@@ -53,13 +54,15 @@ export function usageStats(t: Traffic | undefined, range: UsageRange, today: Ret
         : { down: null, up: null, proxy: null, direct: null };
       return { label: `${hour}:00`, title: `今天 ${hour}:00–${hour}:59`, ...values, today: i === currentHour, elapsed: i <= currentHour };
     });
-    return { bars, total: today.up + today.down, proxy: today.proxy, direct: today.direct };
+    return { bars, total: today.total, proxy: today.proxy, direct: today.direct };
   }
 
   const byDate = new Map(t?.daily.map((d) => [d.date, d]));
   let total = 0, proxy = 0, direct = 0;
   const bars: Bar[] = datesThrough(today.date, range).map((date) => {
-    const values = split(byDate.get(date) ?? { up: 0, down: 0 });
+    // Legacy cores may have only today's counters. When dated history exists,
+    // don't count an old snapshot twice as the Shanghai day rolls over.
+    const values = !byDate.size && date === today.date ? today : split(byDate.get(date) ?? { up: 0, down: 0 });
     total += values.total;
     proxy += values.proxy;
     direct += values.direct;
@@ -97,6 +100,26 @@ export function domainRanking(t: Traffic | undefined, range: UsageRange, today: 
       }
     }
   }
-  const items = [...byName.values()].sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1));
+  const items = [...byName.values()].filter((item) => item.total > 0).sort((a, b) => b.total - a.total || (a.name < b.name ? -1 : 1));
   return { items, runtime };
+}
+
+/** Group counters are keyed by the configured name. Aliases may repeat, or
+ * even be called Direct; neither changes which counter is the built-in one. */
+export function policyDistribution(t: Traffic | undefined, groups: Group[] | undefined, label: (name: string) => string) {
+  const meta = new Map((groups ?? []).map((g) => [g.name, g]));
+  const raw = [...(t?.groups ?? [])];
+  if ((t?.direct_up || t?.direct_down) && !raw.some((g) => g.name === 'direct')) {
+    raw.push({ name: 'direct', up: t.direct_up ?? 0, down: t.direct_down ?? 0 });
+  }
+  let n = 0;
+  const slices = trafficSlices(raw).map((s) => {
+    const id = s.label;
+    if (id === 'direct' || id === 'reject') {
+      return { ...s, id, label: id === 'direct' ? 'Direct' : 'Reject', groupType: id, color: id === 'direct' ? 'var(--direct)' : 'var(--bad)' };
+    }
+    const own = meta.get(id);
+    return { ...s, id, label: label(id), iconUrl: own?.icon, groupType: own?.type ?? 'select', color: SERIES_COLORS[n++ % SERIES_COLORS.length] };
+  });
+  return { slices, total: slices.reduce((sum, d) => sum + d.value, 0) };
 }

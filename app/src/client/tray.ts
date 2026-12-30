@@ -9,6 +9,9 @@ export function selectGroupMember(d: DocumentSource, group: string, member: stri
   if (!g) throw Error('策略组不存在');
   if (unpin) {
     if (!pinnable(g.type)) throw Error('此组不能取消固定');
+    // A failed queued pin must not turn its second click into removal of a different pin.
+    // An explicit switch to automatic (empty member) still clears any current pin.
+    if (member && g.fixed !== member) return;
     delete g.fixed;
   } else if (pinnable(g.type)) g.fixed = member;
   else if (g.type === 'select') g.selected = member;

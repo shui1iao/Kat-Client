@@ -572,8 +572,6 @@ textarea.inp {
   visibility: hidden;
   pointer-events: none;
   user-select: none;
-  height: 0;
-  overflow: hidden;
 }
 
 /* The sidebar network switches override the track size; the knob follows it. */
@@ -630,6 +628,7 @@ textarea.inp {
 }
 
 .sw.on i {
+  background: var(--on-accent);
   transform: translate3d(calc(var(--switch-width) - var(--switch-height)), 0, 0);
 }
 
@@ -720,9 +719,9 @@ textarea.inp {
 .kstate.muted { color: var(--text-3); }
 
 /* Latency tones */
-.lat-ok { color: var(--ok); }
-.lat-mid { color: var(--warn); }
-.lat-bad { color: var(--bad); }
+.lat-ok { color: var(--latency-ok); }
+.lat-mid { color: var(--latency-mid); }
+.lat-bad { color: var(--latency-bad); }
 .lat-off { color: var(--text-3); }
 
 /* Connection target & rule inline helpers */
@@ -1062,8 +1061,19 @@ input[type="checkbox"]:hover:not(:disabled) {
 }
 
 input[type="checkbox"]:checked {
-  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.3l2.6 2.6L12 5.4' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
+  background: var(--accent);
   box-shadow: none;
+}
+
+@media (forced-colors: none) {
+  input[type="checkbox"]:checked::before {
+    content: "";
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--on-accent);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M4 8.3l2.6 2.6L12 5.4' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat;
+  }
 }
 
 input[type="checkbox"]:checked:hover:not(:disabled) {
@@ -1207,17 +1217,6 @@ input[type="checkbox"]:disabled {
 }
 
 /* ---------- SelectPopover, Tooltips & Toast ---------- */
-@keyframes kat-pop-in {
-  from {
-    opacity: 0;
-    clip-path: inset(-48px -48px 100% -48px);
-  }
-  to {
-    opacity: 1;
-    clip-path: inset(-48px);
-  }
-}
-
 .kat-pop {
   position: fixed;
   z-index: 1200;
@@ -1230,17 +1229,6 @@ input[type="checkbox"]:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  animation: kat-pop-in 220ms var(--ease);
-}
-
-/* Unrolls from the edge of its control: downwards, or upwards when it opens above. */
-.kat-pop.up {
-  animation-name: kat-pop-in-up;
-}
-
-@keyframes kat-pop-in-up {
-  from { opacity: 0; clip-path: inset(100% -48px -48px -48px); }
-  to { opacity: 1; clip-path: inset(-48px); }
 }
 
 .kat-opt {
@@ -1279,7 +1267,7 @@ input[type="checkbox"]:disabled {
 }
 
 /* The current choice is ticked; a fill only ever means "under the pointer". */
-.kat-opt[role="option"] { position: relative; padding-left: 30px; }
+.kat-opt[aria-selected] { position: relative; padding-left: 30px; }
 .kat-opt.cur > svg:first-child { position: absolute; left: 9px; color: inherit; }
 
 /* Actions: set apart at the end of a choice list, or a menu of their own. */
@@ -1293,20 +1281,6 @@ input[type="checkbox"]:disabled {
 }
 .menu-pop { width: 232px; }
 .menu-item:has(.ic-red) { color: var(--bad); }
-.core-card {
-  padding: 6px 10px 10px;
-  margin-bottom: 5px;
-  box-shadow: 0 5px 0 -4px var(--line);
-}
-.core-card b { font-weight: 600; color: var(--text); }
-.core-card dl {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 4px 12px;
-  margin-top: 8px;
-}
-.core-card dt { color: var(--text-2); }
-.core-card dd { text-align: right; }
 .menu-item { min-height: 34px; justify-content: flex-start; }
 
 /* A choice list has one highlight, moved by the pointer and the arrow keys alike. */
@@ -1410,9 +1384,6 @@ input[type="checkbox"]:disabled {
 /* ---------- Exit transitions (visual ghosts, see lib/exitGhost.ts) ----------
    Individual translate/scale properties compose with each element's own
    positioning transform instead of replacing it. */
-@keyframes kat-fade-in {
-  from { opacity: 0; }
-}
 @keyframes kat-fade-out {
   to { opacity: 0; }
 }
@@ -1423,9 +1394,6 @@ input[type="checkbox"]:disabled {
 @keyframes kat-modal-out {
   to { opacity: 0; transform: translate(var(--from-x, 0px), var(--from-y, 8px)); }
 }
-@keyframes kat-pop-out {
-  to { opacity: 0; clip-path: inset(-48px -48px 100% -48px); }
-}
 .kat-leaving {
   pointer-events: none !important;
 }
@@ -1435,10 +1403,7 @@ input[type="checkbox"]:disabled {
 .modal-mask.kat-leaving > .modal {
   animation: kat-modal-out 220ms var(--ease) forwards;
 }
-.kat-pop.kat-leaving,
-.rule-judge-pop.kat-leaving {
-  animation: kat-pop-out 160ms var(--ease) forwards;
-}
+.rule-judge-pop.kat-leaving { animation: kat-fade-out 160ms ease-in forwards; }
 .kat-tip.kat-leaving {
   animation: kat-fade-out 90ms var(--ease) forwards;
 }
@@ -1593,7 +1558,7 @@ input[type="checkbox"]:disabled {
     outline: 1px solid ButtonText;
     outline-offset: -1px;
   }
-  .sw i {
+  .sw i, .sw.on i {
     forced-color-adjust: none;
     background: ButtonText;
   }
@@ -1636,7 +1601,6 @@ input[type="checkbox"]:disabled {
 }
 
 .rule-editor-modal,
-.url-add-modal,
 .operation-error {
   --h-modal: 380px;
 }

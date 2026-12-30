@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { yamlHighlightRanges } from '../client/yaml';
 import type { DocumentFormat } from '../client/types';
 
@@ -151,7 +151,12 @@ export const CodeWorkbench = forwardRef<
     () => lines.slice(startLine, endLine).join('\n'),
     [lines, startLine, endLine],
   );
-  const html = useMemo(() => highlightChunk(visibleSlice, format), [visibleSlice, format]);
+  // Colouring the YAML view is optional work. Until it catches up, show
+  // the exact new text in the same line boxes, never the previous document.
+  const coloured = useDeferredValue(visibleSlice, '');
+  const html = useMemo(() => format !== 'json' && coloured !== visibleSlice
+    ? esc(visibleSlice) + '\n'
+    : highlightChunk(visibleSlice, format), [coloured, visibleSlice, format]);
   const vy = startLine * CODE_LINE_HEIGHT;
 
   const lineNumbers = useMemo(() => {

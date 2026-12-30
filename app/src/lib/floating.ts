@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 
 interface AppRect {
   top: number;
@@ -65,6 +65,50 @@ export function measureDropdown(
     up,
     ...(up ? { bottom: window.innerHeight - r.top + gap } : { top: r.bottom + gap }),
   };
+}
+
+/** The menu and select use one live panel, including on a quick reversal. */
+export function usePopup<T>() {
+  const [panel, setPanel] = useState<{ value: T; closing: boolean } | null>(null);
+  const show = useCallback((value: T) => setPanel({ value, closing: false }), []);
+  const close = useCallback(() => setPanel(old => old && !old.closing ? { ...old, closing: true } : old), []);
+  const release = useCallback(() => setPanel(old => old?.closing ? null : old), []);
+  return { value: panel?.value, open: !!panel && !panel.closing, closing: !!panel?.closing, show, close, release };
+}
+
+/** Start after placement, not while measuring an upward-opening menu. Keep
+ * scroll and animation progress on the original element until it has closed. */
+export function usePopupMotion(up: boolean | undefined, closing: boolean, release: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const motion = useRef<Animation | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || up == null || window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        document.documentElement.dataset.katWindowHidden === 'true') return;
+    const clipPath = up ? 'inset(100% -48px -48px -48px)' : 'inset(-48px -48px 100% -48px)';
+    const animation = el.animate([{ opacity: 0, clipPath }, { opacity: 1, clipPath: 'inset(-48px)' }], {
+      duration: 190, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both',
+    });
+    motion.current = animation;
+    return () => { animation.cancel(); motion.current = null; };
+  }, [up]);
+  useLayoutEffect(() => {
+    const animation = motion.current;
+    if (closing && (!animation || document.hidden || document.documentElement.dataset.katWindowHidden === 'true' ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+      release();
+      return;
+    }
+    if (!animation) return;
+    if (!closing && animation.playbackRate >= 0) return;
+    animation.playbackRate = closing ? -190 / 160 : 1;
+    animation.play();
+    if (!closing) return;
+    let active = true;
+    void animation.finished.then(() => { if (active) release(); }, () => {});
+    return () => { active = false; };
+  }, [closing, release, up]);
+  return ref;
 }
 
 /** Shared dismissal listeners for portaled popups (outside mousedown, Escape refocus, resize & window blur). */

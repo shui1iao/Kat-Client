@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { core } from './ipc';
 import { errorText } from '../lib/errors';
 import { createEpochGuard } from '../lib/epochGuard';
@@ -12,6 +12,35 @@ interface SeqLogReply<T> {
   entries: T[];
   next_seq: number;
   dropped: number;
+}
+
+/** Advance the cursor and publish companion data in the same accepted batch.
+ * A pause, clear or newer read (e.g. after a DNS query) fences both replies. */
+export function createLogCursor() {
+  const epoch = createEpochGuard();
+  let instance = 0, after = 0;
+  return {
+    invalidate: epoch.bump,
+    async read<T>(
+      load: (params: { instance: number; after: number; limit: number }) => Promise<SeqLogReply<T>>,
+      extra: (() => Promise<() => void>) | undefined,
+      publish: (entries: T[], reset: boolean) => void,
+      fail: (error: unknown) => void,
+    ) {
+      const token = epoch.bump();
+      try {
+        const [reply, publishExtra] = await Promise.all([load({ instance, after, limit: 500 }), extra?.()]);
+        if (!epoch.isCurrent(token)) return;
+        const reset = instance !== reply.instance;
+        instance = reply.instance;
+        after = reply.next_seq ?? 0;
+        publishExtra?.();
+        publish(reply.entries, reset);
+      } catch (e) {
+        if (epoch.isCurrent(token)) fail(e);
+      }
+    },
+  };
 }
 
 export function useSeqLogStream<T>({
@@ -31,62 +60,49 @@ export function useSeqLogStream<T>({
   normalize: (raw: unknown) => SeqLogReply<T>;
   merge?: (old: T[], incoming: T[]) => T[];
   onReset?: () => void;
-  onPollExtra?: () => Promise<unknown>;
+  /** Stage companion data. Publish it only with the matching log batch. */
+  onPollExtra?: () => Promise<() => void>;
 }) {
   const [entries, setEntries] = useState<T[]>([]);
   const [error, setError] = useState('');
-  const [paused, setPausedState] = useState(false);
+  const [paused, setPaused] = useState(false);
 
-  const cursor = useRef(0);
-  const instance = useRef(0);
-  const streamEpoch = useRef(createEpochGuard());
-
-  const setPaused = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setPausedState((prev) => {
-      const resolved = typeof next === 'function' ? next(prev) : next;
-      if (resolved && !prev) streamEpoch.current.bump();
-      return resolved;
-    });
-  }, []);
+  const [cursor] = useState(createLogCursor);
+  const readable = useRef(false);
+  useLayoutEffect(() => {
+    readable.current = active && !paused;
+    return () => {
+      readable.current = false;
+      cursor.invalidate();
+    };
+  }, [cursor, method, active, paused]);
 
   const togglePause = useCallback(() => {
     setPaused((p) => !p);
   }, [setPaused]);
 
   const clear = useCallback(() => {
-    streamEpoch.current.bump();
+    cursor.invalidate();
     setEntries([]);
-  }, []);
+  }, [cursor]);
 
   const pullNow = useCallback(async () => {
-    const myEpoch = streamEpoch.current.capture();
-    try {
-      const [raw] = await Promise.all([
-        core<unknown>(method, {
-          instance: instance.current,
-          after: cursor.current,
-          limit: 500,
-        }),
-        onPollExtra ? onPollExtra() : Promise.resolve(null),
-      ]);
-      if (!streamEpoch.current.isCurrent(myEpoch)) return;
-      const r = normalize(raw);
-      const reset = instance.current !== r.instance;
-      instance.current = r.instance;
-      cursor.current = r.next_seq ?? 0;
-      const incoming = Array.isArray(r.entries) ? r.entries : [];
-      if (merge) {
-        setEntries((old) => merge(reset ? [] : old, incoming));
-      } else if (reset || incoming.length) {
-        setEntries((old) => [...(reset ? [] : old), ...incoming].slice(-keep));
-      }
-      if (reset) onReset?.();
-      setError('');
-    } catch (e) {
-      if (!streamEpoch.current.isCurrent(myEpoch)) return;
-      setError(errorText(e));
-    }
-  }, [method, normalize, merge, keep, onReset, onPollExtra]);
+    if (!readable.current) return;
+    await cursor.read(
+      (params) => core<unknown>(method, params).then(normalize),
+      onPollExtra,
+      (incoming, reset) => {
+        if (merge) {
+          setEntries((old) => merge(reset ? [] : old, incoming));
+        } else if (reset || incoming.length) {
+          setEntries((old) => [...(reset ? [] : old), ...incoming].slice(-keep));
+        }
+        if (reset) onReset?.();
+        setError('');
+      },
+      (e) => setError(errorText(e)),
+    );
+  }, [cursor, method, normalize, merge, keep, onReset, onPollExtra]);
 
   useWindowPoll(active && !paused, pollMs, pullNow);
 

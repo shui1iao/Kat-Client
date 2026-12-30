@@ -184,6 +184,7 @@ export function GroupIcon({
   const [src, setSrc] = useState(() => (directDataUri ? directDataUri : value ? cachedIcon(value) : ''));
   const [attempt, setAttempt] = useState(0);
   const previousRunning = useRef(running);
+  const rejectedImage = useRef('');
 
   useEffect(() => {
     let live = true;
@@ -191,12 +192,13 @@ export function GroupIcon({
     const started = running && !previousRunning.current;
     previousRunning.current = running;
 
+    if (value !== rejectedImage.current) rejectedImage.current = '';
     if (!value) {
       setSrc('');
       return;
     }
     if (validCachedImage(value)) {
-      setSrc(value);
+      setSrc(rejectedImage.current === value ? '' : value);
       return;
     }
     const cached = cachedIcon(value);
@@ -248,11 +250,16 @@ export function GroupIcon({
           src={src}
           alt=""
           onError={() => {
-            if (value && !validCachedImage(value)) {
-              forgetIcon(value);
-              failures.set(value, { at: Date.now(), running });
-            }
             setSrc('');
+            // Local bytes cannot improve on retry. Keep the semantic icon
+            // until a different source arrives; only remote URLs can refresh.
+            if (!value) return;
+            if (validCachedImage(value)) {
+              rejectedImage.current = src;
+              return;
+            }
+            forgetIcon(value);
+            failures.set(value, { at: Date.now(), running });
             setAttempt((n) => n + 1);
           }}
         />

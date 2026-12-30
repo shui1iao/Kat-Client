@@ -125,7 +125,7 @@ export const Orbit = memo(function Orbit({
           aria-expanded={picked === p.id}
           onClick={() => setShown(picked === p.id ? null : p.id)}
           onContextMenu={menu.on(p.id, regionName(p.id) ?? p.id, () => (
-            <RegionMenu c={c} region={p.id} onConnections={p.connections ? () => onConnections({ column: 2, key: p.id, label: regionName(p.id) ?? p.id }) : undefined} />
+            <RegionMenu c={c} region={p.id} onConnections={p.connections ? () => onConnections({ column: 'region', key: p.id, label: regionName(p.id) ?? p.id }) : undefined} />
           ))}
           ref={(el) => {
             if (el) labels.current.set(p.id, el);

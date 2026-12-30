@@ -3,14 +3,11 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { useNewestFirst } from '../lib/useNewestFirst';
 import { useSeqLogStream } from '../client/seqLogStream';
 import { useVirtualRows } from '../lib/virtualRows';
-import { FlowDetail } from '../components/FlowDetail';
-import { PolicyReveal } from '../components/PolicyReveal';
-import { DomainIcon } from '../components/EntityIcons';
+import { FlowEntry, useFlowEntries } from '../components/FlowEntry';
+import { FlowNumCell } from '../components/FlowCells';
 import { tip } from '../components/Tooltip';
-import { RuleEditor } from './Rules';
-import { flowRuleDraft, type FlowRuleSource } from '../client/flowRule';
-import { KState, KTag } from '../components/labels';
-import { FlowExitCell, FlowNumCell, FlowTargetCell, useNodeProtoMap } from '../components/FlowCells';
+import { KState } from '../components/labels';
+import { LogLevelFilter, LogLevelTag } from '../components/LogLevel';
 import { PageBar, PageBarFill, PauseTool, filterClass, type PageBarSlots } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { Empty, SearchInput, Segmented, Select, Swap } from '../components/ui';
@@ -18,7 +15,7 @@ import { LocalError } from '../components/Editors';
 import { Diagnostics } from '../components/Diagnostics';
 import { core } from '../client/ipc';
 import { normalizeConnLogs, normalizeConnections, normalizeKernelLogs } from '../client/normalize';
-import { clockMsStr, clockStr, showBytes } from '../client/display';
+import { clockMsStr, showBytes } from '../client/display';
 import { mergeConnectionLogs, flowLog } from '../client/logDetails';
 import type { ConnLogEntry, ConnectionsReply, KernelLogEntry } from '../client/types';
 import { type Client } from '../client/useClient';
@@ -39,14 +36,6 @@ const OUTCOME_PILLS: { value: string; label: string }[] = [
   { value: 'error', label: '失败' },
   { value: 'rejected', label: '拒绝' },
   { value: 'idle', label: '未传输' },
-];
-
-const LEVEL_PILLS: { value: string; label: string }[] = [
-  { value: 'all', label: '全部等级' },
-  { value: 'info', label: 'info' },
-  { value: 'warn', label: 'warn' },
-  { value: 'error', label: 'error' },
-  { value: 'debug', label: 'debug' },
 ];
 
 export type LogTab = 'conn' | 'kernel' | 'events';
@@ -104,17 +93,16 @@ const LOG_TABS: LogTab[] = ['conn', 'kernel', 'events'];
 const TAB_CARD: Record<LogTab, string> = { conn: 'connlog-card', kernel: 'kernel-log-card', events: 'events-card' };
 
 function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
-  const nodeProtoMap = useNodeProtoMap(c);
+  const { entryProps, editor } = useFlowEntries(c);
   const [q, setQ] = useState('');
   const [outcome, setOutcome] = useState('all');
   const [expanded, setExpanded] = useState<number | null>(null);
   const [flows, setFlows] = useState<ConnectionsReply | null>(null);
-  const [ruleFlow, setRuleFlow] = useState<FlowRuleSource | null>(null);
   const readable = c.hasHost && c.status !== null;
 
   const pollFlows = useCallback(async () => {
     const f = normalizeConnections(await core<unknown>('connections.list', { closed_limit: 500 }));
-    setFlows(f);
+    return () => setFlows(f);
   }, []);
   const onResetConn = useCallback(() => setExpanded(null), []);
   const { entries, error, paused, togglePause, clear } = useSeqLogStream<ConnLogEntry>({
@@ -172,69 +160,34 @@ function ConnLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
         filter={`${outcome}:${needle}`}
         shown={shown}
         renderItem={(raw) => {
-            const e = flowLog(raw, flows);
-            const rawChain = Array.isArray(e.chain) ? e.chain : [];
-            const chain = rawChain.map(c.label);
-            const open = expanded === e.seq;
-            return (
-              <div className={'conn-log-entry' + (open ? ' is-open' : '')} key={e.seq}>
-                <div
-                  className={'row flow-row has-time' + (open ? ' on' : '')}
-                  role="row"
-                  tabIndex={0}
-                  aria-expanded={open}
-                  aria-label={'连接日志 ' + (e.dest_host || e.host || e.target)}
-                  onClick={() => setExpanded(open ? null : e.seq)}
-                  onKeyDown={(ev) => {
-                    if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) {
-                      ev.preventDefault();
-                      setExpanded(open ? null : e.seq);
-                    }
-                  }}
-                >
-                  <time className="num muted" {...tip(e.time)}>
-                    {clockStr(e.time)}
-                  </time>
-                  <span className="flow-lead">
-                    <DomainIcon domain={e.dest_host || e.host || e.target || ''} ip={e.dest_ip} rule={e.rule} />
-                  </span>
-                  <FlowTargetCell
-                    name={e.dest_host || e.host || e.target || '—'}
-                    rule={e.rule}
-                    title={e.target}
-                    network={e.network}
-                    processName={e.process_name ?? null}
-                    processPath={e.process_path}
+          const e = flowLog(raw, flows);
+          const open = expanded === e.seq;
+          return (
+            <FlowEntry
+              key={e.seq}
+              {...entryProps}
+              kind="log"
+              entry={e}
+              open={open}
+              onToggle={() => setExpanded(open ? null : e.seq)}
+            >
+              <FlowNumCell
+                top={
+                  <KState
+                    tone={e.outcome === 'idle' ? 'muted' : e.outcome === 'ok' ? 'ok' : 'bad'}
+                    label={OUTCOME[e.outcome]}
+                    title={e.code}
                   />
-                  <FlowExitCell chain={chain} />
-                  <FlowNumCell
-                    top={
-                      <KState
-                        tone={e.outcome === 'idle' ? 'muted' : e.outcome === 'ok' ? 'ok' : 'bad'}
-                        label={OUTCOME[e.outcome]}
-                        title={e.code}
-                      />
-                    }
-                    bottom={e.up == null || e.down == null ? '—' : <span>↑{metric(showBytes(e.up))} ↓{metric(showBytes(e.down))}</span>}
-                  />
-                </div>
-                <PolicyReveal open={open}>
-                  <FlowDetail
-                    e={e}
-                    rawChain={rawChain}
-                    labelOf={c.label}
-                    nodeProtoMap={nodeProtoMap}
-                    canCreateRule={c.connected && !c.doc.saving}
-                    onCreateRule={() => setRuleFlow(e)}
-                  />
-                </PolicyReveal>
-              </div>
-            );
-          }}
+                }
+                bottom={e.up == null || e.down == null ? '—' : <span>↑{metric(showBytes(e.up))} ↓{metric(showBytes(e.down))}</span>}
+              />
+            </FlowEntry>
+          );
+        }}
         empty={!shown.length ? <Empty>{needle || outcome !== 'all' ? '没有匹配的记录' : '暂无连接日志'}</Empty> : null}
       />
 
-      {ruleFlow && <RuleEditor c={c} draft={flowRuleDraft(ruleFlow, c.source)} close={() => setRuleFlow(null)} />}
+      {editor}
     </>
   );
 }
@@ -265,7 +218,7 @@ function KernelLog({ c, slots }: { c: Client; slots: PageBarSlots | null }) {
         search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索内核日志" />}
         filters={
           <>
-            <Select ariaLabel="等级筛选" className={filterClass(level !== 'all')} value={level} onChange={setLevel} options={LEVEL_PILLS} />
+            <LogLevelFilter ariaLabel="等级筛选" value={level} onChange={setLevel} />
             <PauseTool paused={paused} onToggle={togglePause} />
           </>
         }
@@ -303,16 +256,7 @@ function KernelLogRows({ shown, filter }: { shown: KernelLogEntry[]; filter: str
             <time {...tip(e.time || '—')}>
               {clockMsStr(e.time)}
             </time>
-            <span>
-              <KTag
-                label={e.level}
-                className={'log-level is-' + e.level}
-                color={
-                  // Salience follows severity: error > warn > info > debug (quietest).
-                  e.level === 'error' ? 'var(--bad)' : e.level === 'warn' ? 'var(--warn)' : 'var(--text-3)'
-                }
-              />
-            </span>
+            <LogLevelTag level={e.level} />
             <span className="kernel-log-msg" {...tip(e.message, true)}>
               {e.message}
             </span>

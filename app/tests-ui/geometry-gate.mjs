@@ -150,7 +150,11 @@ try {
         ['overview-usage-7d', async () => { await p.getByRole('tab', { name: '用量', exact: true }).click(); await p.getByRole('tab', { name: '7 天', exact: true }).click(); }],
         ['overview-usage-policy', async () => p.getByRole('tab', { name: '策略组', exact: true }).click()],
         ['overview-check', async () => p.getByRole('tab', { name: '检测', exact: true }).click()],
-        ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP', exact: true }).click()],
+        ['overview-diag-exit', async () => {
+          await p.getByRole('button', { name: '检测服务解锁', exact: true }).waitFor();
+          await p.getByRole('button', { name: '检测出口 IP', exact: true }).click();
+          await p.locator('.exit-row').first().waitFor();
+        }],
         ['overview-flow', async () => p.getByRole('tab', { name: '流向', exact: true }).click()],
         ['connections-active', async () => p.click('[data-page="connections"]')],
         ['connections-grouped', async () => { await p.locator('.pb-filter').getByRole('button', { name: '按进程分组' }).click(); }],
@@ -461,7 +465,7 @@ try {
     await ctx.close();
   }
 
-  // --- PART 4: PolicyReveal zero hidden DOM, exitGhost rapid Escape, and 5000-rule / 2000-conn virtual scroll gate ---
+  // --- PART 4: PolicyReveal, reversible menus, rapid Escape and virtual scrolling ---
   {
     const vCtx = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: 'dark' });
     await vCtx.addInitScript(installTransport, { empty: false });
@@ -560,7 +564,24 @@ try {
     await vp.click('[data-page="connections"]');
     await vp.waitForSelector('.conn-entry');
 
-    // 4b. exitGhost rapid double-Escape (20ms interval): SelectPopover + Modal both close cleanly
+    // The stopped core has two actions. Starting it changes that menu to
+    // three actions before the closing transition necessarily finishes.
+    await vp.locator('.ss-power').click();
+    await vp.locator('.side-status[data-state=stopped]').waitFor();
+    await vp.locator('.ss-core').click();
+    const coreMenu = vp.locator('.menu-pop:not(.kat-leaving)[aria-label="内核"]');
+    await coreMenu.getByText('启动内核', { exact: true }).click();
+    await vp.locator('.side-status[data-state=running]').waitFor();
+    await vp.locator('.ss-core').click();
+    await coreMenu.getByText('重启内核', { exact: true }).waitFor();
+    assert.equal(await coreMenu.evaluate(el => {
+      const at = document.querySelector('.ss-core').getBoundingClientRect();
+      return Math.abs(at.top - el.getBoundingClientRect().bottom - 6) <= 1;
+    }), true, 'upward menu must stay aligned when action count changes');
+    await vp.keyboard.press('Escape');
+    await vp.waitForFunction(() => !document.querySelector('.menu-pop'));
+
+    // Rapid double-Escape (20ms interval): select + dialog both close cleanly.
     await vp.click('[data-page="rules"]');
     await vp.getByRole('tab', { name: /^规则 \d+$/ }).click();
     await vp.click('[data-action="add-rule"]');
@@ -577,7 +598,7 @@ try {
       () => document.querySelectorAll('[role="dialog"]:not(.kat-leaving *), [role="alertdialog"]:not(.kat-leaving *)').length,
     );
     if (activeDialogCount !== 0) {
-      failures.push(`exitGhost rapid 20ms double-Escape left active dialog count=${activeDialogCount}, expected 0`);
+      failures.push(`rapid 20ms double-Escape left active dialog count=${activeDialogCount}, expected 0`);
     }
 
     // With the same count after remount, the new element must still be observed.

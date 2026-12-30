@@ -359,6 +359,17 @@ export type SoftwareUpdateController = ReturnType<typeof useSoftwareUpdates>;
 const label = (kind: Kind | 'rollback' | 'rollback-core') =>
   kind.startsWith('rollback') ? '上次版本' : kind === 'client' ? '客户端' : '内核';
 
+function downloadProgress({ received, total }: Row) {
+  const pct = total ? Math.floor(Math.min(100, (received / total) * 100)) : null;
+  const done = showBytes(received);
+  const size = total ? showBytes(total) : null;
+  return {
+    pct,
+    valueText: size ? `${done} / ${size}` : done,
+    text: <>{metric(done)}{size ? <> / {metric(size)} · {pct}%</> : ''}</>,
+  };
+}
+
 export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
   const d = u.data;
   const rows: Row[] = d?.rows ?? [
@@ -392,9 +403,9 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
       {rows.map((r) => {
         const hasNew = !!(r.latest && r.latest !== r.current && r.offer);
         const hasNotes = !!r.notes?.trim();
-        const pct = r.total ? Math.floor(Math.min(100, (r.received / r.total) * 100)) : null;
+        const progress = downloading(r) ? downloadProgress(r) : null;
         const cancelling = r.phase === 'cancelling';
-        const showMsg = downloading(r) || Boolean(r.message);
+        const showMsg = !!progress || Boolean(r.message);
         return (
           <div className={'update-row' + (downloading(r) ? ' is-downloading' : '')} key={r.kind}>
             <div className="update-row-info">
@@ -409,14 +420,7 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
 
               {showMsg && (
                 <div className={'update-message num' + (r.phase === 'error' ? ' is-error' : '')} role={r.phase === 'error' || cancelling ? 'status' : undefined}>
-                  {r.phase === 'downloading' ? (
-                    <>
-                      正在下载 {metric(showBytes(r.received))}
-                      {r.total ? <> / {metric(showBytes(r.total))} · {pct}%</> : ''}
-                    </>
-                  ) : (
-                    r.message
-                  )}
+                  {r.phase === 'downloading' ? <>正在下载 {progress?.text}</> : r.message}
                 </div>
               )}
             </div>
@@ -442,7 +446,7 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
               )}
             </div>
 
-            {downloading(r) && (
+            {progress && (
               <div
                 className="update-progress-rail"
                 role="progressbar"
@@ -450,9 +454,9 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
                 aria-valuemin={0}
                 aria-valuemax={r.total ?? undefined}
                 aria-valuenow={r.total ? r.received : undefined}
-                aria-valuetext={r.total ? `${showBytes(r.received)} / ${showBytes(r.total)}` : showBytes(r.received)}
+                aria-valuetext={progress.valueText}
               >
-                <i style={{ width: `${pct ?? 18}%` }} />
+                <i style={{ width: `${progress.pct ?? 18}%` }} />
               </div>
             )}
           </div>
@@ -533,10 +537,7 @@ export function SoftwareUpdateLayer({ u }: { u: SoftwareUpdateController }) {
           footerLeft={
             dialogRow.phase === 'downloading' ? (
               <div className="sparkle-foot-progress num" role="progressbar" aria-label="更新下载进度">
-                <span>
-                  下载中 {metric(showBytes(dialogRow.received))}
-                  {dialogRow.total ? <> / {metric(showBytes(dialogRow.total))} · {Math.floor(Math.min(100, (dialogRow.received / dialogRow.total) * 100))}%</> : ''}
-                </span>
+                <span>下载中 {downloadProgress(dialogRow).text}</span>
               </div>
             ) : undefined
           }

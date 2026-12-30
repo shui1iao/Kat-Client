@@ -20,7 +20,7 @@ fn design_tokens() {
   let a=parts.get(3).map_or(1.0,|p|p.strip_suffix('%').map_or_else(||p.parse::<f32>().unwrap_or_else(|_|unsupported(text)),|p|p.parse::<f32>().unwrap_or_else(|_|unsupported(text))/100.0));
   [c(0),c(1),c(2),(a*255.0).round() as u8]
  };
- let colors=[("card","pop-solid"),("edge","line-2"),("line","line"),("hover","hover"),("notice","pick"),("solid","light"),("on_solid","on-accent"),("accent","accent-text"),("text","text"),("text2","text-2"),("text3","text-3"),("ok","ok"),("mid","warn"),("bad","bad"),("bad_soft","bad-soft"),("switch_off","switch-off"),("scroll","scroll")];
+ let colors=[("card","pop-solid"),("edge","line-2"),("line","line"),("hover","hover"),("notice","pick"),("solid","light"),("on_solid","on-accent"),("accent","accent-text"),("text","text"),("text2","text-2"),("text3","text-3"),("ok","latency-ok"),("mid","latency-mid"),("latency_bad","latency-bad"),("bad","bad"),("bad_soft","bad-soft"),("switch_off","switch-off"),("scroll","scroll")];
  let mut out=String::new();
  for (name,head) in [("DARK",":root[data-theme=\"dark\"] {"),("LIGHT",":root[data-theme=\"light\"] {")]{
   let b=block(head);out.push_str(&format!("pub const {name}: Palette = Palette {{\n"));

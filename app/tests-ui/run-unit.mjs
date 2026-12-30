@@ -16,6 +16,7 @@ const suite = [
   "tests-ui/mihomo.test.ts",
   "tests-ui/operations.test.ts",
   "tests-ui/overview.test.ts",
+  "tests-ui/network-checks.test.ts",
   "tests-ui/polish.test.ts",
   "tests-ui/quick-import-retention.test.ts",
   "tests-ui/r10.test.ts",
@@ -40,6 +41,8 @@ const suite = [
   "tests-ui/round2-recheck-regressions.test.ts",
   "tests-ui/features-20261128.test.ts",
   "tests-ui/flow.test.ts",
+  "tests-ui/flow-actions.test.ts",
+  "tests-ui/logDetails.test.ts",
   "tests-ui/local-changes.test.ts",
 ];
 

@@ -67,6 +67,7 @@ type fullSnapshot struct {
 	Final       string            `json:"final,omitempty"`
 	Positions   []int             `json:"-"`
 	slotRules   []json.RawMessage // immutable remote origins in full order; nil for additions
+	slotPatches map[int]int       // full slot -> accepted patch, including hidden and invalid edits
 	localSlots  map[int]int       // patch-only slot -> overlay index (addition or missing origin)
 	hiddenSlots map[int]bool
 	GeoIP       json.RawMessage `json:"geoip,omitempty"`
@@ -591,9 +592,10 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	// Only the active profile is projected into the runtime graph.
 	insert := -1
+	acceptedFinal := subscriptionManualFinal(rawObject(kernelRaw["routing"]))
 	var prior fullSnapshot
 	if old != nil && (subActive(*old) || len(old.RulePositions) > 0) {
-		prior = effectiveSubscription(old, kernelRaw)
+		prior = acceptedSubscription(old, kernelRaw)
 	}
 	if old != nil && subActive(*old) {
 		snap := prior
@@ -1201,13 +1203,18 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	preview.Text = text
 	preview.Format = base.format
 	final := "保留原终局"
+	finalChanged := false
 	if subActive(sub) {
 		if len(effective.Positions) > 0 && len(effective.Rules) > 0 {
 			insert = effective.Positions[0]
 		}
 		preview.Changes = append(preview.Changes, fmt.Sprintf("规则插入位置 %d；其它 %d 条规则保持原顺序", insert+1, len(rules)-len(effective.Rules)))
-		if f.Final != "" {
-			final = prevFinal + " → " + f.Final
+		// Compare the two saved routing projections, not the manual baseline
+		// and remote MATCH. An unchanged MATCH can lose or regain an override.
+		nextFinal := subscriptionManualFinal(rawObject(kernelRaw["routing"]))
+		finalChanged = acceptedFinal != nextFinal
+		if finalChanged || f.Final != "" {
+			final = acceptedFinal + " → " + nextFinal
 		}
 	} else {
 		preview.Changes = append(preview.Changes, fmt.Sprintf("非活动订阅；当前 %d 条规则保持原顺序", len(rules)))
@@ -1233,7 +1240,7 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 			preview.Changes = append(preview.Changes, "无法确认组内手动选择的成员仍可用，接纳后可能改用其它成员："+choice.name)
 		}
 	}
-	preview.NeedsConfirmation = old == nil || selectionChanged
+	preview.NeedsConfirmation = old == nil || selectionChanged || finalChanged
 	// Count manual rows after detaching the old projection, before hidden
 	// remote rows can cancel them out of a simple length comparison.
 	if rulesChanged && (hasManual || len(rules) > len(sub.Snapshot.Rules)) {

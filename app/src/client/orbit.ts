@@ -1,5 +1,6 @@
 import type { GlobePin } from '../lib/globe';
 import { regionOf } from '../lib/region';
+import { activeMultiplicity } from './flow';
 import type { Client } from './useClient';
 
 interface OrbitPin extends GlobePin {
@@ -28,8 +29,9 @@ export function orbitPins(c: Client): OrbitPin[] {
       node.rate += speed;
       total += speed;
     } else node.complete = false;
-    node.connections++;
-    count++;
+    const members = activeMultiplicity(x);
+    node.connections += members;
+    count += members;
     exits.set(exit, node);
   }
 

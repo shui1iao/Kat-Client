@@ -101,12 +101,7 @@ function KernelCard({ c }: { c: Client }) {
         <button
           type="button"
           className="btn sm"
-          disabled={!c.hasHost || c.busy.has('workspace')}
-          onClick={() =>
-            void c.run('workspace', async () => {
-              await host<{ opened: boolean }>('workspace_open');
-            })
-          }
+          {...c.workspaceAction}
         >
           <Icon name="folder" size={13} />
           打开配置目录

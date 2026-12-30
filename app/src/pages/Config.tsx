@@ -327,12 +327,7 @@ export function Config({ c }: { c: Client }) {
               </MenuItem>
               <MenuItem
                 icon="folder"
-                disabled={!c.hasHost || c.busy.has('workspace')}
-                onClick={() =>
-                  void c.run('workspace', async () => {
-                    await host<{ opened: boolean }>('workspace_open');
-                  })
-                }
+                {...c.workspaceAction}
               >
                 打开配置目录
               </MenuItem>

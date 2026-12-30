@@ -1,6 +1,6 @@
 import { Component, createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { measureDropdown, useDismissablePopup } from '../lib/floating';
+import { measureDropdown, useDismissablePopup, usePopup, usePopupMotion } from '../lib/floating';
 import { Icon, type IconName } from './Icon';
 import type { DisplaySort } from '../client/settings';
 import { tip } from './Tooltip';
@@ -700,11 +700,10 @@ export function Select<T extends string = string>({
 }) {
   const listId = useId();
   const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
+  const { open, value: pos, show, close: dismiss, closing, release } = usePopup<NonNullable<ReturnType<typeof measureDropdown>>>();
+  const popRef = usePopupMotion(pos?.up, closing, release);
   // Kept by value: a live list may reorder or drop items while it is open.
   const [activeValue, setActiveValue] = useState<T | undefined>();
-  const [pos, setPos] = useState<ReturnType<typeof measureDropdown>>(null);
 
   const selectedIndex = options.findIndex((o) => o.value === value);
   const active = open ? options.findIndex((o) => o.value === activeValue) : -1;
@@ -714,25 +713,24 @@ export function Select<T extends string = string>({
   const selectedLabel = selected ? selected.label + (selectedHint ? ` · ${selectedHint}` : '') : placeholder || (options[0]?.label ?? '');
 
   const close = useCallback((refocus = false) => {
-    setOpen(false);
+    dismiss();
     if (refocus && btnRef.current?.isConnected) {
       btnRef.current.focus({ preventScroll: true });
     }
-  }, []);
+  }, [dismiss]);
 
   const openMenu = useCallback(() => {
     const el = btnRef.current;
     if (!el || disabled || !options.length) return;
     const measured = measureDropdown(el, { gap: 5, margin: 10, minBelow: 180, minMaxH: 112, capMaxH: 296, minWidth: options.some((o) => o.hint) ? 264 : beside ? 148 : 168, beside });
     if (!measured) return;
-    setPos(measured);
+    show(measured);
     setActive(selectedIndex >= 0 ? selectedIndex : Math.max(0, options.findIndex((o) => !o.disabled)));
-    setOpen(true);
-  }, [disabled, options, selectedIndex, beside]);
+  }, [disabled, options, selectedIndex, beside, show]);
 
   useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
+    if (disabled) dismiss();
+  }, [disabled, dismiss]);
 
   useDismissablePopup(open, btnRef, popRef, () => close(false));
 
@@ -749,7 +747,7 @@ export function Select<T extends string = string>({
   useLayoutEffect(() => {
     if (!open) return;
     if (!btnRef.current?.isConnected) {
-      setOpen(false);
+      dismiss();
       return;
     }
     popRef.current?.querySelector<HTMLElement>('.kat-opt.active')?.scrollIntoView({ block: 'nearest' });
@@ -867,12 +865,14 @@ export function Select<T extends string = string>({
       >
         {trigger ?? <span className="kat-select-label">{selectedLabel}</span>}
       </button>
-      {open && pos && createPortal(
+      {pos && createPortal(
         <div
           ref={popRef}
+          inert={closing}
+          aria-hidden={closing || undefined}
           id={listId}
-          className={'kat-pop' + (pos.up ? ' up' : '')}
-          role="listbox"
+          className={'kat-pop' + (closing ? ' kat-leaving' : '')}
+          role={closing ? undefined : 'listbox'}
           aria-label={ariaLabel}
           style={{
             left: pos.left,

@@ -105,7 +105,7 @@ func diagnosticHTTP(s *kernel.Server, port int, group string) (*http.Client, *ht
 	if e != nil {
 		return nil, nil, nil, e
 	}
-	tr := &http.Transport{Proxy: nil, DialContext: dial.(proxy.ContextDialer).DialContext, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: 8 * time.Second}
+	tr := &http.Transport{Proxy: nil, DialContext: dial.(proxy.ContextDialer).DialContext, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10, ResponseHeaderTimeout: diagnosticItemBudget}
 	return &http.Client{Transport: tr, CheckRedirect: clientdiag.Redirect}, tr, forward, nil
 }
 func fetchDiagnostic(client *http.Client) clientdiag.Fetch {
@@ -145,31 +145,39 @@ func fetchDiagnosticLimit(client *http.Client, limit int) clientdiag.Fetch {
 		return page, nil
 	}
 }
+
+const (
+	diagnosticWorkers    = 4
+	diagnosticItemBudget = 8 * time.Second
+	exitBatchBudget      = ((kernel.MaxGroups+diagnosticWorkers-1)/diagnosticWorkers)*diagnosticItemBudget + 9*time.Second
+)
+
+// Use each referenced strategy once, in first-match order. A nested member is
+// not itself an entry point unless another rule or Final targets it directly.
 func primaryDiagnosticGroups(c kernel.Config) []string {
-	groups := map[string]bool{}
-	for _, g := range c.Groups {
-		groups[g.Name] = true
+	remaining := make(map[string]bool, len(c.Groups))
+	for i := range c.Groups {
+		remaining[c.Groups[i].Name] = true
 	}
-	out := []string{}
-	add := func(n string) {
-		if groups[n] && len(out) < 5 {
-			for _, v := range out {
-				if v == n {
-					return
-				}
-			}
-			out = append(out, n)
+	out := make([]string, 0, len(c.Groups))
+	add := func(name string) {
+		if remaining[name] {
+			out = append(out, name)
+			delete(remaining, name)
 		}
 	}
 	if c.Routing != nil {
-		for _, r := range c.Routing.Rules {
-			add(r.Outbound)
+		for i := range c.Routing.Rules {
+			add(c.Routing.Rules[i].Outbound)
 		}
 		add(c.Routing.Final)
 	}
 	return out
 }
+
 func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any, *Error) {
+	// Preserve legacy case-insensitive, read-only queries. A request that
+	// performs I/O (or asks for the origin) must use exact protocol keys.
 	var p struct {
 		Kind string   `json:"kind"`
 		Run  bool     `json:"run"`
@@ -177,6 +185,15 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 	}
 	if e := decodeParams(raw, &p); e != nil {
 		return nil, e
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || uniqueJSONKeys(raw, true) != nil {
+		return nil, fail("invalid_params", "params", "Expected unambiguous diagnostic parameters")
+	}
+	for k, v := range fields {
+		if string(v) == "null" || ((p.Run || p.Kind == "origin") && k != "kind" && k != "run" && k != "urls") {
+			return nil, fail("invalid_params", "params", "Invalid diagnostic parameter")
+		}
 	}
 	if p.Kind != "unlock" && p.Kind != "connectivity" && p.Kind != "exit" && p.Kind != "origin" {
 		return nil, fail("invalid_params", "params.kind", "Expected unlock, connectivity, exit or origin")
@@ -190,16 +207,8 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 		}
 	}
 	if p.Kind == "origin" {
-		// Struct decoding folds key case. Do not let e.g. Run:true override
-		// run:false, or accept a caller-supplied destination for this lookup.
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
-			return nil, fail("invalid_params", "params", "Invalid origin parameters")
-		}
-		for k, v := range fields {
-			if k != "kind" && (k != "run" || string(v) == "null") {
-				return nil, fail("invalid_params", "params", "Expected origin kind and optional run boolean")
-			}
+		if p.URLs != nil {
+			return nil, fail("invalid_params", "params", "Expected origin kind and optional run boolean")
 		}
 		if !p.Run {
 			return (*originLocation)(nil), nil // explicit result:null, never consult the diagnostic cache
@@ -236,7 +245,14 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 		h.mu.Unlock()
 		return nil, fail("not_running", "runtime", "Core is stopped")
 	}
-	groups := primaryDiagnosticGroups(h.doc.config)
+	var groups []string
+	if p.Kind == "exit" {
+		// Global and direct modes replace the runtime routing table, not
+		// the accepted rules whose entry points the user asked to test.
+		cfg := h.doc.config
+		cfg.Routing = h.doc.ruleRouting
+		groups = primaryDiagnosticGroups(cfg)
+	}
 	h.manualWG.Add(1)
 	h.mu.Unlock()
 	defer h.manualWG.Done()
@@ -261,22 +277,26 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 			jobs = append(jobs, diagnosticRow{Name: u, URL: u})
 		}
 	case "exit":
-		for _, g := range groups {
-			jobs = append(jobs, diagnosticRow{Name: g, Group: g, URL: "https://www.cloudflare.com/cdn-cgi/trace"})
+		jobs = make([]diagnosticRow, len(groups))
+		for i, g := range groups {
+			jobs[i] = diagnosticRow{Name: g, Group: g, URL: "https://www.cloudflare.com/cdn-cgi/trace"}
 		}
 	}
 	// One host-wide batch; four workers shared by all kinds. The eight-second
 	// budget begins on dispatch, includes redirects/body and all service endpoints.
 	indices := make(chan int)
 	var wg sync.WaitGroup
-	for range min(4, len(jobs)) {
+	for range min(diagnosticWorkers, len(jobs)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := range indices {
+				if ctx.Err() != nil {
+					return
+				}
 				r := jobs[i]
 				start := time.Now()
-				item, c := context.WithTimeout(ctx, 8*time.Second)
+				item, c := context.WithTimeout(ctx, diagnosticItemBudget)
 				client, tr, forward, e := diagnosticHTTP(s, port, r.Group)
 				if e != nil {
 					r.Verdict = clientdiag.Verdict{Result: "failed", Reason: "本地入口不可用"}
@@ -295,14 +315,11 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 						if err != nil {
 							r.Verdict = clientdiag.Verdict{Result: "failed", Reason: diagnosticFailure(err)}
 						} else {
-							r.HTTP = page.Status
 							r.Result = "ok"
 							if p.Kind == "exit" {
 								ip, region, err := clientdiag.Trace(page.Body)
 								if err != nil || page.Status != 200 {
 									r.Verdict = clientdiag.Verdict{Result: "failed", Reason: "Cloudflare trace 响应无法识别"}
-								} else if parsed, e := netip.ParseAddr(ip); e != nil || !parsed.IsGlobalUnicast() {
-									r.Verdict = clientdiag.Verdict{Result: "failed", Reason: "出口 IP 无效"}
 								} else {
 									r.IP, r.Region = ip, region
 								}
@@ -330,6 +347,9 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 					}
 				}
 				c()
+				if r.Result == "failed" {
+					r.IP = ""
+				}
 				r.Duration = time.Since(start).Milliseconds()
 				if r.Chain == nil {
 					r.Chain = []string{}
@@ -338,8 +358,13 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 			}
 		}()
 	}
+dispatch:
 	for i := range jobs {
-		indices <- i
+		select {
+		case indices <- i:
+		case <-ctx.Done():
+			break dispatch
+		}
 	}
 	close(indices)
 	wg.Wait()
@@ -348,15 +373,17 @@ func (h *Host) diagnosticsNetwork(ctx context.Context, raw json.RawMessage) (any
 	}
 	reply := &diagnosticReply{At: time.Now(), Items: jobs}
 	h.diagCacheMu.Lock()
+	defer h.diagCacheMu.Unlock()
+	if ctx.Err() != nil || epoch.Err() != nil {
+		return nil, requestCanceled()
+	}
+	if err := h.saveDiagnosticCache(p.Kind, reply); err != nil {
+		return nil, fail("diagnostic_cache_failed", "", "检测结果保存失败，已保留上次结果")
+	}
 	if h.diagCache == nil {
 		h.diagCache = map[string]*diagnosticReply{}
 	}
-	if err := h.saveDiagnosticCache(p.Kind, reply); err != nil {
-		h.diagCacheMu.Unlock()
-		return nil, fail("diagnostic_cache_failed", "", "检测结果保存失败，已保留上次结果")
-	}
 	h.diagCache[p.Kind] = reply
-	h.diagCacheMu.Unlock()
 	return reply, nil
 }
 func diagnosticFailure(e error) string { return clientdiag.FailureReason(e) }
@@ -388,7 +415,11 @@ func (h *Host) readDiagnosticCache(kind string) *diagnosticReply {
 	var r diagnosticReply
 	decoder := json.NewDecoder(io.LimitReader(f, (1<<20)+1))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&r) != nil || r.At.IsZero() || len(r.Items) > 21 {
+	limit := 21
+	if kind == "exit" {
+		limit = kernel.MaxGroups
+	}
+	if decoder.Decode(&r) != nil || r.At.IsZero() || len(r.Items) > limit || decoder.Decode(new(any)) != io.EOF {
 		return nil
 	}
 	r = *visibleDiagnosticCache(kind, &r)

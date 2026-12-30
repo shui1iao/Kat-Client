@@ -27,7 +27,8 @@ export interface GlobeState {
 
 type Vec = [number, number, number];
 type Camera = { x: number; y: number; r: number };
-type LabelBox = { x: number; y: number; w: number; h: number; dy: number; shift?: Animation };
+type LabelBox = { x: number; y: number; w: number; h: number };
+type LabelState = { x: number; y: number; slotY: number; open: boolean; shift?: Animation; dx?: number; dy?: number };
 type Rotation = { lon: number; sinLon: number; cosLon: number; sinLat: number; cosLat: number };
 
 const RAD = Math.PI / 180;
@@ -36,11 +37,10 @@ const LON = 108;
 const LAT = 19;
 /** The origin sits a little above the middle of the planet. */
 const TILT = 12;
-const ZOOM_MAX = 1.35;
+const ZOOM_MAX = 2;
 /** Left alone this long, a turned planet drifts back. */
 const IDLE_MS = 5000;
 const GROW = 0.9;
-const FRAME_MS = 1000 / 30;
 const ARC_STEPS = 72;
 /** Points of the whole sphere; the sea keeps every seventh. */
 const POINTS = 13000;
@@ -59,7 +59,7 @@ void main(){
  vec3 k=mix(${glsl(INK.light.land)},${glsl(INK.dark.land)},dk);
  float al=mix(.09,.84,f)*land+(1.-land)*mix(.03,.18,f);al=mix(al,land*mix(.16,.22,dk),back);
  // The sidebar and the readings stay on clear ground.
- al=clamp(al,0.,1.)*smoothstep(quiet-60.,quiet+60.,at.x);
+ al=clamp(al,0.,1.)*smoothstep(quiet-6.,quiet+40.,at.x);
  gl_PointSize=dpr*pow(c.z/230.,.8)*mix(1.2,2.9,f)*mix(.62,1.,land);col=vec4(k*al,al);}`;
 const FRAGMENT = 'precision mediump float;varying vec4 col;void main(){gl_FragColor=col*(1.-smoothstep(.36,.5,length(gl_PointCoord-.5)));}';
 
@@ -93,11 +93,11 @@ function toVec(lat: number, lon: number): Vec {
 }
 
 /** Great-circle route lifted off the surface in proportion to its length. */
-function route(path: string, a: Vec, b: Vec) {
+function arc(a: Vec, b: Vec) {
   const w = Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
   const s = Math.sin(w);
   const lift = Math.max(0.035, w * 0.17);
-  const points = Array.from({ length: ARC_STEPS + 1 }, (_, i): Vec => {
+  return Array.from({ length: ARC_STEPS + 1 }, (_, i): Vec => {
     // Exact endpoints double as node and label anchors. Bake altitude into the arc.
     if (i === ARC_STEPS) return b;
     if (!i || w < 1e-7) return a;
@@ -107,38 +107,28 @@ function route(path: string, a: Vec, b: Vec) {
     const q = Math.sin(t * w) * scale;
     return [a[0] * p + b[0] * q, a[1] * p + b[1] * q, a[2] * p + b[2] * q];
   });
+}
+
+function route(path: string, a: Vec, b: Vec, idle: boolean) {
+  // An unused region needs only the two endpoints for picking and drawing.
+  const points = idle ? [a, b] : arc(a, b);
   const projected = points.map((): Vec => [0, 0, 0]);
   const seen = new Uint8Array(points.length);
   return { path, points, projected, seen, valid: false, horizon: -1, grown: 0 };
 }
 
-// Keep the first fitting slot on equal distances, as in the stable sort,
-// without building and sorting a new list on every collision in every frame.
-function nearestLabelY(neighbours: LabelBox[], y: number, h: number, fits: (v: number) => boolean) {
-  let best: number | undefined;
-  let distance = Infinity;
-  for (const b of neighbours) {
-    for (let side = 0; side < 2; side++) {
-      const v = side === 0 ? b.y + b.h + 4 : b.y - h - 4;
-      const gap = Math.abs(v - y);
-      if (gap < distance && fits(v)) {
-        best = v;
-        distance = gap;
-      }
-    }
-  }
-  return best;
-}
-
-/** Under the title bar and beside the readings, sinking behind the card. Mirrors .hero in pages.css. */
+/** Under the title bar and beside the readings, sinking behind the card. Keep the current right-hand layout while zooming. */
 const TITLE = 52;
-const HERO = 306;
-/** Right end of the readings, measured from the panel area. */
-const READINGS = 420;
+// Same height as .hero; give labels the full space above the lower panel.
+const heroHeight = (height: number) => 306 + Math.max(0, Math.min(80, height * 0.375 - 225));
+/** Right edge of the curve plus the gap reserved for labels and dots. */
+const readingsWidth = (span: number) => Math.max(400, Math.min(660, span * 0.48)) + 20;
 function cameraFor({ left }: GlobeState, w: number): Camera {
   const span = w - left;
   const r = Math.max(140, Math.min(206, (span - 400) / 2.1));
-  return { x: w - Math.max(r * 1.34, span * 0.31), y: TITLE + 216, r };
+  // Leave the rim inside the window, even with the sidebar expanded at minimum width.
+  const inset = Math.max(r + 8, Math.max(r * 1.34, span * 0.31) - 60);
+  return { x: w - inset, y: TITLE + 216, r };
 }
 
 /** Magnifies around the open middle of the window, so what is being looked at stays put. */
@@ -257,7 +247,7 @@ class Planet {
       const depth = points[i + 1] * rot.sinLat + z * rot.cosLat;
       if (depth < 0.02) continue;
       const px = cam.x + x * cam.r, py = cam.y - (points[i + 1] * rot.cosLat - z * rot.sinLat) * cam.r;
-      const clear = Math.max(0, Math.min(1, (px - quiet + 60) / 120));
+      const clear = Math.max(0, Math.min(1, (px - quiet + 6) / 46));
       g.globalAlpha = (points[i + 3] ? 0.7 : 0.14) * Math.min(1, 0.2 + depth * 1.6) * clear;
       g.fillRect(px, py, size, size);
     }
@@ -277,6 +267,11 @@ export class Globe {
   private w = 0;
   private h = 0;
   private dpr = 1;
+  // Keep projection and hit testing in window coordinates. Only allocate the
+  // canvas pixels to the right of the graph, including a small fade margin.
+  private drawLeft = 0;
+  private drawWidth = 0;
+  private drawHeight = 0;
   private cam: Camera | null = null;
   private light: number;
   private base0: Camera | null = null;
@@ -296,9 +291,8 @@ export class Globe {
   /** Regions whose route has been laid once; coming back to one simply shows it. */
   private laid = new Set<string>();
   private interactive = false;
-  private labels = new WeakMap<HTMLElement, LabelBox>();
+  private labels = new WeakMap<HTMLElement, LabelState>();
   private fast = false;
-  private settling = false;
   private routes = new Map<string, ReturnType<typeof route>>();
   private raf = 0;
   private last = 0;
@@ -330,7 +324,7 @@ export class Globe {
     }
     this.planet = new Planet(base, land, () => this.invalidate());
     this.observer = new ResizeObserver(() => this.resize());
-    this.observer.observe(base);
+    this.observer.observe(base.parentElement!);
     const { signal } = this.abort;
     this.suspend();
     base.addEventListener('webglcontextlost', (e) => {
@@ -371,8 +365,11 @@ export class Globe {
       this.drag = null;
       if (!d) return;
       if (e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
-      if (d.travel < 4) this.onTap(this.pinAt(e), e.clientX, e.clientY);
       this.hold();
+      if (e.type === 'pointerup' && d.travel < 4) {
+        this.vLon = this.vLat = 0;
+        this.onTap(this.pinAt(e), e.clientX, e.clientY);
+      }
     };
     fx.addEventListener('pointerup', release, { signal });
     fx.addEventListener('pointercancel', release, { signal });
@@ -394,11 +391,11 @@ export class Globe {
   }
 
   private pinAt(e: MouseEvent): string | null {
-    const box = this.fx.getBoundingClientRect();
+    const box = this.fx.parentElement!.getBoundingClientRect();
     let best: string | null = null;
     let near = 13;
     for (const pin of this.interactive ? this.state.pins : []) {
-      const at = this.routes.get(pin.id)?.projected[ARC_STEPS];
+      const at = this.routes.get(pin.id)?.projected.at(-1);
       if (!at || at[2] < 0.02) continue;
       const far = Math.hypot(e.clientX - box.left - at[0], e.clientY - box.top - at[1]);
       if (far < near) [best, near] = [pin.id, far];
@@ -440,19 +437,20 @@ export class Globe {
     if (next.animated !== prev.animated) this.syncMotion();
     const viewChanged = next.left !== prev.left || next.light !== prev.light;
     const homeChanged = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon || !!next.home.city !== !!prev.home.city;
+    if (next.left !== prev.left) this.resize();
     if (!this.interactive) {
       // The still picture is aimed too.
-      if (viewChanged || homeChanged) this.invalidate();
+      if (viewChanged || homeChanged || next.focus !== prev.focus) this.invalidate();
       return;
     }
     const moved = homeChanged || next.pins.length !== prev.pins.length || next.pins.some((p, i) => {
       const old = prev.pins[i];
-      return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon;
+      return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon || p.idle !== old.idle;
     });
     if (moved) this.plot();
-    if (homeChanged) this.rest();
+    if (homeChanged || next.focus !== prev.focus) this.rest();
     else if (viewChanged) this.invalidate();
-    else if (moved || next.focus !== prev.focus || next.pins.some((p, i) => p.weight !== prev.pins[i].weight || p.idle !== prev.pins[i].idle)) {
+    else if (moved || next.pins.some((p, i) => p.weight !== prev.pins[i].weight)) {
       this.stale = true;
       this.schedule();
     }
@@ -498,7 +496,7 @@ export class Globe {
     return !this.state.animated || this.reduced.matches;
   }
 
-  /** Back to the origin. */
+  /** Return to the current route, or to the origin after closing its card. */
   private rest() {
     window.clearTimeout(this.idle);
     this.free = false;
@@ -506,46 +504,74 @@ export class Globe {
     this.invalidate();
   }
 
-  /** The view answers to the origin and to the hand only: opening a label or changing nodes never turns it. */
+  /** Frame both endpoints as in v0.3.21. Preserve the new resting view and
+   * tilt: the visible part of the globe is now beside the rate plot. */
   private aim(): { lon: number; lat: number; zoom: number } {
-    const { home } = this.state;
-    return home.city ? { lon: home.lon + 12, lat: Math.max(-80, Math.min(75, home.lat - TILT)), zoom: 1 } : { lon: LON, lat: LAT, zoom: 1 };
+    const { home, focus, pins } = this.state;
+    const pin = focus && pins.find(p => p.id === focus);
+    if (!pin) return home.city ? { lon: home.lon + 12, lat: Math.max(-80, Math.min(75, home.lat - TILT)), zoom: 1 } : { lon: LON, lat: LAT, zoom: 1 };
+    const a = toVec(home.lat, home.lon), b = toVec(pin.lat, pin.lon);
+    const x = a[0] + b[0], y = a[1] + b[1], z = a[2] + b[2];
+    const length = Math.hypot(x, y, z);
+    if (length < 1e-6) return { lon: pin.lon, lat: pin.lat - TILT, zoom: 1 };
+    const gap = 2 * Math.acos(Math.min(1, length / 2));
+    return {
+      lon: Math.atan2(x, z) / RAD,
+      lat: Math.max(-80, Math.min(75, Math.asin(y / length) / RAD - TILT + gap * 2)),
+      zoom: Math.max(1, Math.min(1.65, 1.75 - gap * 0.55)),
+    };
   }
 
   private plot() {
     const { home, pins } = this.state;
+    const present = new Set(pins.map(pin => pin.id));
     for (const id of this.routes.keys()) {
-      if (!pins.some((pin) => pin.id === id)) {
+      if (!present.has(id)) {
         this.routes.delete(id);
         this.born.delete(id);
       }
     }
     const origin = toVec(home.lat, home.lon);
     this.stale = true;
-    pins.forEach((p, i) => {
-      const path = `${home.lat},${home.lon}:${p.lat},${p.lon}`;
+    let stagger = 0;
+    pins.forEach((p) => {
+      const path = `${home.lat},${home.lon}:${p.lat},${p.lon}:${p.idle}`;
       if (this.routes.get(p.id)?.path === path) return;
-      this.routes.set(p.id, route(path, origin, toVec(p.lat, p.lon)));
+      this.routes.set(p.id, route(path, origin, toVec(p.lat, p.lon), p.idle));
+      if (p.idle) {
+        this.born.delete(p.id);
+        return;
+      }
       if (this.laid.has(p.id)) return;
       this.laid.add(p.id);
-      this.born.set(p.id, this.life + i * 0.07);
+      this.born.set(p.id, this.life + stagger++ * 0.07);
     });
   }
 
   private resize() {
-    const w = this.base.clientWidth;
-    const h = this.base.clientHeight;
+    const root = this.base.parentElement!;
+    const w = root.clientWidth, h = root.clientHeight;
     const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    if (!w || !h || (w === this.w && h === this.h && dpr === this.dpr)) return;
+    const left = Math.floor(this.state.left + readingsWidth(w - this.state.left) - 8);
+    if (w <= left || !h || (w === this.w && h === this.h && dpr === this.dpr && left === this.drawLeft)) return;
+    const resized = w !== this.w || h !== this.h;
     this.w = w;
     this.h = h;
     this.dpr = dpr;
-    for (const canvas of [this.base, this.fx]) {
-      canvas.width = Math.round(w * this.dpr);
-      canvas.height = Math.round(h * this.dpr);
+    this.drawLeft = left;
+    this.drawWidth = w - left;
+    // The data panel starts here. Do not redraw a full blurred backing store below it.
+    this.drawHeight = Math.min(h, Math.ceil(TITLE + heroHeight(h)));
+    for (const canvas of [this.base, this.fx, this.fallback]) {
+      canvas.style.left = `${left}px`;
+      canvas.style.width = `${this.drawWidth}px`;
+      canvas.style.height = `${this.drawHeight}px`;
+      if (canvas !== this.fallback) {
+        canvas.width = Math.round(this.drawWidth * dpr);
+        canvas.height = Math.round(this.drawHeight * dpr);
+      }
     }
-    // A resized window re-anchors at once; only page changes glide.
-    this.base0 = cameraFor(this.state, w);
+    if (resized || !this.base0) this.base0 = cameraFor(this.state, w);
     this.cam = magnify(this.base0, this.zoom);
     this.invalidate();
   }
@@ -563,7 +589,7 @@ export class Globe {
     this.raf = 0;
     if (!this.cam || !this.w) return;
     const { rot, still } = this;
-    const quiet = this.state.left + READINGS;
+    const quiet = this.state.left + readingsWidth(this.w - this.state.left);
     const aimed = () => {
       rot.lon = this.lon * RAD;
       rot.sinLon = Math.sin(rot.lon);
@@ -575,14 +601,12 @@ export class Globe {
       if (this.interactive) this.suspend();
       ({ lon: this.lon, lat: this.lat } = this.aim());
       aimed();
-      this.planet.drawStatic(this.fallback, cameraFor(this.state, this.w), rot, this.state.light, this.dpr, this.w, this.h, quiet);
+      const cam = cameraFor(this.state, this.w);
+      cam.x -= this.drawLeft;
+      this.planet.drawStatic(this.fallback, cam, rot, this.state.light, this.dpr, this.drawWidth, this.drawHeight, quiet - this.drawLeft);
       return;
     }
-    // Growing routes run at 30 fps; the camera follows the display.
-    if (!still && !this.settling && !this.dirty && !this.fast && now - this.last < FRAME_MS - 2) {
-      this.schedule();
-      return;
-    }
+    // A finite route reveal runs on the display clock, just like pan and zoom.
     // A new route starts at home even after a long gap with no frames.
     const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
@@ -597,7 +621,7 @@ export class Globe {
       for (const line of this.routes.values()) line.valid = false;
       let rendered = false;
       try {
-        rendered = this.planet.draw(this.cam, rot, this.light, this.dpr, this.w, this.h, quiet);
+        rendered = this.planet.draw({ ...this.cam, x: this.cam.x - this.drawLeft }, rot, this.light, this.dpr, this.drawWidth, this.drawHeight, quiet - this.drawLeft);
       } catch {
         // A driver can fail the first draw even after a successful link.
       }
@@ -617,14 +641,14 @@ export class Globe {
     }
     this.dirty = false;
     this.fast = !still && moving;
-    const redraw = turned || this.stale || this.settling || this.born.size > 0;
+    const redraw = turned || this.stale || this.born.size > 0;
     for (const [id, start] of this.born) {
       if (!still && this.life < start + GROW) continue;
       this.born.delete(id);
     }
     this.stale = false;
-    if (redraw) this.settling = this.drawRoutes(still);
-    if (!still && (moving || this.settling || this.born.size)) this.schedule();
+    if (redraw) this.drawRoutes(still);
+    if (!still && (moving || this.born.size)) this.schedule();
     else this.last = 0;
   };
 
@@ -682,11 +706,14 @@ export class Globe {
       this.vLon = this.vLat = 0;
       return !settled && still;
     }
-    // A slightly under-damped spring: arrives with a breath of overshoot.
-    this.vLon += (gapLon * 22 - this.vLon * 8) * dt;
-    this.vLat += (gapLat * 22 - this.vLat * 8) * dt;
-    this.lon += this.vLon * dt;
-    this.lat += this.vLat * dt;
+    // Integrate the same spring as 0.3.21 analytically: a delayed frame
+    // must not cause a disproportionately large step in the next one.
+    const omega = Math.sqrt(6), decay = Math.exp(-4 * dt);
+    const c = Math.cos(omega * dt) * decay, s = Math.sin(omega * dt) * decay / omega;
+    this.lon += gapLon * (1 - c - 4 * s) + this.vLon * s;
+    this.lat += gapLat * (1 - c - 4 * s) + this.vLat * s;
+    this.vLon = this.vLon * (c - 4 * s) + gapLon * 22 * s;
+    this.vLat = this.vLat * (c - 4 * s) + gapLat * 22 * s;
     return true;
   }
 
@@ -712,20 +739,20 @@ export class Globe {
     g.fill();
   }
 
-  private drawRoutes(still: boolean): boolean {
+  private drawRoutes(still: boolean) {
     const g = this.ctx;
-    if (!g) return false;
+    if (!g) return;
     const { pins } = this.state;
     // No need to clear a hidden full-DPR canvas on each backdrop frame.
     if (!pins.length) {
       if (this.fx.style.opacity !== '0') this.fx.style.opacity = '0';
-      return false;
+      return;
     }
     if (this.fx.style.opacity) this.fx.style.opacity = '';
     const light = this.light > 0.5;
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    g.setTransform(this.dpr, 0, 0, this.dpr, -this.drawLeft * this.dpr, 0);
     g.globalAlpha = 1;
-    g.clearRect(0, 0, this.w, this.h);
+    g.clearRect(this.drawLeft, 0, this.drawWidth, this.drawHeight);
     g.lineCap = 'round';
     g.lineJoin = 'round';
     g.globalCompositeOperation = light ? 'source-over' : 'lighter';
@@ -733,86 +760,90 @@ export class Globe {
     this.drawNode(this.routes.get(pins[0].id)!.projected[0], INK[light ? 'light' : 'dark'].route, 3.6, light);
     for (const pin of pins) {
       if (!this.born.has(pin.id)) {
-        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], INK[light ? 'light' : 'dark'].route, 3, light, pin.idle && pin.id !== this.state.focus);
+        this.drawNode(this.routes.get(pin.id)!.projected.at(-1)!, INK[light ? 'light' : 'dark'].route, 3, light, pin.idle && pin.id !== this.state.focus);
       }
     }
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
-    return this.placeLabels(still);
+    this.placeLabels(still);
   }
 
-  private placeLabels(still: boolean): boolean {
+  private placeLabels(still: boolean) {
     const { pins, focus, left } = this.state;
-    let settling = false;
-    // Below the window keys, above the card, beside the readings.
-    const top = 40, right = this.w - 14, bottom = Math.min(this.h, TITLE + HERO) - 6;
-    const taken: LabelBox[] = [{ x: left, y: top, w: READINGS, h: bottom - top, dy: 0 }];
-    const selected = pins.find((p) => p.id === focus);
-    const order = selected && selected !== pins[0] ? [selected, ...pins.filter((p) => p !== selected)] : pins;
-    for (const pin of order) {
+    const top = 40, right = this.w - 14, bottom = this.drawHeight - 6;
+    const minX = left + readingsWidth(this.w - left) + 4;
+    const slots: { el: HTMLElement; box: LabelBox; open: boolean; rank: number }[] = [];
+    const overlaps = (a: LabelBox, b: LabelBox) => a.x < b.x + b.w + 4 && a.x + a.w + 4 > b.x &&
+      a.y < b.y + b.h + 4 && a.y + a.h + 4 > b.y;
+    let detail: LabelBox | undefined;
+    // Place compact labels first. Their order follows the previous projection,
+    // never the current speeds or the size of an expanded card.
+    for (const pin of pins) {
       const el = this.pinElement(pin.id);
       if (!el) continue;
       const open = pin.id === focus;
-      // .orbit-pin always lays out at 196 × 118. Only its top-left clip is interactive.
-      const w = open ? 196 : 132, h = open ? 118 : 30;
       const line = this.routes.get(pin.id)!;
-      const at = line.projected[ARC_STEPS];
-      // With home behind the planet there is no point of disappearance; the mark itself is still there.
+      const at = line.projected.at(-1)!;
       const spot = at[2] > 0.08 || (line.horizon < 0 && at[2] > 0.02) ? at : line.projected[line.horizon];
-      const ax = spot ? spot[0] + 14 : 0;
-      const ay = spot ? spot[1] - 15 : 0;
-      const inView = open || (!pin.idle && ax >= left && ay >= top - 20 && ay + 30 <= bottom + 20);
-      // To the other side of its mark when the edge is near.
-      const flipped = ax + w > right && spot ? spot[0] - 14 - w : ax;
-      // An open card is taller than the gaps beside the readings: keep it clear of them.
-      const x = Math.max(open ? Math.min(right - w, left + READINGS + 4) : left, Math.min(right - w, flipped));
-      const y = Math.max(top, Math.min(bottom - h, ay));
-      const neighbours = taken.filter((b) => x < b.x + b.w + 4 && x + w + 4 > b.x);
-      const fits = (v: number) => v >= top && v + h <= bottom &&
-        neighbours.every((b) => v >= b.y + b.h + 4 || v + h + 4 <= b.y);
-      // Try both sides of every occupied slot, nearest first. The selected card goes first.
-      const target = fits(y) ? y : nearestLabelY(neighbours, y, h, fits);
-      const shown = spot && inView && line.grown > 0.85 && x + w <= right && target != null;
-      const prev = this.labels.get(el);
-      const style = el.style;
-      if (style.visibility) style.visibility = '';
+      const ax = (spot ?? at)[0] + 14, ay = (spot ?? at)[1] - 15;
+      const visible = spot && !pin.idle && line.grown > 0.85 && ax >= minX - 20 && ax <= this.w + 20 && ay >= top - 20 && ay + 30 <= bottom + 20;
+      if (el.style.visibility) el.style.visibility = '';
+      if (!open && !visible) {
+        if (el.style.opacity !== '0') { el.style.opacity = '0'; el.style.pointerEvents = 'none'; }
+        this.labels.get(el)?.shift?.cancel();
+        this.labels.delete(el);
+        continue;
+      }
+      const x = Math.max(minX, Math.min(right - 132, ax));
+      const y = Math.max(top, Math.min(bottom - 30, ay));
+      if (open) detail = { x: Math.min(right - 196, x), y: Math.min(bottom - 118, y), w: 196, h: 118 };
+      slots.push({ el, open, box: { x, y, w: 132, h: 30 }, rank: this.labels.get(el)?.slotY ?? y });
+    }
+    // A forward and backward pass keep up to six labels in bounds. A label
+    // can slide with a neighbour but cannot jump from one side to the other.
+    slots.sort((a, b) => a.rank - b.rank || a.box.y - b.box.y);
+    for (let i = 0; i < slots.length; i++) {
+      const box = slots[i].box;
+      for (let j = 0; j < i; j++) {
+        const above = slots[j].box;
+        if (Math.abs(above.x - box.x) < 136) box.y = Math.max(box.y, above.y + 34);
+      }
+    }
+    for (let i = slots.length - 1; i >= 0; i--) {
+      const box = slots[i].box;
+      box.y = Math.min(box.y, bottom - 30);
+      for (let j = i + 1; j < slots.length; j++) {
+        const below = slots[j].box;
+        if (Math.abs(below.x - box.x) < 136) box.y = Math.min(box.y, below.y - 34);
+      }
+    }
+    for (const { el, box: compact, open } of slots) {
+      const box = open && detail ? detail : compact;
+      const prev = this.labels.get(el), style = el.style;
+      const shown = open || !detail || !overlaps(box, detail);
       if (style.opacity !== (shown ? '1' : '0')) {
         style.opacity = shown ? '1' : '0';
         style.pointerEvents = shown ? 'auto' : 'none';
       }
-      if (!shown || still) prev?.shift?.cancel();
-      if (!shown) {
-        if (prev) this.labels.delete(el);
-        continue;
+      const x = Math.round(box.x * 10) / 10, y = Math.round(box.y * 10) / 10;
+      if (!prev || prev.open !== open) style.zIndex = open ? '3' : '';
+      if (!prev || x !== prev.x || y !== prev.y) style.transform = `translate3d(${x}px,${y}px,0)`;
+      let shift = prev?.shift;
+      if (still || !shown) { shift?.cancel(); shift = undefined; }
+      else if (prev && prev.open !== open) {
+        // Retarget a quick reversal from its on-screen position, without stacking animations.
+        const remaining = 1 - (shift?.effect?.getComputedTiming().progress ?? 1);
+        const dx = prev.x - x + (prev.dx ?? 0) * remaining;
+        const dy = prev.y - y + (prev.dy ?? 0) * remaining;
+        shift?.cancel();
+        shift = el.animate({ translate: [`${dx}px ${dy}px`, '0px 0px'] }, {
+          duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        });
+        prev.dx = dx;
+        prev.dy = dy;
       }
-      const offset = target - y;
-      const old = prev?.dy ?? offset;
-      const eased = old + (offset - old) * 0.2;
-      const dy = !still && !open && Math.abs(offset - old) > 0.5 && fits(y + eased) ? eased : offset;
-      if (dy !== offset) settling = true;
-      const tx = Math.round(x * 10) / 10;
-      const ty = Math.round((y + dy) * 10) / 10;
-      if (!prev || prev.w !== w) style.zIndex = open ? '3' : '';
-      if (!prev || tx !== prev.x || ty !== prev.y) {
-        style.transform = `translate(${tx}px, ${ty}px)`;
-        if (prev && prev.w !== w && !still) {
-          // Match the clip reveal at the edges. Only the change of box is eased;
-          // the separate camera transform keeps tracking the pin without lag.
-          prev.shift = el.animate({ translate: [`${prev.x - tx}px ${prev.y - ty}px`, '0px 0px'] }, {
-            duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', composite: 'add',
-          });
-        }
-      }
-      const box = prev ?? { x: tx, y: ty, w, h, dy };
-      box.x = tx;
-      box.y = ty;
-      box.w = w;
-      box.h = h;
-      box.dy = dy;
-      if (!prev) this.labels.set(el, box);
-      taken.push(box);
+      this.labels.set(el, { x, y, slotY: compact.y, open, shift, dx: prev?.dx, dy: prev?.dy });
     }
-    return settling;
   }
 
   /** 0..1 of a new route already laid; routes grow out of home. */
@@ -829,16 +860,18 @@ export class Globe {
     const { projected: points, seen } = line;
     if (!line.valid) {
       // Far regions are labelled at the first disappearance behind the planet.
-      line.horizon = ARC_STEPS;
-      for (let i = 0; i <= ARC_STEPS; i++) {
+      const end = points.length - 1;
+      line.horizon = end;
+      for (let i = 0; i <= end; i++) {
         seen[i] = this.project(line.points[i], points[i]) ? 1 : 0;
-        if (!seen[i] && line.horizon === ARC_STEPS) line.horizon = i - 1;
+        if (!seen[i] && line.horizon === end) line.horizon = i - 1;
       }
       line.valid = true;
     }
+    if (pin.idle) return;
     line.grown = this.grown(pin.id);
     const reach = Math.ceil(line.grown * ARC_STEPS);
-    if (!reach || pin.idle) return;
+    if (!reach) return;
     g.beginPath();
     for (let i = 0; i <= reach; i++) {
       if (!seen[i]) continue;

@@ -3,19 +3,15 @@ import { ProcessIcon } from '../components/EntityIcons';
 import { Icon } from '../components/Icon';
 import { metric } from '../components/metric';
 import { useSize } from '../components/ui';
-import { FLOW_REST, FLOW_ROWS, type FlowModel, type FlowPath } from '../client/flow';
-import { showRate } from '../client/display';
-import { isoToFlag, regionName } from '../lib/region';
+import { exitLabels, FLOW_REST, type FlowModel, type FlowPath, type FlowPick } from '../client/flow';
+import { countStr, showRate } from '../client/display';
+import { nodeBesideFlag, isoToFlag, regionOf } from '../lib/region';
+import { tip } from '../components/Tooltip';
 
-export interface FlowPick {
-  /** 0 program, 1 policy, 2 exit. */
-  column: 0 | 1 | 2;
-  key: string;
-  label: string;
-}
+export type { FlowPick } from '../client/flow';
 
 const HUES = ['--ic-blue', '--ic-purple', '--ic-sky', '--ic-rose', '--ic-indigo', '--ic-orange', '--ic-cyan', '--ic-green'];
-const REST = ['其他程序', '其他策略', '其他地区'];
+const REST = ['其他程序', '其他策略', '其他节点'];
 
 interface Link {
   id: string;
@@ -28,13 +24,18 @@ interface Link {
   y1: number;
 }
 
-/** Bands between fixed rows. Only their width follows the traffic; no label ever moves. */
-function bands(m: FlowModel, height: number): Link[] {
-  const row = (column: number, key: string) => {
-    const i = m.slots[column].indexOf(key);
-    return i < 0 ? m.slots[column].length : i;
-  };
-  const middle = (column: number, key: string) => (height * (row(column, key) + 0.5)) / FLOW_ROWS;
+/** Slots remember order across samples, but they are not empty rows on screen.
+ * Curves, caps and buttons use exactly the same centres, independent of speed. */
+function flowLayout(m: FlowModel, height: number) {
+  const columns = m.slots.map((slots, column) => {
+    const live = new Set(m.paths.map(p => p.keys[column]));
+    const keys = slots.filter((key): key is string => key !== null && live.has(key));
+    if (live.has(FLOW_REST)) keys.push(FLOW_REST);
+    const pitch = Math.min(height / Math.max(1, keys.length), 116);
+    const middle = (i: number) => height / 2 + (i - (keys.length - 1) / 2) * pitch;
+    return { keys, middle, pitch, detailed: column !== 1 && keys.length <= 4 && pitch >= 52 };
+  });
+  const row = (column: number, key: string) => columns[column].keys.indexOf(key);
   const links = new Map<string, Link>();
   // Flattened, so a thin stream is still a stream beside a wide one.
   const flat = m.paths.map((p) => p.share ** 0.75);
@@ -62,9 +63,9 @@ function bands(m: FlowModel, height: number): Link[] {
     }
   }
   const gap = (column: number) => (column === 1 ? 0 : 2);
-  const limit = height / FLOW_ROWS - 8;
   let scale = Infinity;
   for (const e of ends.values()) {
+    const limit = Math.min(48, columns[e.column].pitch - 8);
     const share = e.links.reduce((s, l) => s + l.share, 0);
     scale = Math.min(scale, Math.max(4, limit - gap(e.column) * (e.links.length - 1)) / share);
   }
@@ -73,13 +74,13 @@ function bands(m: FlowModel, height: number): Link[] {
     const other = (l: Link) => (e.out ? row(e.column + 1, l.b) : row(e.column - 1, l.a));
     e.links.sort((x, y) => other(x) - other(y));
     const spread = e.links.reduce((s, l) => s + l.width, 0) + gap(e.column) * (e.links.length - 1);
-    let y = middle(e.column, e.key) - spread / 2;
+    let y = columns[e.column].middle(row(e.column, e.key)) - spread / 2;
     for (const l of e.links) {
       l[e.out ? 'y0' : 'y1'] = y + l.width / 2;
       y += l.width + gap(e.column);
     }
   }
-  return all.sort((x, y) => (x.id < y.id ? -1 : 1));
+  return { columns, links: all.sort((x, y) => (x.id < y.id ? -1 : 1)) };
 }
 
 const px = (v: number) => v.toFixed(1);
@@ -99,7 +100,8 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
 }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const [hot, setHot] = useState<{ column: number; key: string } | null>(null);
-  const links = useMemo(() => bands(model, h), [model, h]);
+  const { columns, links } = useMemo(() => flowLayout(model, h), [model, h]);
+  const exits = useMemo(() => exitLabels(model.exits, label), [model.exits, label]);
   const lit = hot ? model.paths.filter((p) => p.keys[hot.column] === hot.key) : [];
   const picked = lit.length > 0;
   const seen: readonly FlowPath[] = picked ? lit : model.paths;
@@ -107,8 +109,10 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
   const id = useId().replace(/\W/g, '');
   // Names may hold anything; a gradient is found by the row of its policy.
   const paint = (from: number, policy: string) => `${id}-${from}-${model.slots[1].indexOf(policy)}`;
-  const side = w < 700 ? 150 : 188;
-  const x = [side + 10, w / 2, w - side - 10];
+  const side = Math.min(204, Math.max(156, Math.floor(w * 0.235)));
+  // Keep room for a node name and its rate without encroaching on the policy pill.
+  const exitWidth = Math.min(276, Math.floor(w * 0.30));
+  const x = [side + 10, (w + side - exitWidth) / 2, w - exitWidth - 10];
   const hue = (policy: string) =>
     policy === 'direct' ? 'var(--direct)' : policy === 'reject' ? 'var(--bad)' : policy === FLOW_REST ? 'var(--ic-gray)'
       : `var(${HUES[Math.max(0, groups.indexOf(policy)) % HUES.length]})`;
@@ -118,21 +122,14 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
         : key === 'reject' ? 'Reject'
           : !key ? (column === 0 ? '未知程序' : '未知')
             : column === 0 ? key.replace(/\.exe$/i, '')
-              : column === 1 ? label(key)
-                : regionName(key) ?? key;
-  const mark = (column: number, key: string) => {
+              : label(key);
+  const mark = (column: number, key: string, iso?: string) => {
     if (key === 'direct') return <Icon name="direct" size={17} />;
     if (key === 'reject') return <Icon name="x" size={16} />;
     if (column === 0) return key === FLOW_REST ? <Icon name="window" size={18} /> : <ProcessIcon name={key || undefined} path={paths.get(key)} size="sm" />;
     if (column === 1) return key === FLOW_REST || !key ? <Icon name="layers" size={16} /> : groupIcon(key);
-    return regionName(key) ? <span className="stream-flag">{isoToFlag(key)}</span> : <Icon name={key === FLOW_REST ? 'more' : 'nodes'} size={17} />;
+    return iso ? <span className="stream-flag">{isoToFlag(iso)}</span> : <Icon name={key === FLOW_REST ? 'more' : 'nodes'} size={17} />;
   };
-  const rate = (column: number, key: string) => {
-    const own = seen.filter((p) => p.keys[column] === key);
-    if (!own.length) return picked ? null : 0;
-    return own.reduce<number | null>((s, p) => (s == null || p.rate == null ? null : s + p.rate), 0);
-  };
-
   return (
     <div className="streams" ref={ref} onMouseLeave={() => setHot(null)}>
       {w > 0 && h > 0 && (
@@ -175,28 +172,37 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
         </svg>
       )}
       {h > 0 && ([0, 1, 2] as const).map((column) =>
-        [...model.slots[column], ...(model.paths.some((p) => p.keys[column] === FLOW_REST) ? [FLOW_REST] : [])].map((key, i) => {
-          if (key == null) return null;
-          const name = text(column, key);
-          const value = rate(column, key);
-          const idle = !model.paths.some((p) => p.keys[column] === key);
+        columns[column].keys.map((key, i) => {
+          const { middle, detailed } = columns[column];
+          const alias = text(column, key);
+          const iso = column === 2 && key !== FLOW_REST && key ? (regionOf(alias) ?? regionOf(key))?.iso : undefined;
+          const name = column === 2 ? exits.get(key) ?? alias : alias;
+          const display = nodeBesideFlag(name, iso);
+          const own = seen.filter(p => p.keys[column] === key);
+          const dim = !own.length;
+          const rows = dim ? model.paths.filter(p => p.keys[column] === key) : own;
+          const count = countStr(rows.reduce((sum, p) => sum + p.connections, 0));
+          const value = rows.reduce<number | null>((sum, p) => sum == null || p.rate == null ? null : sum + p.rate, 0);
           const enter = () => setHot({ column, key });
           return (
             <button
               key={column + key}
               type="button"
-              className={'stream-row ' + ['is-app', 'is-policy', 'is-exit'][column] + (idle || (picked && !seen.some((p) => p.keys[column] === key)) ? ' is-dim' : '')}
-              style={{ top: (h * (i + 0.5)) / FLOW_ROWS - 14, ...(column === 1 ? { color: hue(key) } : { width: side }) }}
-              disabled={key === FLOW_REST || idle}
-              aria-label={`${name}，${showRate(value)}，查看连接`}
+              className={'stream-row ' + ['is-app', 'is-policy', 'is-exit'][column] + (dim ? ' is-dim' : '') + (detailed ? ' has-count' : '')}
+              style={{ top: middle(i), ...(column === 1 ? { color: hue(key), left: x[1], maxWidth: Math.min(w * 0.30, x[2] - x[0] - 32) } : { width: column === 2 ? exitWidth : side }) }}
+              disabled={key === FLOW_REST}
+              aria-label={`${name}，${count} 个连接，${showRate(value)}${key === FLOW_REST ? '' : '，查看连接'}`}
               onMouseEnter={enter}
               onFocus={enter}
               onBlur={() => setHot(null)}
               onClick={() => onPick({ column, key, label: name })}
             >
-              <span className="stream-mark">{mark(column, key)}</span>
-              <span className="stream-name">{name}</span>
-              {column !== 1 && <span className="stream-rate num">{value == null ? '' : metric(showRate(value))}</span>}
+              <span className="stream-mark">{mark(column, key, iso)}</span>
+              <span className="stream-info">
+                <span className="stream-name" {...tip(name, true)}>{display}</span>
+                {detailed && <span className="stream-count num">{count} 个连接</span>}
+              </span>
+              {column !== 1 && <span className="stream-rate num">{metric(showRate(value))}</span>}
             </button>
           );
         }),

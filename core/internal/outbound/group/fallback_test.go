@@ -74,16 +74,29 @@ func TestFallbackSwitchesBackWhenFirstRecovers(t *testing.T) {
 	if g.Current() != "b" {
 		t.Fatalf("current %q", g.Current())
 	}
-	p.set("a", 10*ms_, false) // a recovers; a single probe immediately restores order
+	// Advancing the clock can start the recovery probe on another goroutine.
+	// Hold its result until we have actually checked the in-flight selection.
+	resume := make(chan struct{})
+	p.mu.Lock()
+	p.block = resume
+	p.mu.Unlock()
+	p.set("a", 10*ms_, false)
 	clk.Advance(11 * time.Minute)
-	if got := dial(t, g, "x.test"); got != "b" { // round runs in background
+	got := dial(t, g, "x.test")
+	close(resume)
+	if got != "b" {
 		t.Fatalf("dial via %q", got)
 	}
 	waitRounds(t, g, 2)
 	if g.Current() != "a" || dial(t, g, "x.test") != "a" {
 		t.Fatalf("did not switch back to a immediately on probe success: %q", g.Current())
 	}
-	if sw := switches(ev); len(sw) != 2 || sw[1] != "b>a" {
+	// A concurrent recovery check emits its switch after releasing g.mu.
+	// Join it before checking the event sink, not just the round counter.
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if sw := switches(ev); len(sw) != 2 || sw[0] != "a>b" || sw[1] != "b>a" {
 		t.Fatalf("switches %v", sw)
 	}
 }

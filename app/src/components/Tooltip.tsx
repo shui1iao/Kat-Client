@@ -1,3 +1,4 @@
+import { useExitFrame } from '../lib/exitGhost';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -43,6 +44,7 @@ export function TooltipHost() {
   const [shown, setShown] = useState<Shown | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null), cur = useRef<Shown | null>(null), timer = useRef(0), lastHide = useRef(0);
+  const attach = useExitFrame(ref);
   cur.current = shown;
 
   useEffect(() => {
@@ -131,5 +133,5 @@ export function TooltipHost() {
   }, [shown]);
 
   if (!shown) return null;
-  return createPortal(<div ref={ref} id={ID} role="tooltip" className="kat-tip" style={pos ? { transform: `translate(${pos.left}px,${pos.top}px)` } : { visibility: 'hidden' }}>{shown.text}</div>, document.body);
+  return createPortal(<div ref={attach} id={ID} role="tooltip" className="kat-tip" style={pos ? { transform: `translate(${pos.left}px,${pos.top}px)` } : { visibility: 'hidden' }}>{shown.text}</div>, document.body);
 }

@@ -1,3 +1,4 @@
+import { useExitFrame } from '../lib/exitGhost';
 import { IconButton } from './ui';
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -46,6 +47,7 @@ export function ToolPopover({
   children: ReactNode;
 }) {
   const popRef = useRef<HTMLElement>(null);
+  const attach = useExitFrame(popRef);
   const dummyBtnRef = useRef<HTMLElement>(null);
   const dummyCardRef = useRef<HTMLElement>(null);
   const closeRef = useRef(close);
@@ -160,7 +162,7 @@ export function ToolPopover({
 
   return createPortal(
     <aside
-      ref={popRef}
+      ref={attach}
       className={'rule-judge-pop' + (className ? ' ' + className : '')}
       role="region"
       aria-label={ariaLabel ?? title}

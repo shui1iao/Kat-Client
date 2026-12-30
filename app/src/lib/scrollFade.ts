@@ -12,9 +12,9 @@ const STICKY_HEAD_SCROLL =
 
 const FADE_SCROLL =
   STICKY_HEAD_SCROLL +
-  ', .nav-list, .modal > .form, .overview-bento, .pol-stream, .dns-addr-pop-list' +
+  ', .nav-list, .modal > .form, .dns-addr-pop-list' +
   ', .dns-pop-records' +
-  ', .policy-editor-v2 .pe-form-body, .sparkle-notes-box, .pe-candidates, .diag-body';
+  ', .policy-editor-v2 .pe-form-body, .sparkle-notes-box, .pe-candidates, .diag-list';
 
 function updateOne(el: HTMLElement) {
   const sticky = el.matches(STICKY_HEAD_SCROLL);
@@ -80,7 +80,7 @@ export function installScrollFade(): () => void {
 
   // Hover colours, shadows and opacity never change the scroll extent.
   const onTransitionEnd = (e: TransitionEvent) => {
-    if (!/^(opacity|color|background-color|box-shadow|border-\w+-color)$/.test(e.propertyName)) scheduleSync();
+    if (/^(?:height|width|min-height|max-height|min-width|max-width|grid-template-rows|grid-template-columns|padding.*|margin.*|flex-basis)$/.test(e.propertyName)) scheduleSync();
   };
 
   const mo = new MutationObserver((records) => {

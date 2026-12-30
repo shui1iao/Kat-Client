@@ -1,18 +1,18 @@
 import type { ReactNode } from 'react';
 
 const P = {
-  overview: <path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" />,
+  overview: (<><path d="M3 16a9 9 0 1 1 18 0l-1 2.5H4Z" fill="currentColor" fillOpacity="0.15"/><path d="M12 15l4-6M6 13h.5M9 9.5l.3.4M18 13h-.5"/><circle cx="12" cy="15" r="1.3"/></>),
   globe: (<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.6 3.5 5.4 3.5 8.5s-1.1 5.9-3.5 8.5c-2.4-2.6-3.5-5.4-3.5-8.5s1.1-5.9 3.5-8.5z" /></>),
   tun: <path d="M4 12h4M16 12h4M8 8h8v8H8z" />,
   sun: (<><circle cx="12" cy="12" r="3.5" /><path d="M12 3.5V5M12 19v1.5M3.5 12H5M19 12h1.5M6 6l1 1M17 17l1 1M18 6l-1 1M7 17l-1 1" /></>),
   moon: <path d="M18.5 14A7.5 7.5 0 0 1 10 5.5a7 7 0 1 0 8.5 8.5z" />,
-  nodes: <path d="M7.5 18.5a4 4 0 0 1-.4-8 5 5 0 0 1 9.7-.6 4.3 4.3 0 0 1-.3 8.6z" />,
-  rules: <path d="M5 6h5l3 6-3 6H5M13 12h6M17 9.5l2.5 2.5-2.5 2.5" />,
-  config: <path d="M9 8l-4 4 4 4M15 8l4 4-4 4" />,
-  dns: (<><path d="M5 5h14v5H5zM5 14h14v5H5z" /><path d="M8 7.5h.01M8 16.5h.01" /></>),
-  connections: <path d="M4 8.5h15l-3.5-3.5M20 15.5H5l3.5 3.5" />,
-  logs: (<><rect x="4.5" y="3.5" width="15" height="17" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>),
-  settings: (<><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>),
+  nodes: (<><circle cx="12" cy="5" r="2.8" fill="currentColor" fillOpacity="0.15"/><circle cx="5" cy="18" r="2.8"/><circle cx="19" cy="18" r="2.8"/><path d="M10.5 7.5 6.4 15.4M13.5 7.5l4.1 7.9M8 18h8"/></>),
+  rules: (<><path d="M6 17V9a3 3 0 0 1 3-3h9m-3.5-3.5L18 6l-3.5 3.5M6 12h6l6 6m0-5v5h-5"/><circle cx="6" cy="19" r="2"/></>),
+  config: <path d="m7 6-5 6 5 6m10-12 5 6-5 6M14 3l-4 18"/>,
+  dns: (<><circle cx="12" cy="12" r="9.4" fill="currentColor" fillOpacity="0.15"/><ellipse cx="12" cy="12" rx="4.1" ry="9.4"/><path d="M3 9h18M3 15h18"/></>),
+  connections: (<><path d="M7 6h12l-3.5-3.5M17 18H5l3.5 3.5M19 6l-3 3M5 18l3-3"/><circle cx="4.5" cy="6" r="2"/><circle cx="19.5" cy="18" r="2"/></>),
+  logs: (<><rect x="4" y="2.5" width="16" height="19" rx="3" fill="currentColor" fillOpacity="0.15"/><path d="M8 8h8M8 12h8M8 16h5"/></>),
+  settings: (<><path d="m10 2-1 2.7-2 .9-2.6-.7-2 3.6 2 2.2v2.6l-2 2.2 2 3.6 2.6-.7 2 .9 1 2.7h4l1-2.7 2-.9 2.6.7 2-3.6-2-2.2v-2.6l2-2.2-2-3.6-2.6.7-2-.9L14 2Z" fill="currentColor" fillOpacity="0.15"/><circle cx="12" cy="12" r="3.4"/></>),
   link: (<><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></>),
   traffic: <path d="M5 20V11M10 20V5M15 20v-7M20 20v-4" />,
   plus: <path d="M12 5v14M5 12h14" />,
@@ -42,7 +42,7 @@ const P = {
   alert: (<><path d="M10.3 4.8a2 2 0 0 1 3.4 0l7 12.2a2 2 0 0 1-1.7 3H5a2 2 0 0 1-1.7-3z" /><path d="M12 9v4M12 16h.01" /></>),
   info: (<><circle cx="12" cy="12" r="8.5" /><path d="M12 11v5M12 8h.01" /></>),
   route: (<><circle cx="6" cy="18" r="2.2" /><circle cx="18" cy="6" r="2.2" /><path d="M8.2 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.8" /></>),
-  layers: (<><path d="M12 4l8.5 4.5L12 13 3.5 8.5z" /><path d="M3.5 12.5L12 17l8.5-4.5M3.5 16.5L12 21l8.5-4.5" /></>),
+  layers: (<><path d="M3 7l9-4.5L21 7l-9 4.5L3 7Z" fill="currentColor" fillOpacity="0.15"/><path d="M3 12l9 4.5 9-4.5M3 17l9 4.5 9-4.5"/></>),
   download: (<><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5" /><path d="M5 19.5h14" /></>),
   upload: (<><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" /><path d="M5 19.5h14" /></>),
   folder: <path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
@@ -69,8 +69,8 @@ const TINT: Partial<Record<IconName, string>> = {
   power: 'ic-blue', window: 'ic-blue', more: 'ic-gray', keyboard: 'ic-indigo', local: 'ic-blue',
 };
 const SOLID = new Set<IconName>([
-  'overview', 'nodes', 'rules', 'tun', 'globe', 'dns', 'logs', 'config', 'settings', 'monitor', 'shield', 'bolt', 'trash', 'copy',
-  'layers', 'target', 'folder', 'doc', 'pin', 'edit', 'eye', 'window', 'alert', 'info', 'more', 'keyboard',
+  'tun', 'globe', 'monitor', 'shield', 'bolt', 'trash', 'copy',
+  'target', 'folder', 'doc', 'pin', 'edit', 'eye', 'window', 'alert', 'info', 'more', 'keyboard',
 ]);
 
 export function Icon({ name, size = 18, stroke = 1.7 }: { name: IconName; size?: number; stroke?: number }) {

@@ -104,6 +104,26 @@ pub fn validate_public(method: &str, params: &Value) -> Result<()> {
 /// Host transport ceiling, not a replacement for the core's shorter configured budgets.
 pub fn is_slow(method:&str)->bool{method.starts_with("probe.")||(method=="subscription.migrate"||method=="subscription.preview"||method=="dns.query"||method=="resources.refresh")}
 pub fn request_timeout(method:&str)->std::time::Duration{std::time::Duration::from_secs(if method=="diagnostics.network"{75}else if is_slow(method){310}else if method=="import.parse"{45}else{15})}
+
+// 128 configured groups / 4 workers × 8s, plus the core's 9s margin and 5s for IPC.
+pub fn public_request_timeout(method: &str, params: &Value) -> std::time::Duration {
+    if method == "diagnostics.network"
+        && params.get("kind").and_then(Value::as_str) == Some("exit")
+        && params.get("run").and_then(Value::as_bool) == Some(true)
+    {
+        return std::time::Duration::from_secs(270);
+    }
+    request_timeout(method)
+}
+
+#[test]
+fn only_active_exit_batches_get_the_longer_budget() {
+    let timeout = |kind, run| public_request_timeout("diagnostics.network", &serde_json::json!({"kind":kind,"run":run})).as_secs();
+    assert_eq!(timeout("exit", true), 270);
+    assert_eq!(timeout("exit", false), 75);
+    for kind in ["unlock", "origin", "connectivity"] { assert_eq!(timeout(kind, true), 75); }
+    assert_eq!(public_request_timeout("status", &serde_json::json!({"kind":"exit","run":true})).as_secs(), 15);
+}
 #[cfg(test)]mod budget_tests{use super::*;#[test]fn only_probe_and_provider_have_310s_ceiling(){for m in ["probe.node","probe.group","subscription.migrate","subscription.preview","dns.query","resources.refresh"]{assert_eq!(request_timeout(m).as_secs(),310);}assert_eq!(request_timeout("import.parse").as_secs(),45);for m in ["status","core.stop","core.start","document.apply","logs.get","subscription.cancel"]{assert_eq!(request_timeout(m).as_secs(),15);}}}
 
 #[cfg(test)]mod response_boundary_tests{

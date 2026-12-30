@@ -21,7 +21,7 @@ import (
 // Limits for the outbound graph (design constants).
 const (
 	maxOutbounds  = 1024
-	maxGroups     = 128
+	MaxGroups     = 128
 	maxChainDepth = 4 // proxy hops only; groups and direct do not count
 )
 
@@ -212,7 +212,7 @@ func (c *Config) routeOptions() route.Options {
 // graph. It never performs network I/O (protocol Validate may read a CA file).
 // On success c.route holds the normalized route.Options used by Start.
 func (c *Config) validateOutbounds() error {
-	if len(c.Outbounds)-c.providerNodes > maxOutbounds || len(c.Groups) > maxGroups {
+	if len(c.Outbounds)-c.providerNodes > maxOutbounds || len(c.Groups) > MaxGroups {
 		return errors.New("too many outbounds or groups")
 	}
 	kind := map[string]byte{} // 'o' outbound, 'g' group

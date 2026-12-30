@@ -1,4 +1,5 @@
 import { useContextMenu } from '../components/Menu';
+import { entityAction, probeAction } from '../components/EntityActions';
 import { ProbeAllTool } from '../components/ProbeAllTool';
 import { metric } from '../components/metric';
 import { useMemo, useRef, useState } from 'react';
@@ -241,20 +242,27 @@ export function Nodes({ c }: { c: Client }) {
             const runtime = runtimeByName.get(n.name);
             const interruption = c.nodeProbeFeedback?.(n.name, runtime?.probe_at);
             const busy = c.nodeProbing(n.name);
+            const probeNode = probeAction(c, 'node', n.name, busy);
+            const editNode = manual && entityAction(!editable, () => setNode({ value: manual, previous: n.name }));
+            const deleteNode = manual && entityAction(!editable, () => setDeleting({ kind: 'outbounds', name: n.name }));
+            const duplicateNode = copy && entityAction(!editable, () => setNode({
+              value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null,
+            }));
+            const copyLink = shareUri && { icon: 'link' as const, text: shareUri, label: '复制节点链接' };
             return (
               <div
                 key={n.name}
                 className="row flow-row is-cols is-nodes"
                 data-node={n.name}
                 onContextMenu={menu.on(n.name, c.label(n.name), () => (
-                    <>
-                      <MenuItem icon="bolt" disabled={c.probeLocked || busy} onClick={() => void c.probe('node', n.name)}>测速</MenuItem>
-                      <CopyButton variant="menu" text={c.label(n.name)} label="复制名称" />
-                      {shareUri && <CopyButton variant="menu" icon="link" text={shareUri} label="复制节点链接" />}
-                      {copy && <MenuItem icon="plus" disabled={!editable} onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}>复制为手动节点</MenuItem>}
-                      {manual && <MenuItem icon="edit" disabled={!editable} onClick={() => setNode({ value: manual, previous: n.name })}>编辑</MenuItem>}
-                      {manual && <MenuItem icon="trash" disabled={!editable} onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}>删除</MenuItem>}
-                    </>
+                  <>
+                    <MenuItem icon="bolt" {...probeNode}>测速</MenuItem>
+                    <CopyButton variant="menu" text={c.label(n.name)} label="复制名称" />
+                    {copyLink && <CopyButton variant="menu" {...copyLink} />}
+                    {duplicateNode && <MenuItem icon="plus" {...duplicateNode}>复制为手动节点</MenuItem>}
+                    {editNode && <MenuItem icon="edit" {...editNode}>编辑</MenuItem>}
+                    {deleteNode && <MenuItem icon="trash" {...deleteNode}>删除</MenuItem>}
+                  </>
                 ))}
               >
                 {region ? (
@@ -269,46 +277,16 @@ export function Nodes({ c }: { c: Client }) {
                 <span className="row-s num" {...tip(n.address ?? '—', true)}>{n.address ?? '—'}</span>
                 <span className="row-s col-src" {...tip(n.source ?? '—', true)}>{n.source ?? '—'}</span>
                 <div className="row-actions">
-                  {manual && (
-                    <IconButton icon="edit" label="编辑节点" disabled={!editable} onClick={() => setNode({ value: manual, previous: n.name })} />
-                  )}
-                  {manual && (
-                    <IconButton
-                      icon="trash"
-                      label="删除节点"
-                      danger
-                      disabled={!editable}
-                      onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}
-                    />
-                  )}
+                  {editNode && <IconButton icon="edit" label="编辑节点" {...editNode} />}
+                  {deleteNode && <IconButton icon="trash" label="删除节点" danger {...deleteNode} />}
                   {/* Every node keeps the same columns, shareable or not. */}
-                  {shareUri ? (
-                    <CopyButton
-                      variant="icon"
-                      icon="link"
-                      text={shareUri}
-                      label="复制节点链接"
-                      copiedLabel="已复制链接"
-                    />
+                  {copyLink ? (
+                    <CopyButton variant="icon" copiedLabel="已复制链接" {...copyLink} />
                   ) : (
                     <span className="ib" aria-hidden="true" />
                   )}
-                  {copy && (
-                    <IconButton
-                      icon="copy"
-                      label="复制节点"
-                      hint="复制为手动节点"
-                      disabled={!editable}
-                      onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}
-                    />
-                  )}
-                  <IconButton
-                    icon="bolt"
-                    label="节点测速"
-                    spin={busy}
-                    disabled={c.probeLocked || busy}
-                    onClick={() => void c.probe('node', n.name)}
-                  />
+                  {duplicateNode && <IconButton icon="copy" label="复制节点" hint="复制为手动节点" {...duplicateNode} />}
+                  <IconButton icon="bolt" label="节点测速" spin={busy} {...probeNode} />
                 </div>
                 <span
                   {...tip(interruption ? interruption + (runtime?.probe_at ? ' · 上次 ' + probeLabel(runtime.probe_ms, runtime.probe_error) + ' · ' + probeTime(runtime.probe_at) : '') : runtime?.probe_at ? '最近测速 ' + probeTime(runtime.probe_at) : '最近测速 —')}

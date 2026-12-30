@@ -1,5 +1,6 @@
 import { metric } from '../components/metric';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { toast } from '../lib/toast';
 import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
@@ -141,6 +142,13 @@ export function Rules({
     else resetJudge();
     return () => { judgeReq.current++; };
   }, [activeView, c.source]);
+
+  // An index cannot survive a document refresh, even when the visible rows look identical.
+  useLayoutEffect(() => {
+    if (!held || held.rules === rules) return;
+    setHeld(null);
+    toast.note('配置已刷新，请重新拖动');
+  }, [held, rules]);
 
   useEffect(() => {
     if (dragging === null) return;
@@ -475,7 +483,8 @@ export function Rules({
                         onDrop={(e) => {
                           if (dragging !== null && isRuleDrag(e.dataTransfer)) {
                             e.preventDefault();
-                            if (!c.doc.saving && dragging !== i && unmoved()) {
+                            if (!unmoved()) toast.note('配置已刷新，请重新拖动');
+                            else if (!c.doc.saving && dragging !== i) {
                               const from = dragging;
                               void c.edit((d) => reorderRule(d.kernel.routing?.rules ?? [], from, i));
                             }

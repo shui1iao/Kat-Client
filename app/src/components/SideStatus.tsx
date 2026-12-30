@@ -4,7 +4,7 @@ import { RateCurve } from '../charts/RateCurve';
 import { Menu } from './Menu';
 import { IconButton, MenuItem } from './ui';
 import { tip } from './Tooltip';
-import { showBytes, showDuration, showRate } from '../client/display';
+import { showBytes, showRate } from '../client/display';
 import type { SpeedSample } from '../client/types';
 import { RATE_BEAT_MS } from '../client/realtime';
 import type { Client } from '../client/useClient';
@@ -14,7 +14,7 @@ const NO_SAMPLES: SpeedSample[] = [];
 /** Live rates, then the core: its state, its memory, its menu and its power key. */
 export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }: {
   c: Client;
-  /** The overview has the full chart; there the small one keeps its place but is not drawn. */
+  /** The expanded sidebar always shows its own live rates, including on the overview. */
   ratesShown: boolean;
   onSettings: () => void;
 }) {
@@ -40,15 +40,17 @@ export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }
       data-state={starting ? 'starting' : faulted ? 'error' : running ? 'running' : 'stopped'}
       aria-label={'内核：' + label + (reason ? '（' + reason + '）' : '')}
     >
-      <div className={'ss-live' + (ratesShown ? '' : ' is-away')}>
-        <RateCurve now={c.rateAt} samples={running && ratesShown ? c.speedHistory?.fine ?? NO_SAMPLES : NO_SAMPLES} windowMs={44 * RATE_BEAT_MS} slotMs={RATE_BEAT_MS} />
-        <dl className="ss-rates num">
-          <dt className="is-down">下载</dt>
-          <dd>{metric(running ? showRate(s?.traffic.down_rate) : '—')}</dd>
-          <dt className="is-up">上传</dt>
-          <dd>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</dd>
-        </dl>
-      </div>
+      {ratesShown && (
+        <div className="ss-live">
+          <RateCurve now={c.rateAt} samples={running ? c.speedHistory?.fine ?? NO_SAMPLES : NO_SAMPLES} windowMs={50 * RATE_BEAT_MS} slotMs={RATE_BEAT_MS} />
+          <dl className="ss-rates num">
+            <dt className="is-down">下载</dt>
+            <dd>{metric(running ? showRate(s?.traffic.down_rate) : '—')}</dd>
+            <dt className="is-up">上传</dt>
+            <dd>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</dd>
+          </dl>
+        </div>
+      )}
       <div className="ss-line">
         <Menu
           label="内核"
@@ -61,17 +63,6 @@ export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }
             </button>
           )}
         >
-          <div className="core-card">
-            <b>内核{label}</b>
-            <dl className="num">
-              <dt>版本</dt>
-              <dd>{s?.runtime.core_version ?? '—'}</dd>
-              <dt>内存占用</dt>
-              <dd>{running ? metric(memory) : '—'}</dd>
-              <dt>已运行</dt>
-              <dd>{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
-            </dl>
-          </div>
           {running || faulted ? (
             <MenuItem icon="refresh" disabled={locked} onClick={() => void c.restartCore()}>重启内核</MenuItem>
           ) : null}

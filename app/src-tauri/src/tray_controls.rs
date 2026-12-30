@@ -150,9 +150,9 @@ pub fn latency_badge(probe_ms: Option<u32>, probe_error: bool) -> (Option<String
     match probe_ms {
         Some(ms) => {
             // The same steps as latencyTone in src/lib/format.ts.
-            let tone = if ms < 100 {
+            let tone = if ms < 200 {
                 "ok"
-            } else if ms < 200 {
+            } else if ms < 300 {
                 "mid"
             } else {
                 "bad"
@@ -1104,8 +1104,10 @@ mod tests {
         });
         let children = &s.menu()[6].children[0].children;
         assert_eq!((children[0].detail.as_deref(), children[0].tone.as_deref()), (Some("42 ms"), Some("ok")));
-        assert_eq!((children[1].detail.as_deref(), children[1].tone.as_deref()), (Some("199 ms"), Some("mid")));
-        assert_eq!((children[2].detail.as_deref(), children[2].tone.as_deref()), (Some("200 ms"), Some("bad")));
+        assert_eq!((children[1].detail.as_deref(), children[1].tone.as_deref()), (Some("199 ms"), Some("ok")));
+        assert_eq!((children[2].detail.as_deref(), children[2].tone.as_deref()), (Some("200 ms"), Some("mid")));
+        assert_eq!(latency_badge(Some(299), false).1.as_deref(), Some("mid"));
+        assert_eq!(latency_badge(Some(300), false).1.as_deref(), Some("bad"));
         assert_eq!((children[3].detail.as_deref(), children[3].tone.as_deref()), (Some("超时"), Some("bad")));
         assert_eq!((children[4].detail.as_deref(), children[4].tone.as_deref()), (None, None));
         let untested_json = serde_json::to_value(&children[4]).unwrap();
@@ -1388,13 +1390,13 @@ mod tray_destroy_headless_tests {
 
         // Update only probe_ms and probe_error: snapshot updates, revision MUST NOT change!
         let mut latency_updated = base.clone();
-        latency_updated.groups[0].members[0].probe_ms = Some(180);
+        latency_updated.groups[0].members[0].probe_ms = Some(280);
         latency_updated.groups[0].members[1].probe_ms = None;
         latency_updated.groups[0].members[1].probe_error = true;
         state.sync(latency_updated.clone());
         assert_eq!(state.revision(), rev0, "pure latency update must not bump revision");
         let reply1 = state.reply();
-        assert_eq!(reply1.nodes[6].children[0].children[0].detail.as_deref(), Some("180 ms"));
+        assert_eq!(reply1.nodes[6].children[0].children[0].detail.as_deref(), Some("280 ms"));
         assert_eq!(reply1.nodes[6].children[0].children[0].tone.as_deref(), Some("mid"));
         assert_eq!(reply1.nodes[6].children[0].children[1].detail.as_deref(), Some("超时"));
         assert_eq!(reply1.nodes[6].children[0].children[1].tone.as_deref(), Some("bad"));

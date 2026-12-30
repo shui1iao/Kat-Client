@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { copyNodeName } from '../src/client/nodeRows.ts';
 import { nodeFormValue } from '../src/client/entityValidation.ts';
 import { createEpochGuard } from '../src/lib/epochGuard.ts';
+import { createLogCursor } from '../src/client/seqLogStream.ts';
 import { locatePath, extractEntityRawJson, attachRawEntityJson, editDocument } from '../src/client/document.ts';
 import { networkDraft, patchNetwork } from '../src/client/daily.ts';
 import { probeDraft, patchProbe } from '../src/client/settings.ts';
@@ -64,6 +65,31 @@ test('createEpochGuard discards stale in-flight poll responses after disconnect/
     state = freshData;
   }
   assert.deepEqual(state, ['conn-3']);
+});
+
+test('log pause and refresh fence both connection details and rows without advancing the cursor on error', async () => {
+  const cursor = createLogCursor();
+  const reply = (seq: number) => ({ instance: 2, next_seq: seq, entries: [seq], dropped: 0 });
+  const visible: unknown[] = [];
+  const publish = (entries: number[], reset: boolean) => visible.push([entries, reset]);
+  const fail = (error: unknown) => visible.push(error);
+  const slow = Promise.withResolvers<() => void>();
+  const interrupted = cursor.read(async () => reply(1), () => slow.promise, publish, fail);
+  cursor.invalidate();
+  slow.resolve(() => visible.push('stale details'));
+  await interrupted;
+  assert.deepEqual(visible, []);
+  const old = Promise.withResolvers<ReturnType<typeof reply>>();
+  const pending = cursor.read(() => old.promise, undefined, publish, fail);
+  await cursor.read(async () => reply(2), async () => () => visible.push('fresh details'), publish, fail);
+  old.resolve(reply(1));
+  await pending;
+  await cursor.read(async () => reply(3), async () => { throw 'offline'; }, publish, fail);
+  await cursor.read(async ({ instance, after }) => {
+    assert.deepEqual([instance, after], [2, 2]);
+    return reply(3);
+  }, undefined, publish, fail);
+  assert.deepEqual(visible, ['fresh details', [[2], true], 'offline', [[3], false]]);
 });
 
 test('locatePath jumps to exact kernel.routing.rules in YAML and JSON without hitting dns.rules or string literals', () => {

@@ -1,4 +1,5 @@
 import type { FlowDetails, DocumentSource, SourceObject } from './types';
+import { activeMultiplicity } from './flow';
 import { isValidIPv4, isValidIPv6, splitHostPort } from '../lib/netAddr';
 
 export interface FlowRuleSource extends FlowDetails { host?: string; target: string; chain: string[] }
@@ -29,13 +30,14 @@ export function flowRuleValues(x: FlowRuleSource): Record<string, string> {
 export function flowRuleDraft(x: FlowRuleSource, d: DocumentSource | null) {
   const values = flowRuleValues(x);
   const field = values.domain ? 'domain_suffix' : 'ip_cidr';
-  const target = x.chain.find((n) => d?.kernel.groups?.some((g) => g.name === n)) || 'direct';
-  const value: SourceObject = { [field]: values[field], ...(target === 'direct' ? { action: target } : { outbound: target }) };
+  const group = x.chain.find((n) => d?.kernel.groups?.some((g) => g.name === n));
+  const action = x.chain.at(-1) === 'reject' ? 'reject' : 'direct';
+  const value: SourceObject = { [field]: values[field], ...(group ? { outbound: group } : { action }) };
   return { index: null, value, flow: x };
 }
 
-export function processCounts(xs: { process_name?: string }[]) {
+export function processCounts(xs: { process_name?: string; member_ids?: number[] }[]) {
   const m = new Map<string, number>();
-  for (const x of xs) m.set(x.process_name || '', (m.get(x.process_name || '') || 0) + 1);
+  for (const x of xs) m.set(x.process_name || '', (m.get(x.process_name || '') || 0) + activeMultiplicity(x));
   return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }

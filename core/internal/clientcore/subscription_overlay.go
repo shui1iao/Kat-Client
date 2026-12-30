@@ -179,10 +179,24 @@ func captureSubscriptionSettings(s *fullSubscription, kernel map[string]json.Raw
 			s.Migration = append(s.Migration, "group_missing_restored")
 		}
 	}
+	// Without MATCH the live Final is manual, not an edit to this profile.
+	// A dormant override can only resume when the source owns Final again.
+	if s.Snapshot.Final == "" {
+		return
+	}
 	routing := rawObject(kernel["routing"])
-	var final string
-	_ = json.Unmarshal(routing["final"], &final)
-	if final != s.Snapshot.Final && s.Snapshot.Final != "" {
+	final := subscriptionManualFinal(routing)
+	// A temporarily unavailable override projects as the remote Final. Seeing
+	// that fallback during an unrelated save is not a request to restore it.
+	if i := slices.Index(s.Overlay.Invalid, "final"); i >= 0 {
+		if final == s.Snapshot.Final {
+			return
+		}
+		// A new choice supersedes the invalid one even on profiles without
+		// rule patches, where no subsequent rule projection is required.
+		s.Overlay.Invalid = slices.Delete(s.Overlay.Invalid, i, i+1)
+	}
+	if final != s.Snapshot.Final {
 		s.Overlay.Final = &final
 	} else {
 		s.Overlay.Final = nil
@@ -191,8 +205,12 @@ func captureSubscriptionSettings(s *fullSubscription, kernel map[string]json.Raw
 
 func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMessage, manualRules []json.RawMessage) {
 	captureSubscriptionSettings(s, kernel)
-	routing := rawObject(kernel["routing"])
-	current := rawArray(routing, "rules")
+	captureSubscriptionRules(s, kernel, rawArray(rawObject(kernel["routing"]), "rules"), manualRules)
+}
+
+// Return the currently visible owned rows, before resolving any newly available
+// references. The draft may already contain other intentional rule edits.
+func captureSubscriptionRules(s *fullSubscription, kernel map[string]json.RawMessage, current, manualRules []json.RawMessage) []json.RawMessage {
 	var positions []int
 	manualQuota := make(map[string]int, len(manualRules))
 	for _, manual := range manualRules {
@@ -202,117 +220,32 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 	}
 	// Single-pass removal of unchanged manual rules while recording active rule positions.
 	filteredCurrent := make([]json.RawMessage, 0, len(current))
-	curKeys := make([]string, 0, len(current))
-	curValid := make([]bool, 0, len(current))
 	for i, r := range current {
-		k, ok := canonicalJSONKey(r)
-		if ok && manualQuota[k] > 0 {
+		if k, ok := canonicalJSONKey(r); ok && manualQuota[k] > 0 {
 			manualQuota[k]--
 			continue
 		}
 		positions = append(positions, i)
 		filteredCurrent = append(filteredCurrent, r)
-		curKeys = append(curKeys, k)
-		curValid = append(curValid, ok)
 	}
 	ruleCount := len(current)
 	current = filteredCurrent
 	// Manual edits elsewhere must not turn an existing patch (including a
 	// disabled local addition) back into a diff inferred from visible rows.
+	prior := s.Snapshot
+	prior.slotRules = prior.Rules
 	if s.Model == 2 && len(s.Overlay.Rules) > 0 {
-		if effective := effectiveSubscription(s, kernel); sameSnapshotRules(effective.Rules, current) {
-			s.RulePositions = effective.withHiddenPositions(positions, s.RulePositions, ruleCount)
-			return
+		prior = effectiveSubscription(s, kernel)
+		if sameSnapshotRules(prior.Rules, current) {
+			s.RulePositions = prior.withHiddenPositions(positions, s.RulePositions, ruleCount)
+			return current
 		}
 	}
-	previous := *s
-	curByKey := make(map[string][]int, len(current))
-	for j := range current {
-		if curValid[j] {
-			curByKey[curKeys[j]] = append(curByKey[curKeys[j]], j)
-		}
-	}
-	curCursor := make(map[string]int, len(curByKey))
-	used := make([]bool, len(current))
-	patches := []subscriptionRulePatch{}
-	for i, r := range s.Snapshot.Rules {
-		found := -1
-		if k, ok := canonicalJSONKey(r); ok {
-			if list := curByKey[k]; curCursor[k] < len(list) {
-				found = list[curCursor[k]]
-				curCursor[k]++
-			}
-		}
-		if found < 0 {
-			patches = append(patches, subscriptionRulePatch{Original: r, Deleted: true, Position: i})
-		} else {
-			used[found] = true
-			if found != i {
-				patches = append(patches, subscriptionRulePatch{Original: r, Value: r, Position: found})
-			}
-		}
-	}
-	for i, r := range current {
-		if !used[i] {
-			patches = append(patches, subscriptionRulePatch{Value: r, Position: i})
-		}
-	}
-	// A field edit of one remote rule remains one object patch, not a
-	// deletion plus an unrelated insertion, so object-level restore/disable is exact.
-	addedByPos := make(map[int][]int)
-	for j := range patches {
-		if len(patches[j].Original) == 0 && len(patches[j].Value) > 0 {
-			addedByPos[patches[j].Position] = append(addedByPos[patches[j].Position], j)
-		}
-	}
-	for i := range patches {
-		if !patches[i].Deleted {
-			continue
-		}
-		if list := addedByPos[patches[i].Position]; len(list) > 0 {
-			j := list[0]
-			addedByPos[patches[i].Position] = list[1:]
-			patches[i].Value = patches[j].Value
-			patches[i].Deleted = false
-			patches[j].Value = nil
-		}
-	}
-	compact := make([]subscriptionRulePatch, 0, len(patches))
-	for _, p := range patches {
-		if len(p.Original) > 0 || len(p.Value) > 0 {
-			compact = append(compact, p)
-		}
-	}
-	patches = compact
-	// Keep explicitly disabled operations and skipped invalid operations until
-	// the user restores/deletes them; a switch must not silently forget them.
-	invalidSet := make(map[string]bool, len(s.Overlay.Invalid))
-	for _, entry := range s.Overlay.Invalid {
-		invalidSet[entry] = true
-	}
-	deletedByOrig := make(map[string][]int)
-	for j := range patches {
-		if patches[j].Deleted && len(patches[j].Original) > 0 {
-			if k, ok := canonicalJSONKey(patches[j].Original); ok {
-				deletedByOrig[k] = append(deletedByOrig[k], j)
-			}
-		}
-	}
-	for i, old := range s.Overlay.Rules {
-		if invalidSet[fmt.Sprintf("rule:%d", i)] || old.Disabled && len(old.Original) == 0 {
-			patches = append(patches, old)
-			continue
-		}
-		if old.Disabled {
-			if k, ok := canonicalJSONKey(old.Original); ok && len(deletedByOrig[k]) > 0 {
-				list := deletedByOrig[k]
-				patches[list[0]] = old
-				deletedByOrig[k] = list[1:]
-			}
-		}
-	}
+	patches, removed := captureRulePatches(s, prior, current)
 	s.Overlay.Rules = patches
-	s.RulePositions = previous.withoutRemovedAdditions(kernel, patches)
+	if len(removed) > 0 {
+		s.RulePositions = omitRuleSlots(s.RulePositions, removed)
+	}
 	if len(patches) > 0 {
 		snap := effectiveSubscription(s, kernel)
 		if len(snap.Rules) == len(positions) {
@@ -322,7 +255,117 @@ func captureSubscriptionLocal(s *fullSubscription, kernel map[string]json.RawMes
 		positions = keepTrailingSlots(positions, s.RulePositions)
 	}
 	s.RulePositions = positions
+	return current
 }
+
+// Match the accepted visible projection, not the remote snapshot: a local
+// addition or previous replacement already has an identity. Only unmatched
+// rows still at the same visible ordinal can be paired as field edits.
+func captureRulePatches(s *fullSubscription, prior fullSnapshot, current []json.RawMessage) ([]subscriptionRulePatch, map[int]bool) {
+	visible := make([]int, 0, len(prior.Rules))
+	for slot := range prior.slotRules {
+		if !prior.hiddenSlots[slot] {
+			visible = append(visible, slot)
+		}
+	}
+	// Reserve unchanged occurrences first, just as subscriptionRuleOrigins
+	// does. Editing the first of two equal rows must not move the second.
+	kept := make([]bool, len(prior.slotRules))
+	byKey := make(map[string][]int)
+	from := make([]int, len(current)) // edited row -> previous full slot, -1 for an insertion
+	for j, r := range current {
+		if j < len(visible) && sameJSON(prior.Rules[j], r) {
+			from[j], kept[visible[j]] = visible[j], true
+			continue
+		}
+		from[j] = -1
+		if k, ok := canonicalJSONKey(r); ok {
+			byKey[k] = append(byKey[k], j)
+		}
+	}
+	for j, slot := range visible {
+		if kept[slot] {
+			continue
+		}
+		r := prior.Rules[j]
+		if k, ok := canonicalJSONKey(r); ok && len(byKey[k]) > 0 {
+			j := byKey[k][0]
+			byKey[k] = byKey[k][1:]
+			from[j], kept[slot] = slot, true
+		}
+	}
+	for j, slot := range visible {
+		if !kept[slot] && j < len(current) && from[j] < 0 {
+			from[j], kept[slot] = slot, true
+		}
+	}
+
+	// Refill surviving slots in editor order. Hidden and newly deleted remote
+	// rows still count towards the remote ordinal; local rows sort before the
+	// next remote at the same key and do not move it.
+	invalid := make(map[string]bool, len(s.Overlay.Invalid))
+	for _, entry := range s.Overlay.Invalid {
+		invalid[entry] = true
+	}
+	removed := map[int]bool{}
+	patches := make([]subscriptionRulePatch, 0, len(s.Overlay.Rules))
+	position := 0
+	put := func(p subscriptionRulePatch, local bool) {
+		// MATCH-only profiles distinguish end additions from top by a nonzero key.
+		if len(s.Snapshot.Rules) > 0 {
+			p.Position = position
+		}
+		if !local {
+			position++
+			if !p.Deleted && !p.Disabled && sameJSON(p.Original, s.Snapshot.Rules[p.Position]) && sameJSON(p.Original, p.Value) {
+				return
+			}
+		}
+		patches = append(patches, p)
+	}
+	j := 0
+	insertions := func() {
+		for j < len(current) && from[j] < 0 {
+			put(subscriptionRulePatch{Value: current[j]}, true)
+			j++
+		}
+	}
+	for slot, original := range prior.slotRules {
+		_, local := prior.localSlots[slot]
+		if prior.hiddenSlots[slot] {
+			put(s.Overlay.Rules[prior.slotPatches[slot]], local)
+			continue
+		}
+		if !kept[slot] {
+			if local {
+				removed[slot] = true // no remote rule can return to a removed addition's slot
+			} else {
+				put(subscriptionRulePatch{Original: original, Deleted: true}, false)
+			}
+			continue
+		}
+		insertions()
+		source := from[j]
+		p := subscriptionRulePatch{Original: prior.slotRules[source], Value: current[j]}
+		if i, ok := prior.slotPatches[source]; ok {
+			old := s.Overlay.Rules[i]
+			if len(s.Snapshot.Rules) == 0 {
+				// With no remote rows, top/end belong to the destination
+				// slot. Keeping the source key would undo a drag on refresh.
+				p.Position = s.Overlay.Rules[prior.slotPatches[slot]].Position
+			}
+			if len(invalid) > 0 && invalid[fmt.Sprintf("rule:%d", i)] && sameJSON(p.Value, p.Original) {
+				p = old // the visible original is only a fallback
+			}
+		}
+		_, local = prior.localSlots[source]
+		put(p, local)
+		j++
+	}
+	insertions()
+	return patches, removed
+}
+
 func validOverlayRefs(raw json.RawMessage, names, sets map[string]bool) bool {
 	m := rawObject(raw)
 	for _, k := range []string{"members", "members_add"} {
@@ -416,6 +459,25 @@ func remoteRulePatch(s *fullSubscription, n int) *subscriptionRulePatch {
 	r := s.Snapshot.Rules[n]
 	s.Overlay.Rules = append(s.Overlay.Rules, subscriptionRulePatch{Original: r, Value: r, Position: n})
 	return &s.Overlay.Rules[len(s.Overlay.Rules)-1]
+}
+
+// Old model-2 writers could keep a live override after MATCH disappeared.
+// Only the explicitly written, still-active value belongs to the old projection.
+// An invalid marker means the override was already dormant, even if a later
+// manual choice happens to have exactly the same name.
+func legacyFinalProjected(s *fullSubscription, kernel map[string]json.RawMessage) bool {
+	return s.Model == 2 && subActive(*s) && s.Snapshot.Final == "" && s.PriorFinal != "" &&
+		s.Overlay.Final != nil && *s.Overlay.Final != "" && !slices.Contains(s.Overlay.Invalid, "final") &&
+		sameJSON(rawObject(kernel["routing"])["final"], rawJSON(*s.Overlay.Final))
+}
+
+func acceptedSubscription(s *fullSubscription, kernel map[string]json.RawMessage) fullSnapshot {
+	legacy := legacyFinalProjected(s, kernel)
+	snap := effectiveSubscription(s, kernel)
+	if legacy {
+		snap.Final = *s.Overlay.Final // detach must restore PriorFinal before reprojecting
+	}
+	return snap
 }
 
 func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessage) fullSnapshot {
@@ -607,13 +669,13 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 	}
 	if len(s.Overlay.Rules) > 0 {
 		type placed struct {
-			rule            json.RawMessage
-			position, order int
-			removed, hidden bool
+			rule                   json.RawMessage
+			position, order, patch int
+			removed, hidden        bool
 		}
 		placedRules := make([]placed, 0, len(snap.Rules)+len(s.Overlay.Rules))
 		for i, r := range snap.Rules {
-			placedRules = append(placedRules, placed{rule: r, position: i, order: i})
+			placedRules = append(placedRules, placed{rule: r, position: i, order: i, patch: -1})
 		}
 		origins := subscriptionRuleOrigins(s)
 		for i, p := range s.Overlay.Rules {
@@ -621,6 +683,7 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			if len(p.Original) > 0 && idx < 0 || !p.Deleted && !p.Disabled && !validOverlayRefs(p.Value, names, sets) {
 				s.Overlay.Invalid = append(s.Overlay.Invalid, fmt.Sprintf("rule:%d", i))
 				if idx >= 0 {
+					placedRules[idx].patch = i
 					continue // bad replacement: keep the original remote row
 				}
 				// An absent original stays invalid, not visible. Keep its slot
@@ -633,7 +696,7 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			// A hidden remote replacement still owns its slot. Dropping it here
 			// would let a later local addition consume that slot on restore.
 			placedRules = append(placedRules, placed{
-				rule: p.Value, position: p.Position, order: i - len(s.Overlay.Rules),
+				rule: p.Value, position: p.Position, order: i - len(s.Overlay.Rules), patch: i,
 				hidden: p.Disabled || p.Deleted,
 			})
 		}
@@ -650,16 +713,17 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 			}
 			return active[i].position < active[j].position
 		})
-		// Index both maps in the full order. Only the visible projection
+		// Index the maps in the full order. Only the visible projection
 		// omits hidden slots. A patch owns its slot only without a live origin.
+		snap.slotPatches = make(map[int]int, len(s.Overlay.Rules))
 		snap.localSlots = make(map[int]int)
 		snap.hiddenSlots = make(map[int]bool)
 		snap.Rules = make([]json.RawMessage, 0, len(active))
 		snap.slotRules = make([]json.RawMessage, len(active))
 		for i, pr := range active {
 			snap.slotRules[i] = pr.rule
-			if pr.order < 0 {
-				j := pr.order + len(s.Overlay.Rules)
+			if j := pr.patch; j >= 0 {
+				snap.slotPatches[i] = j
 				snap.slotRules[i] = s.Overlay.Rules[j].Original
 				if origins[j] < 0 {
 					snap.localSlots[i] = j
@@ -676,7 +740,7 @@ func effectiveSubscription(s *fullSubscription, kernel map[string]json.RawMessag
 		}
 	}
 	if s.Overlay.Final != nil {
-		if names[*s.Overlay.Final] {
+		if s.Snapshot.Final != "" && names[*s.Overlay.Final] {
 			snap.Final = *s.Overlay.Final
 		} else {
 			s.Overlay.Invalid = append(s.Overlay.Invalid, "final")
@@ -884,44 +948,6 @@ func refreshedRulePositions(old, next fullSnapshot, saved []int) []int {
 }
 
 // Removing a row shifts only the absolute slots that followed that row.
-// withoutRemovedAdditions returns the saved positions without the slots of local
-// additions that the new patches no longer contain. They never come back, so
-// theirs must not be mistaken for the place of a rule that the source removed.
-func (s fullSubscription) withoutRemovedAdditions(kernel map[string]json.RawMessage, patches []subscriptionRulePatch) []int {
-	if len(s.RulePositions) == 0 || !slices.ContainsFunc(s.Overlay.Rules, func(p subscriptionRulePatch) bool { return len(p.Original) == 0 }) {
-		return s.RulePositions
-	}
-	left := map[string]int{}
-	for _, p := range patches {
-		if k, ok := canonicalJSONKey(p.Value); ok && len(p.Original) == 0 {
-			left[k]++
-		}
-	}
-	snap := effectiveSubscription(&s, kernel)
-	remove := map[int]bool{}
-	var gone []int
-	for slot := range snap.slotRules {
-		index, local := snap.localSlots[slot]
-		if !local || len(s.Overlay.Rules[index].Original) > 0 {
-			continue
-		}
-		if k, ok := canonicalJSONKey(s.Overlay.Rules[index].Value); ok && left[k] > 0 {
-			left[k]--
-		} else {
-			gone = append(gone, slot)
-		}
-	}
-	// An addition that only reads differently now was edited, not removed.
-	edited := 0
-	for _, n := range left {
-		edited += n
-	}
-	for _, slot := range gone[min(edited, len(gone)):] {
-		remove[slot] = true
-	}
-	return omitRuleSlots(s.RulePositions, remove)
-}
-
 func omitRuleSlots(positions []int, remove map[int]bool) []int {
 	kept := make([]int, 0, len(positions))
 	for i, pos := range positions {
@@ -1087,6 +1113,19 @@ func attachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, po
 		kernel[p.k] = rawJSON(append(rawArray(kernel, p.k), p.v...))
 	}
 	routing := rawObject(kernel["routing"])
+	attachSubscriptionRules(routing, snap, position)
+	if snap.Final != "" {
+		routing["final"] = rawJSON(snap.Final)
+	}
+	kernel["routing"] = rawJSON(routing)
+	for k, b := range map[string]json.RawMessage{"geoip": snap.GeoIP, "asn": snap.ASN} {
+		if len(b) > 0 && len(kernel[k]) == 0 {
+			kernel[k] = b
+		}
+	}
+}
+
+func attachSubscriptionRules(routing map[string]json.RawMessage, snap fullSnapshot, position int) {
 	rules := rawArray(routing, "rules")
 	position = max(0, min(position, len(rules)))
 	contiguous := true
@@ -1113,33 +1152,32 @@ func attachSubscription(kernel map[string]json.RawMessage, snap fullSnapshot, po
 		rules = append(append(append([]json.RawMessage{}, rules[:position]...), snap.Rules...), rules[position:]...)
 	}
 	routing["rules"] = rawJSON(rules)
-	if snap.Final != "" {
-		routing["final"] = rawJSON(snap.Final)
+}
+
+func unownedRules(rules, projected []json.RawMessage) ([]json.RawMessage, error) {
+	if len(projected) == 0 {
+		return rules, nil
 	}
-	kernel["routing"] = rawJSON(routing)
-	for k, b := range map[string]json.RawMessage{"geoip": snap.GeoIP, "asn": snap.ASN} {
-		if len(b) > 0 && len(kernel[k]) == 0 {
-			kernel[k] = b
+	positions, err := ownedRulePositions(rules, projected)
+	if err != nil {
+		return nil, err
+	}
+	owned := make([]bool, len(rules))
+	for _, i := range positions {
+		owned[i] = true
+	}
+	manual := make([]json.RawMessage, 0, len(rules)-len(positions))
+	for i, r := range rules {
+		if !owned[i] {
+			manual = append(manual, r)
 		}
 	}
+	return manual, nil
 }
 
 func manualSubscriptionRules(kernel map[string]json.RawMessage, snap fullSnapshot) []json.RawMessage {
 	rules := rawArray(rawObject(kernel["routing"]), "rules")
-	if len(snap.Rules) == 0 {
-		return rules
-	}
-	if positions, e := ownedRulePositions(rules, snap.Rules); e == nil {
-		owned := map[int]bool{}
-		for _, i := range positions {
-			owned[i] = true
-		}
-		manual := []json.RawMessage{}
-		for i, r := range rules {
-			if !owned[i] {
-				manual = append(manual, r)
-			}
-		}
+	if manual, err := unownedRules(rules, snap.Rules); err == nil {
 		return manual
 	}
 	// Legacy edited blocks have no stable ids. Equal match conditions prove a
@@ -1280,6 +1318,130 @@ func validateOwnedEdits(previous, next, owned []json.RawMessage) error {
 	return nil
 }
 
+// A draft adding a missing group, node or rule set still displays the old
+// fallback rows. Capture against the accepted graph before resolving the edited
+// overlay on the new graph. An unrelated selection must not rewrite routing.
+func recordActiveEdits(s, old *fullSubscription, previous, kernel map[string]json.RawMessage) error {
+	legacy := legacyFinalProjected(old, previous) && legacyFinalProjected(s, kernel)
+	captureSubscriptionSettings(s, kernel)
+	invalid := s.Overlay.Invalid // effectiveSubscription recomputes the entire list
+	recheck := s.Model == 2 && slices.ContainsFunc(invalid, func(key string) bool {
+		return strings.HasPrefix(key, "group:") || strings.HasPrefix(key, "rule:") || key == "final" && s.Snapshot.Final != ""
+	}) && (!bytes.Equal(previous["groups"], kernel["groups"]) || !bytes.Equal(previous["outbounds"], kernel["outbounds"]) ||
+		!bytes.Equal(previous["rule_sets"], kernel["rule_sets"]) || !bytes.Equal(previous["providers"], kernel["providers"]))
+	if !recheck && s.Model == 2 && bytes.Equal(previous["routing"], kernel["routing"]) {
+		return nil
+	}
+	snap := effectiveSubscription(old, previous)
+	manual, unambiguous, err := manualRulesForEdit(previous, kernel, snap)
+	if err != nil {
+		if s.Model == 2 {
+			return err
+		}
+		manual, unambiguous = manualSubscriptionRules(previous, snap), true
+	}
+	// Extra manual copies alone are allowed but never become local additions.
+	visible := snap.Rules
+	if unambiguous {
+		graph := kernel
+		if recheck {
+			graph = previous
+		}
+		visible = captureSubscriptionRules(s, graph, rawArray(rawObject(kernel["routing"]), "rules"), manual)
+	}
+	if recheck {
+		next := effectiveSubscription(s, kernel)
+		if err := resolveSubscriptionGroups(kernel, snap, next, invalid); err != nil {
+			return err
+		}
+		if err := resolveSubscriptionRouting(kernel, visible, next); err != nil {
+			return err
+		}
+	}
+	// An ordinary save does not detach a legacy override. Keep the evidence
+	// until detach, unless the user chose a different manual Final.
+	if s.Model == 2 && s.Snapshot.Final == "" && s.Overlay.Final != nil {
+		i := slices.Index(s.Overlay.Invalid, "final")
+		if legacy && i >= 0 {
+			s.Overlay.Invalid = slices.Delete(s.Overlay.Invalid, i, i+1)
+		} else if !legacy && i < 0 {
+			s.Overlay.Invalid = append(s.Overlay.Invalid, "final")
+		}
+	}
+	return nil
+}
+
+// Only an unchanged fallback may be replaced by a recovered group. Group
+// patches and routing share the same invalid list, so commit both projections
+// together. Keep the draft's order and all manual or unrelated groups intact.
+func resolveSubscriptionGroups(kernel map[string]json.RawMessage, prior, next fullSnapshot, invalid []string) error {
+	pending := map[string]bool{}
+	for _, key := range invalid {
+		if name, ok := strings.CutPrefix(key, "group:"); ok {
+			pending[name] = true
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	groups := rawArray(kernel, "groups")
+	index := make(map[string]int, len(groups))
+	for i, g := range groups {
+		index[rawName(g)] = i
+	}
+	changed := false
+	for i, g := range next.Groups {
+		name := rawName(g)
+		if !pending[name] {
+			continue
+		}
+		j, ok := index[name]
+		if !ok || i >= len(prior.Groups) || rawName(prior.Groups[i]) != name {
+			return fmt.Errorf("missing subscription group fallback")
+		}
+		if sameJSON(groups[j], g) {
+			continue
+		}
+		// Preferences are captured separately. A concurrent selection is
+		// safe only if the recovered member set still carries it verbatim.
+		if len(groupDiff(prior.Groups[i], groups[j])) != 0 || !sameJSON(rawJSON(groupState(groups[j])), rawJSON(groupState(g))) {
+			return fmt.Errorf("conflicting subscription group edit")
+		}
+		groups[j], changed = g, true
+	}
+	if changed {
+		kernel["groups"] = rawJSON(groups)
+	}
+	return nil
+}
+
+func resolveSubscriptionRouting(kernel map[string]json.RawMessage, visible []json.RawMessage, next fullSnapshot) error {
+	routing := rawObject(kernel["routing"])
+	rulesChanged := !sameSnapshotRules(visible, next.Rules)
+	finalChanged := next.Final != "" && next.Final != subscriptionManualFinal(routing)
+	if !rulesChanged && !finalChanged {
+		return nil
+	}
+	if rulesChanged {
+		kept, err := unownedRules(rawArray(routing, "rules"), visible)
+		if err != nil {
+			return err
+		}
+		routing["rules"] = rawJSON(kept)
+		attachSubscriptionRules(routing, next, len(kept))
+		// A recovered row identical to a manual row would make future
+		// detaches ambiguous. Refuse this draft rather than guessing.
+		if _, err := ownedRulePositions(rawArray(routing, "rules"), next.Rules); err != nil {
+			return err
+		}
+	}
+	if finalChanged {
+		routing["final"] = rawJSON(next.Final)
+	}
+	kernel["routing"] = rawJSON(routing)
+	return nil
+}
+
 func recordSubscriptionEdits(before, after document) (string, error) {
 	a, e := sourceJSON(before)
 	if e != nil {
@@ -1337,9 +1499,13 @@ func recordSubscriptionEdits(before, after document) (string, error) {
 					return "", fmt.Errorf("subscription group identity cannot be removed")
 				}
 			}
-			snap := effectiveSubscription(&o, previous)
-			manual := manualRulesForEdit(previous, kernel, snap)
-			captureSubscriptionLocal(s, kernel, manual)
+			routing, groups := kernel["routing"], kernel["groups"]
+			if err := recordActiveEdits(s, &o, previous, kernel); err != nil {
+				return "", err
+			}
+			if !bytes.Equal(routing, kernel["routing"]) || !bytes.Equal(groups, kernel["groups"]) {
+				b["kernel"] = rawJSON(kernel)
+			}
 		}
 	}
 	b["subscriptions"] = rawJSON(subs)
@@ -1425,6 +1591,13 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 	if ruleOps > 1 {
 		return nil, fail("invalid_params", "rules", "Expected one subscription rule operation")
 	}
+	if p.RemoveInvalid != "" && !slices.ContainsFunc(subs, func(s fullSubscription) bool {
+		return s.ID == p.ID && slices.Contains(s.Overlay.Invalid, p.RemoveInvalid)
+	}) {
+		// Cleanup addresses the accepted list, not any patch that happens
+		// to occupy the same index after an intervening save.
+		return nil, fail("invalid_params", "remove_invalid", "Unknown invalid subscription edit")
+	}
 	var activation *fullSubscription
 	found := target == ""
 	for i := range subs {
@@ -1436,13 +1609,17 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 				return nil, err
 			}
 		} else if s.ID == p.ID || subActive(*s) {
-			h.hydrateSubscription(s)
+			if !h.hydrateSubscription(s) && s.ID == p.ID && (ruleOps > 0 || p.RemoveInvalid != "") {
+				// A missing inactive snapshot cannot establish rule ownership
+				// or safely renumber the surviving invalid entries.
+				return nil, fail("subscription_conflict", "subscriptions.snapshot", "订阅快照缺失或无效，请先更新订阅；原配置已保留")
+			}
 		}
 	}
 	for i := range subs {
 		s := &subs[i]
 		if subActive(*s) {
-			snap := effectiveSubscription(s, kernel)
+			snap := acceptedSubscription(s, kernel)
 			// The IPC indices refer to the accepted overlay, not to a diff
 			// reconstructed from the visible rules. Keep that array intact and
 			// detach the old projection before rendering the requested change.
@@ -1745,43 +1922,65 @@ func (h *Host) selectSubscription(raw json.RawMessage) (any, *Error) {
 // The normal "new rule" editor creates a manual rule. Only edits of remote
 // rules (or explicit overlay additions) are subscription-local. UI operations
 // save one change at a time, so added/deleted/replaced manual rules are exact.
-// withoutOwnedRules removes the subscription's rows, unless some are missing or
-// repeated and the rest cannot be attributed.
-func withoutOwnedRules(rules, owned []json.RawMessage) ([]json.RawMessage, bool) {
-	quota := make(map[string]int, len(owned))
-	for _, r := range owned {
+func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnapshot) ([]json.RawMessage, bool, error) {
+	after := rawArray(rawObject(next["routing"]), "rules")
+	quota := make(map[string]int, len(snap.Rules))
+	order := make([]string, len(snap.Rules))
+	for i, r := range snap.Rules {
 		k, ok := canonicalJSONKey(r)
 		if !ok {
-			return nil, false
+			return nil, false, fmt.Errorf("missing rule ownership")
 		}
 		quota[k]++
+		order[i] = k
 	}
-	rest := make([]json.RawMessage, 0, max(0, len(rules)-len(owned)))
-	for _, r := range rules {
+	unambiguous, moved := true, false
+	var before []json.RawMessage
+	rest := make([]json.RawMessage, 0, max(0, len(after)-len(snap.Rules)))
+	for i, r := range after {
 		k, ok := canonicalJSONKey(r)
 		if n, mine := quota[k]; ok && mine {
-			if n == 0 {
-				return nil, false
+			if n > 0 {
+				j := i - len(rest)
+				moved = moved || order[j] != k
+				if !moved && j < len(snap.Positions) && snap.Positions[j] != i {
+					// Absolute slots can predate an extra manual insertion.
+					// An unchanged row at its actual index has not moved.
+					if before == nil {
+						before = rawArray(rawObject(previous["routing"]), "rules")
+					}
+					moved = i >= len(before) || !sameJSON(before[i], r)
+				}
+				quota[k]--
+				continue
 			}
-			quota[k]--
-			continue
+			unambiguous = false
 		}
 		rest = append(rest, r)
 	}
-	return rest, len(rest)+len(owned) == len(rules)
-}
-
-func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnapshot) []json.RawMessage {
-	manual := manualSubscriptionRules(previous, snap)
-	// A settings-only edit cannot change the manual rows. Keep ownership
-	// validation above, but avoid decoding and indexing every rule twice.
-	if bytes.Equal(previous["routing"], next["routing"]) {
-		return manual
+	if len(rest)+len(snap.Rules) == len(after) {
+		// A complete quota need not be the original projection: dropping
+		// the first A in A,B,C,A can make the manual copy look like a move.
+		// Accept a move only from a uniquely owned list. Removing the extra
+		// copy without disturbing the projection needs no such inference.
+		if unambiguous && moved {
+			if before == nil {
+				before = rawArray(rawObject(previous["routing"]), "rules")
+			}
+			if _, err := ownedRulePositions(before, snap.Rules); err != nil {
+				return nil, false, err
+			}
+		}
+		return rest, unambiguous, nil
 	}
-	before := rawArray(rawObject(previous["routing"]), "rules")
-	after := rawArray(rawObject(next["routing"]), "rules")
-	if rest, ok := withoutOwnedRules(after, snap.Rules); ok {
-		return rest // every subscription row is still there: the others are manual
+	if before == nil {
+		before = rawArray(rawObject(previous["routing"]), "rules")
+	}
+	manual, err := unownedRules(before, snap.Rules)
+	if err != nil {
+		// A projected row disappeared but the accepted list was already
+		// ambiguous. Legacy condition matching would absorb manual copies.
+		return nil, false, err
 	}
 	if len(after) == len(before) && len(manual) > 0 {
 		afterSet := make(map[string]bool, len(after))
@@ -1829,7 +2028,7 @@ func manualRulesForEdit(previous, next map[string]json.RawMessage, snap fullSnap
 			manual = append(manual, added...)
 		}
 	}
-	return manual
+	return manual, true, nil
 }
 
 // Hidden rules and inactive profiles keep their place as a number of manual
@@ -1865,7 +2064,10 @@ func shiftHiddenRules(previous, next map[string]json.RawMessage, old, subs []ful
 		if err != nil {
 			return // ownership is reported by the edit itself
 		}
-		edited := manualRulesForEdit(previous, next, snap)
+		edited, unambiguous, err := manualRulesForEdit(previous, next, snap)
+		if err != nil || !unambiguous {
+			return
+		}
 		quota := map[string]int{}
 		for _, r := range edited {
 			if k, ok := canonicalJSONKey(r); ok {
@@ -2289,13 +2491,4 @@ func subscriptionOwnershipFailure(e error) *Error {
 	err := fail("subscription_conflict", section, "订阅对象归属冲突，原配置已保留")
 	err.Detail = &ResourceDetail{Resource: "subscription", Ordinal: ordinal, Source: "local", Stage: "validate", Category: "invalid_format", Route: "direct"}
 	return err
-}
-
-func sameRuleCondition(a, b json.RawMessage) bool {
-	x, y := rawObject(a), rawObject(b)
-	for _, k := range []string{"action", "outbound", "no_resolve"} {
-		delete(x, k)
-		delete(y, k)
-	}
-	return sameJSON(rawJSON(x), rawJSON(y))
 }

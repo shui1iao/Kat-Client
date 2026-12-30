@@ -34,3 +34,11 @@ export function regionOf(name: string) {
 export function bareName(label: string): string {
   return label.replace(/[\u{1F1E6}-\u{1F1FF}]{2}\s*/gu, '').trim() || label;
 }
+
+/** Do not repeat a separately displayed flag. A differing node flag is still meaningful. */
+export function nodeBesideFlag(name: string, iso?: string) {
+  if (!iso || !/^[A-Z]{2}$/.test(iso)) return name;
+  const flag = isoToFlag(iso);
+  if (!name.includes(flag)) return name;
+  return name.replace(flag, '').replace(/^[\s|·_–—-]+/, '').trim() || name;
+}

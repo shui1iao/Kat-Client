@@ -2,7 +2,7 @@ import { useSoftwareUpdates, SoftwareUpdateLayer, UpdateNotices } from './compon
 import { ToastHost } from './components/Toast';
 import { OperationError } from './components/OperationError';
 import { Modal } from './components/Editors';
-import { useEffect, useState } from 'react';
+import { startTransition, useCallback, useEffect, useState } from 'react';
 import { TitleBar, useWindowDrag } from './components/TitleBar';
 import { Sidebar, PAGE_IDS, PAGE_LABEL, type PageId } from './components/Sidebar';
 import { ModeControl, NetToggles } from './components/SideControls';
@@ -26,7 +26,6 @@ import { useTheme } from './lib/theme';
 import { useSidebar } from './lib/sidebar';
 import { TooltipHost } from './components/Tooltip';
 import { installInputModality } from './lib/inputModality';
-import { installExitGhosts } from './lib/exitGhost';
 import { trackPress } from './lib/continuity';
 import { installScrollFade } from './lib/scrollFade';
 import { EditorSessionContext } from './components/Editors';
@@ -60,11 +59,16 @@ function parseRouteHash(): {
 
 export default function App() {
   useEffect(installInputModality, []);
-  useEffect(installExitGhosts, []);
   useEffect(trackPress, []);
   useEffect(installScrollFade, []);
   const [initial] = useState(parseRouteHash);
-  const [page, setPage] = useState<PageId>(initial.page);
+  const [page, selectPage] = useState<PageId>(initial.page);
+  // The long settings form and the editor can yield between components. Keep
+  // the previous page intact until the next one is actually ready to show.
+  const setPage = useCallback((next: PageId) => {
+    if (next === 'settings' || next === 'config') startTransition(() => selectPage(next));
+    else selectPage(next);
+  }, []);
   const [rulesTab, setRulesTab] = useState<'rules' | 'resources'>(initial.rulesTab ?? 'rules');
   const [settingsSection, setSettingsSection] = useState({ key: initial.settingsSection ?? 'general' as SettingsSection });
   const [logTab, setLogTab] = useState<LogTab>(initial.logTab ?? 'conn');
@@ -77,7 +81,7 @@ export default function App() {
   const [theme, setTheme] = useTheme();
   const [motion, setMotion] = useMotion();
   const c = useClient(page === 'connections');
-  const diagnostics = useNetworkDiagnostics(c);
+  const diagnostics = useNetworkDiagnostics();
   const sidebar = useSidebar();
 
   useEffect(() => {
@@ -166,7 +170,7 @@ export default function App() {
             footer={
               <SideStatus
                 c={c}
-                ratesShown={page !== 'overview'}
+                ratesShown={!sidebar.collapsed}
                 onSettings={() => {
                   setSettingsSection({ key: 'kernel' });
                   go('settings');

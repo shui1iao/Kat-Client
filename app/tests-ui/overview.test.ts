@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byteAxis } from '../src/charts/scale.ts';
 import { clockStr, dateStr, hmStr, showBytes, trafficClock, trafficSlices } from '../src/client/display.ts';
-import { domainRanking, todayTraffic, usageStats } from '../src/charts/traffic.ts';
+import { domainRanking, policyDistribution, todayTraffic, usageStats } from '../src/charts/traffic.ts';
 import { normalizeConnections, normalizeSpeedHistory, normalizeStatus, captureCloseTargets } from '../src/client/normalize.ts';
 import { connectionRates, confirmedClosures } from '../src/client/presentation.ts';
 import { ReadLane, closedLimit, expired, mergeFine, rateTime, windowSamples } from '../src/client/realtime.ts';
@@ -62,6 +62,36 @@ test('usage and domain ranks stop at the same Shanghai date across month and lea
   assert.deepEqual(week.bars.map(b => b.label), ['02-24', '02-25', '02-26', '02-27', '02-28', '02-29', '03-01']);
   assert.equal(week.total, 14);
   assert.equal(domainRanking(t, '7d', date).items[0].total, week.total);
+});
+
+test('when the daily series is absent, today counters count once in this month and the last week', () => {
+  const t = trafficOf({ daily: null, today_up: 4, today_down: 8, today_direct_up: 3 });
+  const today = todayTraffic(t, '2026-12-05');
+  for (const range of ['today', '7d', 'month'] as const) {
+    const usage = usageStats(t, range, today, 10);
+    assert.deepEqual([usage.total, usage.direct, usage.proxy], [12, 3, 9]);
+  }
+  const prior = trafficOf({ daily: [{ date: '2026-12-04', up: 4, down: 8 }], today_up: 4, today_down: 8 });
+  assert.equal(usageStats(prior, '7d', todayTraffic(prior, '2026-12-05'), 0).total, 12);
+});
+
+test('policy counters follow raw group identities, even for identical display labels and Direct aliases', () => {
+  const t = trafficOf({ groups: [{ name: 'a', up: 4, down: 6 }, { name: 'b', up: 1, down: 2 }], direct_down: 5, direct_up: 0 });
+  const meta = [{ name: 'a', type: 'smart', icon: 'one' }, { name: 'b', type: 'select', icon: 'two' }];
+  const distribution = policyDistribution(t, meta, () => 'Direct');
+  assert.equal(distribution.total, 18);
+  assert.deepEqual(distribution.slices.map(s => [s.id, s.groupType, s.iconUrl]), [
+    ['a', 'smart', 'one'], ['direct', 'direct', undefined], ['b', 'select', 'two'],
+  ]);
+  assert.equal(t.groups?.length, 2);
+  const legacy = trafficOf({ groups: [{ name: 'direct', up: 0, down: 5 }], direct_down: 5 });
+  assert.equal(policyDistribution(legacy, [], x => x).total, 5);
+});
+
+test('the domain count and ranking include only sites with recorded traffic', () => {
+  const date = '2026-12-05';
+  const t = trafficOf({ daily: [{ date, up: 4, down: 1, domains: [null, { name: 'empty', up: 0, down: 0 }, { name: 'site', up: 4, down: 1 }] }] });
+  assert.deepEqual(domainRanking(t, 'today', date).items.map(x => x.name), ['site']);
 });
 
 test('domain fallback is runtime-only and never leaks into an empty historical window', () => {

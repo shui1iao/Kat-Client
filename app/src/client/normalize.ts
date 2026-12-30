@@ -1,6 +1,6 @@
 import type {
   ConnLogsReply, ConnectionsReply, CoreStatus, DesktopPreferences, DesktopSettingsReply,
-  DiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
+  DiagnosticReply, NetworkDiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
   LogEntry, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState, UpdateTask,
 } from './types';
 
@@ -328,6 +328,14 @@ export const normalizeKernelLogs = (raw: unknown): KernelLogsReply =>
     message: str(e.message),
   }));
 export const normalizeDNSLogs = (raw: unknown): DNSLogsReply => logReply(raw, (e) => ({ ...e, addresses: strList(e.addresses) }));
+
+export function normalizeNetworkDiagnostic(raw: unknown): NetworkDiagnosticReply {
+  if (!isObj(raw) || typeof raw.at !== 'string' || !raw.at || (raw.items !== null && !Array.isArray(raw.items))) {
+    throw new InvalidReplyError('网络检测结果');
+  }
+  const items = objects<NetworkDiagnosticReply['items'][number]>(raw.items).map((x) => ({ ...x, chain: strList(x.chain) }));
+  return { at: raw.at, items };
+}
 
 export function normalizeResources(raw: unknown): ResourcesReply {
   return { items: objects<ResourcesReply['items'][number]>(isObj(raw) ? raw.items : undefined) };

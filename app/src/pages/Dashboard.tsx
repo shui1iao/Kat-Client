@@ -1,11 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FlowChart, type FlowPick } from '../charts/FlowChart';
 import { DomainRankList, TrafficDistribution } from '../charts/TrafficDistribution';
-import { domainRanking, todayTraffic, usageStats, type UsageRange } from '../charts/traffic';
+import { domainRanking, policyDistribution, todayTraffic, usageStats, type UsageRange } from '../charts/traffic';
 import { WeekBars } from '../charts/WeekBars';
-import { SERIES_COLORS, countStr, showBytes, showDuration, showRate, trafficClock, trafficSlices } from '../client/display';
-import { flowModel, type FlowSlots } from '../client/flow';
-import type { ConnectionInfo, CoreStatus, Group } from '../client/types';
+import { countStr, showBytes, showDuration, showRate, trafficClock } from '../client/display';
+import { activeCounts, flowModel, type FlowSlots } from '../client/flow';
+import { diagnosticIcon } from '../client/diagnostics';
+import type { ConnectionInfo } from '../client/types';
 import type { Client } from '../client/useClient';
 import { PolicyMiniIcon } from '../components/EntityIcons';
 import { Icon } from '../components/Icon';
@@ -19,24 +20,6 @@ type Panel = 'flow' | 'usage' | 'check';
 type Rank = 'domain' | 'policy';
 const PANELS: Panel[] = ['flow', 'usage', 'check'];
 const NO_ITEMS: ConnectionInfo[] = [];
-
-function policyDistribution(t: CoreStatus['traffic'] | undefined, groups: Group[] | undefined, label: Client['label']) {
-  const meta = new Map((groups ?? []).map((g) => [label(g.name), { icon: g.icon as string | undefined, type: g.type }]));
-  const raw = (t?.groups ?? []).map((g) => ({ ...g, name: label(g.name) }));
-  if ((t?.direct_up || t?.direct_down) && !raw.some((g) => g.name.toLowerCase() === 'direct')) {
-    raw.push({ name: 'direct', up: t?.direct_up ?? 0, down: t?.direct_down ?? 0 });
-  }
-  let n = 0;
-  const slices = trafficSlices(raw).map((s) => {
-    const kind = s.label === '直连' ? 'direct' : s.label.toLowerCase();
-    const own = meta.get(s.label);
-    if (kind === 'direct' || kind === 'reject') {
-      return { ...s, label: kind === 'direct' ? 'Direct' : 'Reject', iconUrl: own?.icon, groupType: kind, color: kind === 'direct' ? 'var(--direct)' : 'var(--bad)' };
-    }
-    return { ...s, iconUrl: own?.icon, groupType: own?.type ?? 'select', color: SERIES_COLORS[n++ % SERIES_COLORS.length] };
-  });
-  return { slices, total: slices.reduce((sum, d) => sum + d.value, 0) };
-}
 
 /** One line on whether Kat is in the way of the traffic, and since when. */
 function connectionState(c: Client): { tone: 'on' | 'wait' | 'bad' | 'off'; text: string; connected: boolean } {
@@ -108,13 +91,14 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   let { tcp, udp } = s?.connections ?? {};
   const items = running && !c.connectionError ? s?.connections.items ?? NO_ITEMS : NO_ITEMS;
   if (items.length && (tcp == null || udp == null)) {
-    udp ??= items.reduce((n, x) => n + Number(x.network === 'udp'), 0);
-    tcp ??= items.length - udp;
+    const counts = activeCounts(items);
+    udp ??= counts.udp;
+    tcp ??= counts.tcp;
   }
   const slots = useRef<FlowSlots>([[], [], []]);
   const flow = useMemo(
-    () => flowModel(panel === 'flow' ? items : NO_ITEMS, c.connectionSpeeds, c.label, slots.current),
-    [panel, items, c.connectionSpeeds, c.label],
+    () => flowModel(panel === 'flow' ? items : NO_ITEMS, c.connectionSpeeds, slots.current),
+    [panel, items, c.connectionSpeeds],
   );
   useLayoutEffect(() => {
     if (panel === 'flow') slots.current = flow.slots;
@@ -122,6 +106,11 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   const programs = useMemo(() => new Map((panel === 'flow' ? items : NO_ITEMS).map((x) => [x.process_name || '', x.process_path])), [panel, items]);
   const names = useMemo(() => (groups ?? []).map((g) => g.name), [groups]);
   const proxiedPart = flow.proxied;
+  const groupIcon = (name: string) => {
+    const group = groups?.find(g => g.name === name);
+    const icon = panel === 'check' ? diagnosticIcon(group?.icon) : group?.icon;
+    return <PolicyMiniIcon name={c.label(name)} iconUrl={icon} groupType={group?.type} running={running} />;
+  };
 
   const openUsage = (range: UsageRange) => {
     setUsageRange(range);
@@ -132,31 +121,16 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   return (
     <div className="overview">
       <section className="hero" aria-label="实时速率">
-        <div className="hero-state">
-          <i className={'state-dot is-' + link.tone} />
-          <span>{link.text}</span>
-          {running && <span className="muted num">已运行 {showDuration(s?.runtime.uptime_ms)}</span>}
-        </div>
-        <div className="hero-rates">
-          <div className="is-down">
-            <span className="hero-label"><Icon name="arrowDown" size={15} stroke={2} />下载</span>
-            <Reading value={running ? showRate(t?.down_rate) : '—'} size="big" />
-          </div>
-          <div className="is-up">
-            <span className="hero-label"><Icon name="arrowUp" size={15} stroke={2} />上传</span>
-            <Reading value={running ? showRate(t?.up_rate) : '—'} size="small" />
-          </div>
-        </div>
-        <RatePanel c={c} />
-        <div className="hero-foot">
-          {([['today', '今天', today], ['month', '本月', month]] as const).map(([range, label, v]) => (
-            <button key={range} type="button" className="hero-usage" onClick={() => openUsage(range)} aria-label={`${label} ${showBytes(t ? v.total : null)}，查看用量`}>
-              <Ring part={v.total > 0 ? v.proxy / v.total : 0} />
-              <span className="muted">{label}</span>
-              <span className="num">{metric(showBytes(t ? v.total : null))}</span>
-            </button>
-          ))}
-          {!link.connected && (
+        <RatePanel
+          c={c}
+          status={
+            <>
+              <i className={'state-dot is-' + link.tone} />
+              <span className="ell" {...tip(link.text, true)}>{link.text}</span>
+              {running && <span className="muted num">已运行 {showDuration(s?.runtime.uptime_ms)}</span>}
+            </>
+          }
+          action={!link.connected && (
             empty ? (
               <button type="button" className="btn primary" onClick={onSubscriptions}><Icon name="plus" size={16} />添加订阅</button>
             ) : (
@@ -165,6 +139,26 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
               </button>
             )
           )}
+        >
+          <div className="hero-rates">
+            <div className="is-down">
+              <span className="hero-label"><Icon name="arrowDown" size={15} stroke={2} />下载</span>
+              <Reading value={running ? showRate(t?.down_rate) : '—'} size="big" />
+            </div>
+            <div className="is-up">
+              <span className="hero-label"><Icon name="arrowUp" size={15} stroke={2} />上传</span>
+              <Reading value={running ? showRate(t?.up_rate) : '—'} size="small" />
+            </div>
+          </div>
+        </RatePanel>
+        <div className="hero-foot">
+          {([['today', '今天', today], ['month', '本月', month]] as const).map(([range, label, v]) => (
+            <button key={range} type="button" className="hero-usage" onClick={() => openUsage(range)} aria-label={`${label} ${showBytes(t ? v.total : null)}，查看用量`}>
+              <Ring part={v.total > 0 ? v.proxy / v.total : 0} />
+              <span className="muted">{label}</span>
+              <span className="num">{metric(showBytes(t ? v.total : null))}</span>
+            </button>
+          ))}
         </div>
       </section>
 
@@ -187,7 +181,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
               {panel === 'flow' && (
                 <div className="flow-sum num">
                   <button type="button" className="flow-count" onClick={() => onConnections(null)}
-                    {...tip(running ? `TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(s?.connections.total)}` : null)}>
+                    {...tip(running ? `TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(s?.connections.total)}\n相同连接可能合并显示，活跃数按连接 ID 统计；旧内核未提供时按行统计。` : null)}>
                     <Icon name="connections" size={15} />
                     <b>{running ? countStr(c.connectionError ? null : s?.connections.active) : '—'}</b>个连接
                   </button>
@@ -220,10 +214,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
             <FlowChart
               model={flow}
               groups={names}
-              groupIcon={(name) => {
-                const g = groups?.find((x) => x.name === name);
-                return <PolicyMiniIcon name={c.label(name)} iconUrl={g?.icon} groupType={g?.type} running={running} />;
-              }}
+              groupIcon={groupIcon}
               label={c.label}
               paths={programs}
               moving={moving}
@@ -243,27 +234,30 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                 <WeekBars data={usage.bars} mode={usageRange} />
               </div>
               <div className="usage-rank">
-                <Segmented
-                  ariaLabel="排行分类"
-                  value={rank}
-                  onChange={setRank}
-                  options={[
-                    { value: 'domain', label: '网站' },
-                    { value: 'policy', label: '策略组' },
-                  ]}
-                />
+                <div className="rank-header">
+                  <Segmented
+                    ariaLabel="排行分类"
+                    value={rank}
+                    onChange={setRank}
+                    options={[
+                      { value: 'domain', label: '网站' },
+                      { value: 'policy', label: '策略组' },
+                    ]}
+                  />
+                  <span className="muted num">{policies || domains?.runtime ? '本次运行' : `共 ${t ? countStr(domains?.items.length ?? 0) : '—'} 个`}</span>
+                </div>
                 {domains && <DomainRankList items={domains.items} />}
                 {policies && <TrafficDistribution items={policies.slices} total={policies.total} running={running} />}
                 <footer className="usage-foot num">
                   {domains
-                    ? <span>{domains.runtime ? '本次运行' : '每天最多记录前 12 个网站'}<b>共 {t ? countStr(domains.items.length) : '—'} 个</b></span>
-                    : <span>本次运行<b>{metric(showBytes(policies?.total))}</b></span>}
+                    ? <span>{domains.runtime ? '网站用量' : '每日记录前 12 个网站'}</span>
+                    : <span {...tip('按经过的策略组和 Direct 分别累计，同一连接经过多跳会重复计入。')}>策略合计<b>{metric(showBytes(t ? policies?.total : null))}</b></span>}
                   <span>累计<b>{metric(showBytes(lifetime))}</b></span>
                 </footer>
               </div>
             </div>
           )}
-          {panel === 'check' && <NetworkDiagnostics c={c} tools={toolSlot} state={diagnostics} />}
+          {panel === 'check' && <NetworkDiagnostics c={c} tools={toolSlot} state={diagnostics} groupIcon={groupIcon} />}
         </Swap>
       </Card>
     </div>
