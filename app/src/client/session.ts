@@ -7,6 +7,10 @@ export const replyFormat = (format?: DocumentFormat): DocumentFormat => {
   if (!['json', 'yaml', 'yml'].includes(format)) throw new Error('不支持的配置格式');
   return format;
 };
+/** The accepted document just before and just after one save. */
+interface Version { text: string; format: DocumentFormat }
+export interface Commit { before: Version; after: Version }
+export const sameVersion = (a: Version, b: Version) => a.text === b.text && a.format === b.format;
 interface EditorSave { draft: string; format: DocumentFormat; core: string | null }
 interface DocumentAPI { validate(text: string, format: DocumentFormat): Promise<unknown>; apply(text: string, format: DocumentFormat): Promise<DocumentReply> }
 // Ordinary runtime refreshes never enter this object. Only an uncertain mutation
@@ -141,7 +145,7 @@ export class DocumentSession {
     this.coreText = null; this.coreOrigin = undefined; this.fullConflict = false; this.revision++; this.changed();
   }
   cancel() { if (this.saved !== null && !this.saving) this.setDraft(this.saved, this.savedFormat, ''); }
-  async save(text?: string, format = this.draftFormat, background = false) {
+  async save(text?: string, format = this.draftFormat, background = false): Promise<Commit> {
     this.assertWritable();
     this.assertEditorsCurrent();
     if (this.saving) throw new Error('正在保存');
@@ -168,10 +172,14 @@ export class DocumentSession {
       await this.api.validate(text, format);
       this.assertWritable();
       this.assertEditorsCurrent();
+      const before = { text: this.saved, format: this.savedFormat };
       await this.apply(text, format, revision, preserveDraft, parsed, submitted);
+      return { before, after: { text: this.saved, format: this.savedFormat } };
     } catch (e) { if (isMutationUncertain(e)) this.markUncertain(revision); throw e; }
     finally { this.saving = false; this.changed(); }
   }
+  /** Resolves when nothing is being written, however many writes were queued meanwhile. */
+  async idle() { while (this.saving || this.selecting) await new Promise(r => setTimeout(r, 30)); }
   private selectionTail:Promise<void>=Promise.resolve();
   private selecting=0;
   // Serialize document writes without entering saving. Each queued selection is
@@ -189,13 +197,13 @@ export class DocumentSession {
     });
     this.selectionTail=work.catch(()=>{});return work.finally(()=>{this.selecting--;});
   }
-  async edit(fn: (d: DocumentSource) => void) {
+  async edit(fn: (d: DocumentSource) => void): Promise<Commit | undefined> {
     await this.selectionTail;
     this.assertWritable();
     this.assertEditorsCurrent();
     if (this.saved === null) throw new Error('配置未连接');
     if (this.dirty) throw new Error('原文有未保存草稿');
     const next = editDocument(this.saved, fn, this.savedFormat);
-    if (next !== this.saved) await this.save(next, this.savedFormat);
+    if (next !== this.saved) return this.save(next, this.savedFormat);
   }
 }

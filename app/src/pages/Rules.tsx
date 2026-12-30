@@ -5,7 +5,11 @@ import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { attachRawEntityJson, extractEntityRawJson } from '../client/document';
 import { flowRuleValues, type FlowRuleSource } from '../client/flowRule';
-import { Checkbox, Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton } from '../components/ui';
+import { Checkbox, Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton, MenuItem, CopyButton } from '../components/ui';
+import { localChanges } from '../client/localChanges';
+import { useContextMenu } from '../components/Menu';
+import { GroupEditor } from './Policies';
+import { LocalChanges, LocalChangesTool } from '../components/LocalChanges';
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
 import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
@@ -22,7 +26,7 @@ import { errorText, resourceRefreshError, resourceStateReason } from '../lib/err
 import { countStr, SERIES_COLORS, shortDateTimeStr, showBytes } from '../client/display';
 import { updateResources } from '../client/resources';
 import type { Client } from '../client/useClient';
-import type { DocumentReply, ResourceItem, ResourceReadReply, SourceObject } from '../client/types';
+import type { DocumentReply, Group, ResourceItem, ResourceReadReply, SourceObject } from '../client/types';
 
 // Placeholder examples for the single-field rule editor (purely a typing hint).
 const RULE_EXAMPLE: Record<string, string> = {
@@ -50,25 +54,12 @@ const RULE_EXAMPLE: Record<string, string> = {
   protocol: 'tls / http / quic',
 };
 
-function OverlaySummary({ patch, index }: { patch: SourceObject; index: number }) {
-  const rule = patch.value ?? patch.original ?? {};
-  const field = simpleMatch(rule);
-  const match = field ? `${ruleType(rule)} · ${rule[field]}` : '组合规则';
-  const target = targetOf(rule);
-  const summary = target ? `${match} → ${target}` : match;
-  const state = patch.disabled ? '已禁用' : patch.deleted ? '已删除' : patch.original ? '已修改 / 排序' : '本地添加';
-  return (
-    <span className="row-text">
-      <span className="row-t" {...tip(summary, true)}>{summary}</span>
-      <span className="row-s">规则 {index + 1} · {state}</span>
-    </span>
-  );
-}
-
-interface Draft {
+export interface RuleDraft {
   index: number | null;
   value: SourceObject;
   flow?: FlowRuleSource;
+  /** The local change being edited. */
+  patch?: number;
 }
 
 interface TargetPreview {
@@ -102,11 +93,17 @@ export function Rules({
   const final = c.source?.kernel.routing?.final ?? 'direct';
 
   const [q, setQ] = useState('');
-  const [ft, setFt] = useState('全部');
-  const [dragging, setDragging] = useState<number | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
+  const [picked, setFt] = useState('全部');
+  // A rule in the hand is held by its number, which means something only in the list it was taken from.
+  const [held, setHeld] = useState<{ i: number; rules: SourceObject[] } | null>(null);
+  const dragging = held?.rules === rules ? held.i : null;
+  const setDragging = (i: number | null) => setHeld(i === null ? null : { i, rules });
+  /** Whether the list on screen is still the one in the configuration. */
+  const unmoved = () => c.doc.source?.kernel.routing?.rules === rules;
+  const [draft, setDraft] = useState<RuleDraft | null>(null);
   const [editingFinal, setEditingFinal] = useState(false);
   const [showOverlay, setShowOverlay] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<Group | null>(null);
 
   // Floating Fixed-Geometry Rule Judge State (closed by default)
   const [judgeOpen, setJudgeOpen] = useState(false);
@@ -300,12 +297,14 @@ export function Rules({
   };
 
   const move = (i: number, dir: number) =>
-    void c.edit((d) => {
+    unmoved() && void c.edit((d) => {
       if (!d.kernel.routing?.rules) return;
       d.kernel.routing.rules = moveItem(d.kernel.routing.rules, i, dir as -1 | 1);
     });
 
-  const overlayOwner = c.source?.subscriptions?.find((s) => s.active !== false && !!s.overlay?.rules?.length);
+  const menu = useContextMenu(c.source);
+  const removeRule = (i: number) => void c.undoable('规则已删除', (commits) =>
+    c.edit((d) => { d.kernel.routing!.rules!.splice(i, 1); }, c.reportOperationError, commits));
   const { types, keys, indexedRules } = useMemo(() => {
     const rTypes = rules.map(ruleType);
     const uniqTypes = [...new Set(rTypes)];
@@ -320,6 +319,11 @@ export function Rules({
     });
     return { types: uniqTypes, keys: rKeys, indexedRules: indexed };
   }, [rules]);
+  // A type that has left the list no longer filters it, and does not come back by itself.
+  useEffect(() => {
+    if (c.source && !types.includes(picked)) setFt('全部');
+  }, [c.source, types, picked]);
+  const ft = types.includes(picked) ? picked : '全部';
   const hits = useMemo(() => new Map(c.status?.traffic.rules?.map((r) => [r.name, r.hits]) ?? []), [c.status?.traffic.rules]);
   const qLower = q.trim().toLowerCase();
   const visible = useMemo(
@@ -341,6 +345,7 @@ export function Rules({
   const effectiveBottomPad = pinnedAfter ? Math.max(0, (visible.length - vRules.end - 1) * 44) : vRules.bottomPad;
   const isRuleDrag = (dt: DataTransfer | null) => !!dt && Array.from(dt.types).includes('application/x-kat-rule');
 
+  const finalChanged = !!localChanges(c.source).final;
   const policy = (target: string) => (
     <PolicyPill label={c.label(target)} color={policyColor(target, c.status, c.label)} />
   );
@@ -374,14 +379,6 @@ export function Rules({
           filters={
             activeView === 'rules' ? (
               <>
-                {overlayOwner && (
-                  <BarTool
-                    icon="edit"
-                    label={`本地修改 ${overlayOwner.overlay?.rules?.length}`}
-                    text={`本地修改 ${overlayOwner.overlay?.rules?.length}`}
-                    onClick={() => setShowOverlay(true)}
-                  />
-                )}
                 <Select
                   ariaLabel="规则类型筛选"
                   className={filterClass(ft !== '全部')}
@@ -392,9 +389,9 @@ export function Rules({
                 <BarTool
                   ref={judgeBtnRef}
                   icon="target"
-                  label="规则判定"
-                  hint="判定网址走哪条规则"
-                  text="规则判定"
+                  label="规则测试"
+                  hint="查看网址匹配哪条规则"
+                  text="规则测试"
                   on={judgeOpen}
                   className="judge-trigger"
                   aria-haspopup="dialog"
@@ -407,6 +404,8 @@ export function Rules({
           }
           action={
             activeView === 'rules' ? (
+              <>
+              <LocalChangesTool c={c} tab="rules" onOpen={() => setShowOverlay(true)} />
               <button
                 type="button"
                 className="btn primary"
@@ -417,6 +416,7 @@ export function Rules({
                 <Icon name="plus" size={14} />
                 添加
               </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -450,13 +450,22 @@ export function Rules({
                   const renderRuleRow = ({ r, i }: { r: SourceObject; i: number }) => {
                     const match = simpleMatch(r);
                     const isHit = hitRuleIdx === i;
-                    const subOwn = subscriptionRule(c.source, r);
+                    const subOwn = subscriptionRule(c.source, r, i);
                     const srcLabel = subOwn ? (subOwn.patch >= 0 ? '本地修改' : subOwn.owner.name) : '手动';
                     return (
                       <div
                         className={'row flow-row is-cols is-rules' + (isHit ? ' on' : '')}
                         key={i}
                         data-rule={i}
+                        onContextMenu={menu.on(String(i), `第 ${i + 1} 条规则`, () => (
+                            <>
+                              <MenuItem icon="edit" disabled={c.doc.saving} onClick={() => setDraft({ index: i, value: r })}>编辑</MenuItem>
+                              <MenuItem icon="chevUp" disabled={c.doc.saving || i === 0} onClick={() => move(i, -1)}>上移</MenuItem>
+                              <MenuItem icon="chevDown" disabled={c.doc.saving || i === rules.length - 1} onClick={() => move(i, 1)}>下移</MenuItem>
+                              <CopyButton variant="menu" text={match ? String(r[match]) : JSON.stringify(r)} label="复制匹配内容" />
+                              <MenuItem icon="trash" disabled={c.doc.saving} onClick={() => removeRule(i)}>删除</MenuItem>
+                            </>
+                        ))}
                         onDragOver={(e) => {
                           if (dragging !== null && isRuleDrag(e.dataTransfer)) {
                             e.preventDefault();
@@ -466,7 +475,7 @@ export function Rules({
                         onDrop={(e) => {
                           if (dragging !== null && isRuleDrag(e.dataTransfer)) {
                             e.preventDefault();
-                            if (!c.doc.saving && dragging !== i) {
+                            if (!c.doc.saving && dragging !== i && unmoved()) {
                               const from = dragging;
                               void c.edit((d) => reorderRule(d.kernel.routing?.rules ?? [], from, i));
                             }
@@ -487,7 +496,7 @@ export function Rules({
                               if (!dir) return;
                               e.preventDefault();
                               const next = i + dir;
-                              if (c.doc.saving || next < 0 || next >= rules.length) return;
+                              if (c.doc.saving || !unmoved() || next < 0 || next >= rules.length) return;
                               move(i, dir);
                               ruleScrollRef.current?.querySelector<HTMLElement>(`[data-rule="${next}"] .rule-grip`)?.focus();
                             }}
@@ -519,11 +528,7 @@ export function Rules({
                             label="删除规则"
                             danger
                             disabled={c.doc.saving}
-                            onClick={() =>
-                              void c.edit((d) => {
-                                d.kernel.routing!.rules!.splice(i, 1);
-                              })
-                            }
+                            onClick={() => removeRule(i)}
                           />
                         </div>
                         <span className="row-num num">{countStr(hits.get(keys[i]))}</span>
@@ -547,12 +552,12 @@ export function Rules({
                 <span className="rule-idx-cell">
                   <span className="muted num">{rules.length + 1}</span>
                 </span>
-                <span className="row-t">其余全部流量</span>
-                <RuleTag type="MATCH" />
+                <span className="row-t">其他流量</span>
+                <RuleTag type="FINAL" />
                 {policy(final)}
-                <span className="row-s col-src">兜底规则</span>
+                <span className="row-s col-src">{finalChanged ? '本地修改' : '—'}</span>
                 <div className="row-actions">
-                  <IconButton icon="edit" label="编辑最终路由" disabled={!c.connected || c.doc.saving} onClick={() => setEditingFinal(true)} />
+                  <IconButton icon="edit" label="编辑 Final" disabled={!c.connected || c.doc.saving} onClick={() => setEditingFinal(true)} />
                   <span className="ib" aria-hidden="true" />
                 </div>
                 <span className="row-num num">{countStr(hits.get('final->' + final))}</span>
@@ -627,9 +632,9 @@ export function Rules({
         className="judge-at-button"
         focusRef={judgeInputRef}
         icon="target"
-        title="规则判定"
+        title="规则测试"
         hint="域名 · IP · 网址"
-        closeLabel="关闭规则判定"
+        closeLabel="关闭规则测试"
         close={closeJudge}
       >
 
@@ -643,7 +648,7 @@ export function Rules({
                   <input
                     ref={judgeInputRef}
                     className="inp"
-                    aria-label="规则判定输入"
+                    aria-label="规则测试输入"
                     placeholder="example.com / 1.1.1.1 / https://..."
                     autoComplete="off"
                     spellCheck={false}
@@ -659,7 +664,7 @@ export function Rules({
                     className="btn sm primary rule-judge-submit"
                     disabled={judgeBusy || !judgeTarget.trim() || !c.hasHost || !c.connected}
                   >
-                    <StableText current={judgeBusy ? '判定中…' : '判定'} items={['判定', '判定中…']} />
+                    <StableText current={judgeBusy ? '测试中…' : '测试'} items={['测试', '测试中…']} />
                   </button>
                 </form>
 
@@ -673,14 +678,14 @@ export function Rules({
                       <div className="rule-judge-res-top">
                         <span className="rule-judge-hit-label">
                           {judgeResult.matched.source === 'final' ? (
-                            <>未命中前置规则 · 最终路由</>
+                            <>未命中其他规则，使用 Final</>
                           ) : (
                             <>
                               命中第 <b className="num">#{judgeResult.matched.index}</b> 条
                             </>
                           )}
                         </span>
-                        <RuleTag type={judgeResult.matched.source === 'final' ? 'MATCH' : judgeResult.matched.type} />
+                        <RuleTag type={judgeResult.matched.source === 'final' ? 'FINAL' : judgeResult.matched.type} />
                         <span className="sp" />
                         <button
                           type="button"
@@ -697,13 +702,13 @@ export function Rules({
                           className="rule-judge-v mono"
                           {...tip(
                             judgeResult.matched.source === 'final'
-                              ? '其余全部流量'
+                              ? '其他流量'
                               : judgeResult.matched.payload || judgeResult.target.host,
                             true,
                           )}
                         >
                           {judgeResult.matched.source === 'final'
-                            ? '其余全部流量'
+                            ? '其他流量'
                             : judgeResult.matched.payload || judgeResult.target.host}
                         </span>
                         {judgeResult.target.host &&
@@ -738,43 +743,17 @@ export function Rules({
                 </div>
       </ToolPopover>
 
-      {showOverlay && overlayOwner && (
-        <Modal className="overlay-list-modal" title="订阅规则的本地修改" close={() => setShowOverlay(false)}>
-          <ul className="sub-invalid-list">
-            {overlayOwner.overlay?.rules?.map((p, i) => (
-              <li key={i}>
-                <OverlaySummary patch={p} index={i} />
-                <div className="row-actions">
-                  {!p.deleted && (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      onClick={() =>
-                        void c.selectSubscription(overlayOwner.id, { toggle_rule: i, edit_only: true }).then((ok) => {
-                          if (ok) setShowOverlay(false);
-                        })
-                      }
-                    >
-                      {p.disabled ? '启用' : '禁用'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() =>
-                      void c.selectSubscription(overlayOwner.id, { restore_rule: i, edit_only: true }).then((ok) => {
-                        if (ok) setShowOverlay(false);
-                      })
-                    }
-                  >
-                    恢复订阅原样
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Modal>
+      {showOverlay && (
+        <LocalChanges
+          c={c}
+          initial="rules"
+          close={() => setShowOverlay(false)}
+          onEditRule={(value, patch) => setDraft({ index: -1, value, patch })}
+          onEditGroup={setEditingGroup}
+        />
       )}
+      {menu.element}
+      {editingGroup && <GroupEditor c={c} value={editingGroup} previous={editingGroup.name} close={() => setEditingGroup(null)} onDelete={() => {}} />}
       {readName !== null && <RuleSetViewer key={readName} name={readName} close={() => setReadName(null)} />}
       {draft && <RuleEditor c={c} draft={draft} close={() => setDraft(null)} />}
       {editingFinal && <FinalEditor c={c} current={final} close={() => setEditingFinal(false)} />}
@@ -782,8 +761,13 @@ export function Rules({
   );
 }
 
-export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close: () => void }) {
-  const owned = draft.index === null ? undefined : subscriptionRule(c.source, draft.value);
+export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; close: () => void }) {
+  // Opened from the local changes, the patch is known. Rules can be alike; their text would not tell.
+  const owned = draft.patch != null
+    ? { owner: c.source!.subscriptions!.find((x) => x.active !== false)!, patch: draft.patch, remote: -1 }
+    : draft.index === null ? undefined : subscriptionRule(c.source, draft.value, draft.index);
+  // Added here: the subscription has nothing to go back to.
+  const added = !!owned && owned.patch >= 0 && !owned.owner.overlay?.rules?.[owned.patch]?.original;
   const [disabled, setDisabled] = useState(false);
   const [base, setBase] = useState(draft.value);
   const initialField = simpleMatch(draft.value) ?? 'domain_suffix';
@@ -800,7 +784,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
         onChange={setPosition}
         options={[
           { value: 'top', label: '规则列表最前' },
-          { value: 'end', label: 'MATCH 之前' },
+          { value: 'end', label: 'FINAL 之前' },
         ]}
       />
     </Field>
@@ -931,19 +915,20 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: Draft; close
         <div className="subscription-overlay-note">
           {owned.patch >= 0 && (
             <>
-              <span className="ktag overlay-tag">已本地修改</span>
+              <span className="ktag overlay-tag">{added ? '本地添加' : '已本地修改'}</span>
               <button
                 type="button"
                 className="btn sm"
                 onClick={() =>
                   void c
-                    .selectSubscription(owned.owner.id, { restore_rule: owned.patch, edit_only: true }, (e) => setError(errorText(e)))
+                    .undoable(added ? '规则已删除' : '规则已恢复订阅原样', (commits) =>
+                      c.selectSubscription(owned.owner.id, { restore_rule: owned.patch, edit_only: true }, (e) => setError(errorText(e)), commits))
                     .then((ok) => {
                       if (ok) close();
                     })
                 }
               >
-                恢复订阅原样
+                {added ? '删除规则' : '恢复订阅原样'}
               </button>
             </>
           )}
@@ -1034,7 +1019,7 @@ function FinalEditor({ c, current, close }: { c: Client; current: string; close:
     <Modal
       size="sm"
       className="final-editor-modal"
-      title="最终路由"
+      title="Final"
       close={close}
       busy={c.doc.saving || c.busy.has('save')}
       save={() =>

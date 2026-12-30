@@ -39,6 +39,8 @@ const suite = [
   "tests-ui/controlled-input-and-race.test.ts",
   "tests-ui/round2-recheck-regressions.test.ts",
   "tests-ui/features-20261128.test.ts",
+  "tests-ui/flow.test.ts",
+  "tests-ui/local-changes.test.ts",
 ];
 
 const res = spawnSync(

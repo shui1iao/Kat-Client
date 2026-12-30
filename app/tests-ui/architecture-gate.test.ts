@@ -170,7 +170,7 @@ test('single-primitive UI invariants: zero native title=, explicit button type=,
 
   // Zero unused icons in Icon.tsx
   const iconTxt = readFileSync(join(srcRoot, 'components/Icon.tsx'), 'utf8');
-  const otherTs = tsFiles.filter((p) => !p.endsWith('Icon.tsx')).map((p) => readFileSync(p, 'utf8')).join('\n');
+  const otherTs = tsFiles.filter((p) => !p.endsWith('/Icon.tsx')).map((p) => readFileSync(p, 'utf8')).join('\n');
   const iconNames = [...iconTxt.matchAll(/^\s*([a-zA-Z0-9_]+)\s*:/gm)].map((m) => m[1]);
   const unusedIcons = iconNames.filter((n) => !new RegExp(`['"]${n}['"]`).test(otherTs));
   assert.deepEqual(unusedIcons, [], 'unused icons in Icon.tsx');

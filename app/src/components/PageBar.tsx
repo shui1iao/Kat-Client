@@ -1,13 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useDismissablePopup } from '../lib/floating';
 import { Icon, type IconName } from './Icon';
+import { Menu } from './Menu';
 import { tip } from './Tooltip';
 
 /**
- * The one toolbar. Tabs, then everything that filters, sorts or refreshes the
- * list joined into a single group; search and the main action keep the right
- * end. List heads carry column names only.
+ * The one toolbar. Tabs, search, then everything that filters, sorts or refreshes the
+ * list; what changes something keeps the right end. List heads carry column names only.
  */
 export interface PageBarSlots {
   search: HTMLElement | null;
@@ -40,8 +39,8 @@ export function PageBar({ tabs, search, filters, menu, action, onSlots }: PageBa
   return (
     <header className="page-bar" ref={bar}>
       <div className="pb-tabs">{tabs}</div>
-      <div className="pb-filter pb-group">{filters}{menu && <MoreMenu>{menu}</MoreMenu>}</div>
       <div className="pb-search">{search}</div>
+      <div className="pb-filter pb-group">{filters}{menu && <MoreMenu>{menu}</MoreMenu>}</div>
       <div className="pb-action">{action}</div>
     </header>
   );
@@ -60,7 +59,7 @@ export function PageBarFill({ slots, search, filters, action }: PageBarParts & {
 
 /** A tool in the bar. `text` is dropped first when the bar gets narrow. */
 export function BarTool({ icon, label, hint = label, text, on, spin = false, className = '', ...rest }: Omit<ComponentProps<'button'>, 'type' | 'children'> & {
-  icon: IconName;
+  icon?: IconName;
   label: string;
   hint?: string;
   text?: ReactNode;
@@ -71,7 +70,7 @@ export function BarTool({ icon, label, hint = label, text, on, spin = false, cla
   const cls = ['btn pb-tool', on && 'is-on', spin && 'spin', className].filter(Boolean).join(' ');
   return (
     <button type="button" className={cls} aria-label={label} aria-pressed={rest['aria-haspopup'] ? undefined : on} {...tip(hint)} {...rest}>
-      <Icon name={icon} size={16} />
+      {icon && <Icon name={icon} size={16} />}
       {text && <span>{text}</span>}
     </button>
   );
@@ -97,47 +96,10 @@ export const filterClass = (on: boolean) => 'inp pb-select' + (on ? ' is-on' : '
 
 function MoreMenu({ children }: { children: ReactNode }) {
   const label = '更多操作';
-  const button = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ right: number; top: number } | null>(null);
-  const close = () => setPos(null);
-  // A select inside the menu opens its own popup; dismissing that one must not close this one too.
-  useDismissablePopup(!!pos, button, panel, () => {
-    if (!document.querySelector('.kat-pop[role="listbox"]:not(.kat-leaving)')) close();
-  });
-
-  useEffect(() => {
-    if (!pos) return;
-    panel.current?.querySelector<HTMLElement>('button:not(:disabled), input')?.focus({ preventScroll: true });
-  }, [!!pos]);
-
-  const toggle = () => {
-    if (pos || !button.current) return close();
-    const r = button.current.getBoundingClientRect();
-    setPos({ right: Math.round(window.innerWidth - r.right), top: Math.round(r.bottom + 6) });
-  };
-
   return (
-    <>
-      <BarTool ref={button} icon="more" label={label} aria-haspopup="dialog" aria-expanded={!!pos} onClick={toggle} />
-      {pos &&
-        createPortal(
-          <div
-            ref={panel}
-            className="kat-pop menu-pop"
-            role="dialog"
-            aria-label={label}
-            style={pos}
-            onClick={(e) => {
-              // Actions finish the visit; switches and selects keep the menu open.
-              if (e.target instanceof Element && e.target.closest('.menu-item:not([data-keep-menu-open])')) close();
-            }}
-          >
-            {children}
-          </div>,
-          document.body,
-        )}
-    </>
+    <Menu label={label} align="start" trigger={(props) => <BarTool icon="more" label={label} {...props} />}>
+      {children}
+    </Menu>
   );
 }
 

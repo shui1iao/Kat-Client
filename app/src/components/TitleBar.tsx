@@ -1,5 +1,7 @@
 import { memo } from 'react';
+import { Icon } from './Icon';
 import { tip } from './Tooltip';
+import type { Theme } from '../lib/theme';
 import { host } from '../client/ipc';
 import type { Client } from '../client/useClient';
 
@@ -51,9 +53,11 @@ export function WindowButtons({
 export const TitleBar = memo(function TitleBar({
   c,
   title,
+  onTheme,
 }: {
   c: Client;
   title?: string;
+  onTheme?: (next: Theme) => void;
 }) {
   const action = (act: string) => void c.run('window', () => host('window_action', { action: act }));
   const drag = useWindowDrag(c);
@@ -64,6 +68,19 @@ export const TitleBar = memo(function TitleBar({
         {title && <h1 className="page-title">{title}</h1>}
       </div>
       <div className="titlebar-spacer" />
+      {onTheme && (
+        // The style sheet shows the glyph for the theme in use, also when Windows changes it.
+        <button
+          type="button"
+          className="theme-key"
+          aria-label="切换深浅色"
+          {...tip('切换深浅色')}
+          onClick={() => onTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark')}
+        >
+          <Icon name="moon" size={16} />
+          <Icon name="sun" size={16} />
+        </button>
+      )}
       <WindowButtons
         disabled={!c.hasHost || c.busy.has('window')}
         closeLabel={c.desktop?.preferences?.close_action === 'quit' ? '恢复网络并退出' : '关闭到托盘'}

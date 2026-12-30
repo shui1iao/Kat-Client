@@ -11,15 +11,18 @@ import { Icon } from '../components/Icon';
 import { DomainIcon, ProcessIcon } from '../components/EntityIcons';
 import { LocalError, Modal } from '../components/Editors';
 import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
-import { Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton } from '../components/ui';
+import { Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton, MenuItem, CopyButton } from '../components/ui';
+import { useContextMenu } from '../components/Menu';
 import { captureCloseTargets } from '../client/normalize';
 import { confirmedClosures } from '../client/presentation';
 import { errorText } from '../lib/errors';
 import { clockStr, showBytes, showRate } from '../client/display';
 import type { ClosedConnection, ConnectionInfo, ConnectionsReply } from '../client/types';
 import type { Client } from '../client/useClient';
-import type { ConnTab } from './Dashboard';
+import { flowExit } from '../client/flow';
+import type { FlowPick } from '../charts/FlowChart';
 
+export type ConnTab = 'active' | 'closed';
 type ConnSort = 'newest' | 'rate' | 'traffic';
 
 interface ProcessBucket {
@@ -43,12 +46,17 @@ export function Connections({
   c,
   tab,
   onTab,
+  pick,
+  onClearPick,
   selectedId,
   onSelectId,
 }: {
   c: Client;
   tab: ConnTab;
   onTab: (t: ConnTab) => void;
+  /** Program, policy or region chosen on the overview. */
+  pick: FlowPick | null;
+  onClearPick: () => void;
   selectedId?: number | null;
   onSelectId?: (id: number | null) => void;
 }) {
@@ -58,7 +66,7 @@ export function Connections({
   const readOnly = !running || !!error || c.checkingConnections;
   const [readBack, setReadBack] = useState<{ connection_instance: string; ids: number[] } | null>(null);
   const [q, setQ] = useState('');
-  const [process, setProcess] = useState('*');
+  const [pickedProcess, setProcess] = useState('*');
   const [preferredSort, setSortBy] = useState<ConnSort>('rate');
   const sortBy = tab === 'closed' && preferredSort === 'rate' ? 'traffic' : preferredSort;
   const [groupByProc, setGroupByProc] = useState(false);
@@ -69,6 +77,7 @@ export function Connections({
   const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
   const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; rowCount: number; label?: string; matched: boolean } | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
+  const menu = useContextMenu(`${tab} ${live?.connection_instance}`);
 
   // Freeze the list, its measured rates and the exact close capability as
   // one snapshot. A different kernel instance invalidates all three.
@@ -157,7 +166,15 @@ export function Connections({
     }
   }
 
-  const byProcess = process === '*' ? list : list.filter(x => (x.process_name || '') === process);
+  // A program without a row left in this list no longer filters it.
+  const process = pickedProcess === '*' || list.some((x) => (x.process_name || '') === pickedProcess) ? pickedProcess : '*';
+  useEffect(() => {
+    if (live && (tab === 'active' || !loadingClosed) && process !== pickedProcess) setProcess('*');
+  }, [live, tab, loadingClosed, process, pickedProcess]);
+  const inPick = (x: ConnectionInfo) =>
+    !pick || pick.key === (pick.column === 0 ? x.process_name || '' : pick.column === 1 ? x.chain?.[0] ?? '' : flowExit(x.chain, c.label));
+  const narrowed = !!needle || process !== '*' || !!pick;
+  const byProcess = list.filter((x) => inPick(x) && (process === '*' || (x.process_name || '') === process));
   const shown = needle
     ? byProcess.filter((x) =>
         [
@@ -320,6 +337,17 @@ export function Connections({
           data-conn-id={x.id}
           tabIndex={0}
           aria-expanded={isSel}
+          onContextMenu={menu.on(String(x.id), name || '连接', () => {
+            const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
+            return (
+              <>
+                <MenuItem icon="info" onClick={() => toggleConn(x.id)}>{isSel ? '收起详情' : '查看详情'}</MenuItem>
+                <CopyButton variant="menu" text={name || x.target} label="复制目标" />
+                <MenuItem icon="rules" disabled={!c.connected || c.doc.saving} onClick={() => setRuleFlow(x)}>添加规则</MenuItem>
+                {tab === 'active' && <MenuItem icon="x" disabled={closing || !captured} onClick={() => void closeCaptured(captured)}>断开连接</MenuItem>}
+              </>
+            );
+          })}
           onClick={() => toggleConn(x.id)}
           onKeyDown={(e) => {
             if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -405,17 +433,21 @@ export function Connections({
           search={<SearchInput value={q} onChange={setQ} ariaLabel="搜索连接" />}
           filters={
             <>
-              <Select
-                ariaLabel="进程筛选"
-                className={filterClass(!groupByProc && process !== '*')}
-                value={groupByProc ? '*' : process}
-                disabled={groupByProc}
-                onChange={(v) => setProcess(v)}
-                options={[
-                  { value: '*', label: '全部进程' },
-                  ...(groupByProc ? [] : processCounts(list)).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
-                ]}
-              />
+              {pick ? (
+                <BarTool icon="x" label={`取消筛选：${pick.label}`} text={pick.label} on aria-pressed={undefined} className="conn-pick" onClick={onClearPick} />
+              ) : (
+                <Select
+                  ariaLabel="进程筛选"
+                  className={filterClass(!groupByProc && process !== '*')}
+                  value={groupByProc ? '*' : process}
+                  disabled={groupByProc}
+                  onChange={(v) => setProcess(v)}
+                  options={[
+                    { value: '*', label: '全部进程' },
+                    ...(groupByProc ? [] : processCounts(list)).map(([name, n]) => ({ value: name, label: `${name || '未知'} (${n})` })),
+                  ]}
+                />
+              )}
               <Select
                 ariaLabel="连接排序"
                 className={filterClass(false)}
@@ -453,11 +485,11 @@ export function Connections({
                 setConfirmation({
                   ...captured,
                   rowCount: sorted.length,
-                  matched: !!needle || process !== '*',
+                  matched: narrowed,
                 });
               }}
             >
-              {tab === 'active' && (needle || process !== '*') ? `关闭 ${sorted.length} 个` : '关闭全部'}
+              {tab === 'active' && narrowed ? `关闭 ${sorted.length} 个` : '关闭全部'}
             </button>
           }
         />
@@ -577,7 +609,7 @@ export function Connections({
               {c.coreUnreachable ? '内核未响应' : !running
                 ? '内核未运行'
                 : error ? '无法读取连接' : !data || (tab === 'closed' && loadingClosed) ? '正在读取连接…'
-                : needle || process !== '*'
+                : narrowed
                   ? '没有匹配的连接'
                   : tab === 'active'
                     ? '暂无活跃连接'
@@ -588,6 +620,7 @@ export function Connections({
         </Swap>
       </section>
 
+      {menu.element}
       {ruleFlow && <RuleEditor c={c} draft={flowRuleDraft(ruleFlow, c.source)} close={() => setRuleFlow(null)} />}
       {confirmation && !readOnly && (
         <Modal

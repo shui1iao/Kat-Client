@@ -47,8 +47,7 @@ export function confirmedClosures(frozen: ConnectionsReply, latest: ConnectionsR
   const active = (frozen.active ?? []).filter(row => !row.member_ids?.length || !row.member_ids.every(id => gone.has(id)));
   return { ...frozen, active };
 }
-export function topConnections(items:ConnectionInfo[],rates:Record<number,number|null>,limit=5){return [...items].sort((a,b)=>(rates[b.id]??0)-(rates[a.id]??0)||(b.up+b.down)-(a.up+a.down)||(Date.parse(b.start)||0)-(Date.parse(a.start)||0)).slice(0,limit);}
-export function ruleKindLabel(kind:string,payload=''){return ({final:'MATCH',ip_cidr:payload.includes(':')?'IP-CIDR6':'IP-CIDR',ip_asn:'IP-ASN',src_ip_cidr:'SRC-IP',dst_port:'DST-PORT',process_name:'PROCESS-NAME'} as Record<string,string>)[kind]??kind.toUpperCase().replaceAll('_','-');}
+export function ruleKindLabel(kind:string,payload=''){return ({final:'FINAL',ip_cidr:payload.includes(':')?'IP-CIDR6':'IP-CIDR',ip_asn:'IP-ASN',src_ip_cidr:'SRC-IP',dst_port:'DST-PORT',process_name:'PROCESS-NAME'} as Record<string,string>)[kind]??kind.toUpperCase().replaceAll('_','-');}
 export function ruleType(r:SourceObject){const f=simpleMatch(r);return f?ruleKindLabel(f,String(r[f])):'COMPLEX';}
 // Display only: preserve the original string in title and never rewrite routing data.
 export function parseConnectionRule(raw:string){const m=/^([a-z][a-z0-9_]*)(?::(.*))?->(.+)$/.exec(raw);if(!m||!(m[1]==='final'||MATCH_FIELDS.includes(m[1])))return null;return {type:ruleKindLabel(m[1],m[2]??''),payload:m[1]==='final'?'':m[2]??''};}

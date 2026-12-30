@@ -54,10 +54,8 @@
 .btn,
 .kat-select,
 .seg {
-  background-color: var(--ctl);
-  box-shadow: var(--edge);
+  background-color: var(--chip);
 }
-:is(.card, .modal, .kat-pop, .rule-judge-pop, .dns-addr-pop, .toast) { --ctl: transparent; }
 
 .btn {
   height: var(--h-ctl);
@@ -117,7 +115,7 @@
 
 /* Like every other button, hover/press only change the surface, never the text. */
 .btn.primary:hover:not(:disabled) {
-  background: linear-gradient(rgb(255 255 255 / 10%) 0 0), var(--light);
+  background: var(--accent-hover);
 }
 
 .btn.primary:active:not(:disabled) {
@@ -429,7 +427,7 @@ textarea.inp {
   width: 100%;
 }
 
-/* Flat: a hairline track and one solid blue choice, no raised key. The selected text is cropped independently, never stretched with the fill. */
+/* A quiet track and one raised key. The selected text is cropped independently, never stretched with the fill. */
 .seg-fill, .glide-thumb {
   position: absolute;
   left: 0;
@@ -443,16 +441,17 @@ textarea.inp {
 .seg-fill::after {
   content: "";
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--light);
+  inset: 3px;
+  border-radius: calc(var(--r-ctl) - 2px);
+  background: var(--thumb);
+  box-shadow: var(--shadow-thumb);
 }
 
 .seg > .seg-ink {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  color: var(--on-accent);
+  color: var(--text);
   font-size: var(--fs-meta);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -509,7 +508,7 @@ textarea.inp {
 }
 
 /* Only the sliding surface is translucent, not its text or icons. */
-.glide-member { z-index: 1; background: var(--picked); }
+.glide-member { z-index: 1; background: var(--picked); box-shadow: inset 0 0 0 1.5px var(--accent); }
 
 .seg > button {
   position: relative;
@@ -548,8 +547,8 @@ textarea.inp {
   outline-offset: -2px;
 }
 :root:not([data-input="pointer"]) .seg:has(> button.on:focus-visible) .seg-fill {
-  outline: 2px solid var(--on-accent);
-  outline-offset: -4px;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 /* ---------- Stable Multi-State Label Stack ---------- */
@@ -1292,7 +1291,22 @@ input[type="checkbox"]:disabled {
   height: 1px;
   background: var(--line);
 }
-.menu-pop { width: 260px; }
+.menu-pop { width: 232px; }
+.menu-item:has(.ic-red) { color: var(--bad); }
+.core-card {
+  padding: 6px 10px 10px;
+  margin-bottom: 5px;
+  box-shadow: 0 5px 0 -4px var(--line);
+}
+.core-card b { font-weight: 600; color: var(--text); }
+.core-card dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin-top: 8px;
+}
+.core-card dt { color: var(--text-2); }
+.core-card dd { text-align: right; }
 .menu-item { min-height: 34px; justify-content: flex-start; }
 
 /* A choice list has one highlight, moved by the pointer and the arrow keys alike. */
@@ -1412,9 +1426,6 @@ input[type="checkbox"]:disabled {
 @keyframes kat-pop-out {
   to { opacity: 0; clip-path: inset(-48px -48px 100% -48px); }
 }
-@keyframes kat-toast-out {
-  to { opacity: 0; translate: 0 -6px; }
-}
 .kat-leaving {
   pointer-events: none !important;
 }
@@ -1428,39 +1439,64 @@ input[type="checkbox"]:disabled {
 .rule-judge-pop.kat-leaving {
   animation: kat-pop-out 160ms var(--ease) forwards;
 }
-.toast.kat-leaving {
-  animation: kat-toast-out 170ms var(--ease) forwards;
-}
 .kat-tip.kat-leaving {
   animation: kat-fade-out 90ms var(--ease) forwards;
 }
 
-.toast {
+/* Messages come down from the top edge, always in the same place. They never take a click meant for the page:
+   only their own buttons do. */
+.toast-stack {
   position: fixed;
   z-index: 1150;
-  transform: translateX(-50%);
-  display: inline-flex;
+  top: 10px;
+  left: 0;
+  right: 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px 9px 14px;
-  border-radius: var(--r-ctl);
+  gap: 11px;
+  max-width: min(560px, calc(100vw - 40px));
+  min-height: 44px;
+  padding: 7px 18px 7px 11px;
+  border-radius: 14px;
   background: var(--pop);
   backdrop-filter: var(--blur-pop);
-  box-shadow: var(--shadow-pop);
+  box-shadow: var(--shadow-toast);
   color: var(--text);
-  font-size: var(--fs-meta);
-  line-height: 1.4;
-  pointer-events: none;
-  animation: kat-pop-in 150ms var(--ease);
+  animation: kat-toast-in 340ms var(--ease);
 }
 
-.toast.update-notice {
-  pointer-events: auto;
-}
+.toast.is-leaving { animation: kat-toast-out 200ms ease-in forwards; }
+.toast-text { font-weight: 600; }
+.toast :is(button) { pointer-events: auto; }
+.toast > .btn { margin-right: -10px; color: var(--accent-text); background: var(--picked); }
 
-.toast.update-notice > svg {
+.toast-mark {
   flex: none;
-  color: var(--accent);
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--mark-ok);
+  color: var(--mark-ink);
+}
+.toast.is-note .toast-mark { background: var(--mark-warn); }
+.toast.is-info .toast-mark { background: var(--accent); }
+.toast-mark .ic { color: inherit; }
+.toast-mark .ic-solid > :is(path, rect, circle) { fill-opacity: 0; }
+
+@keyframes kat-toast-in {
+  from { opacity: 0; transform: translateY(-64px); }
+}
+@keyframes kat-toast-out {
+  to { opacity: 0; transform: translateY(-48px); }
 }
 
 /* ---------- Rendering fault fallback (page-scoped, shell stays alive) ---------- */
@@ -1561,9 +1597,6 @@ input[type="checkbox"]:disabled {
     forced-color-adjust: none;
     background: ButtonText;
   }
-  .speedchart [data-series] {
-    fill: CanvasText;
-  }
   .kat-opt {
     border: 1px solid transparent;
   }
@@ -1588,15 +1621,14 @@ input[type="checkbox"]:disabled {
 .ic-green { color: var(--ic-green); }
 .ic-orange { color: var(--ic-orange); }
 .ic-purple { color: var(--ic-purple); }
-.ic-teal { color: var(--ic-teal); }
 .ic-cyan { color: var(--ic-cyan); }
-.ic-coral { color: var(--ic-coral); }
-.ic-yellow { color: var(--ic-yellow); }
+.ic-sky { color: var(--ic-sky); }
+.ic-rose { color: var(--ic-rose); }
 .ic-indigo { color: var(--ic-indigo); }
 .ic-red { color: var(--ic-red); }
 .ic-gray { color: var(--ic-gray); }
-/* On a filled button and in a group's glyph the icon takes the colour around it. */
-:is(.btn.primary, .pc-glyph) .ic { color: inherit; }
+/* On a button and in a group's glyph the icon takes the colour around it. */
+:is(.btn, .pc-glyph) .ic { color: inherit; }
 
 /* ---------- Dialog heights: long 512, medium 440, short 380 ---------- */
 .subscription-modal {
@@ -1604,7 +1636,6 @@ input[type="checkbox"]:disabled {
 }
 
 .rule-editor-modal,
-.overlay-list-modal,
 .url-add-modal,
 .operation-error {
   --h-modal: 380px;

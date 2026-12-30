@@ -1,4 +1,5 @@
-import { useSoftwareUpdates, SoftwareUpdateLayer } from './components/SoftwareUpdates';
+import { useSoftwareUpdates, SoftwareUpdateLayer, UpdateNotices } from './components/SoftwareUpdates';
+import { ToastHost } from './components/Toast';
 import { OperationError } from './components/OperationError';
 import { Modal } from './components/Editors';
 import { useEffect, useState } from 'react';
@@ -9,14 +10,15 @@ import { Orbit } from './components/Orbit';
 import { useOrbitOrigin } from './client/useOrbitOrigin';
 import { useMotion } from './lib/motion';
 import { SideStatus } from './components/SideStatus';
-import { Dashboard, type ConnTab } from './pages/Dashboard';
+import { Dashboard } from './pages/Dashboard';
+import type { FlowPick } from './charts/FlowChart';
 import { useNetworkDiagnostics } from './components/NetworkDiagnostics';
 import { Policies } from './pages/Policies';
 import { Rules } from './pages/Rules';
 import { Config } from './pages/Config';
 import { Nodes } from './pages/Nodes';
 import { Settings, SETTINGS_SECTIONS, type SettingsSection } from './pages/Others';
-import { Connections } from './pages/Connections';
+import { Connections, type ConnTab } from './pages/Connections';
 import { Logs, type LogTab } from './pages/Logs';
 import { Dns, type DnsTab } from './pages/Dns';
 import { useClient } from './client/useClient';
@@ -64,17 +66,18 @@ export default function App() {
   const [initial] = useState(parseRouteHash);
   const [page, setPage] = useState<PageId>(initial.page);
   const [rulesTab, setRulesTab] = useState<'rules' | 'resources'>(initial.rulesTab ?? 'rules');
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>(initial.settingsSection ?? 'general');
+  const [settingsSection, setSettingsSection] = useState({ key: initial.settingsSection ?? 'general' as SettingsSection });
   const [logTab, setLogTab] = useState<LogTab>(initial.logTab ?? 'conn');
   const [dnsTab, setDnsTab] = useState<DnsTab>(initial.dnsTab ?? 'recent');
   const [connTab, setConnTab] = useState<ConnTab>('active');
   const [selectedConnId, setSelectedConnId] = useState<number | null>(null);
+  const [connPick, setConnPick] = useState<FlowPick | null>(null);
   const [selectedGroupName, setSelectedGroupName] = useState<string | null>(null);
 
   const [theme, setTheme] = useTheme();
   const [motion, setMotion] = useMotion();
   const c = useClient(page === 'connections');
-  const diagnostics = useNetworkDiagnostics();
+  const diagnostics = useNetworkDiagnostics(c);
   const sidebar = useSidebar();
 
   useEffect(() => {
@@ -82,7 +85,7 @@ export default function App() {
       const next = parseRouteHash();
       setPage(next.page);
       if (next.rulesTab) setRulesTab(next.rulesTab);
-      if (next.settingsSection) setSettingsSection(next.settingsSection);
+      if (next.settingsSection) setSettingsSection({ key: next.settingsSection });
       if (next.logTab) setLogTab(next.logTab);
       if (next.dnsTab) setDnsTab(next.dnsTab);
     };
@@ -109,6 +112,12 @@ export default function App() {
     setPage(p);
   };
 
+  const openConnections = (pick: FlowPick | null) => {
+    setConnPick(pick);
+    setConnTab('active');
+    go('connections');
+  };
+
   const running = c.status?.runtime.state === 'running';
   const orbitOrigin = useOrbitOrigin(page === 'overview' && c.hasHost && running);
 
@@ -122,6 +131,7 @@ export default function App() {
             animated={motion}
             origin={orbitOrigin.origin}
             collapsed={sidebar.collapsed}
+            onConnections={openConnections}
           />
           <Sidebar
             collapsed={sidebar.collapsed}
@@ -129,6 +139,7 @@ export default function App() {
             page={page}
             onGo={(p) => {
               if (p === 'rules') setRulesTab('rules');
+              if (p === 'connections') setConnPick(null);
               go(p);
             }}
             onDrag={drag}
@@ -144,14 +155,27 @@ export default function App() {
                     if (groupName) setSelectedGroupName(groupName);
                     go('policies');
                   }}
+                  onOpenRules={() => {
+                    setRulesTab('rules');
+                    go('rules');
+                  }}
                 />
                 <NetToggles c={c} collapsed={sidebar.collapsed} />
               </>
             }
-            footer={<SideStatus c={c} />}
+            footer={
+              <SideStatus
+                c={c}
+                ratesShown={page !== 'overview'}
+                onSettings={() => {
+                  setSettingsSection({ key: 'kernel' });
+                  go('settings');
+                }}
+              />
+            }
           />
           <div className="workspace">
-            <TitleBar c={c} title={PAGE_LABEL[page]} />
+            <TitleBar c={c} title={PAGE_LABEL[page]} onTheme={setTheme} />
             <main className={page === 'overview' ? 'main is-home' : 'main'}>
               <div className={'content page-' + page}>
                 <CoreFaultBanner c={c} />
@@ -160,11 +184,9 @@ export default function App() {
                   <Dashboard
                     c={c}
                     diagnostics={diagnostics}
-                    onConnections={(tab, connId) => {
-                      setConnTab(tab);
-                      if (connId !== undefined) setSelectedConnId(connId);
-                      go('connections');
-                    }}
+                    moving={motion}
+                    onConnections={openConnections}
+                    onSubscriptions={() => go('nodes')}
                   />
                 )}
                 {page === 'policies' && (
@@ -177,6 +199,8 @@ export default function App() {
                     c={c}
                     tab={connTab}
                     onTab={setConnTab}
+                    pick={connPick}
+                    onClearPick={() => setConnPick(null)}
                     selectedId={selectedConnId}
                     onSelectId={setSelectedConnId}
                   />
@@ -195,7 +219,7 @@ export default function App() {
                     locate={orbitOrigin.enabled}
                     onLocate={orbitOrigin.toggle}
                     section={settingsSection}
-                    onSection={setSettingsSection}
+                    onSection={(key) => setSettingsSection({ key })}
                   />
                 )}
                 </ErrorBoundary>
@@ -204,15 +228,18 @@ export default function App() {
           </div>
         </div>
         <TooltipHost />
-        <SoftwareUpdateLayer
+        <SoftwareUpdateLayer u={updates} />
+      </div>
+      <ToastHost>
+        <UpdateNotices
           u={updates}
           onOpen={() => {
-            setSettingsSection('updates');
+            setSettingsSection({ key: 'updates' });
             go('settings');
             requestAnimationFrame(() => document.querySelector('.software-update-card')?.scrollIntoView({ block: 'nearest' }));
           }}
         />
-      </div>
+      </ToastHost>
       {c.errorQueue[0] && <OperationError key={c.errorQueue[0]} error={c.errorQueue[0]} close={c.dismissError} />}
       {c.quitCleanupPending && (
         <Modal title="退出 Kat" size="sm" closable={false}>

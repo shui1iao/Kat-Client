@@ -10,10 +10,12 @@ export interface GlobePin {
   lon: number;
   /** Relative route emphasis, 0..1. */
   weight: number;
+  /** Reachable but unused: a hollow mark, no route, a label only when asked for. */
+  idle: boolean;
 }
 
 export interface GlobeState {
-  /** Pin the camera flies to; null centres the home view on the origin. */
+  /** Pin whose label is open. */
   focus: string | null;
   /** Left edge of the panel area; follows the sidebar. */
   left: number;
@@ -31,20 +33,20 @@ type Rotation = { lon: number; sinLon: number; cosLon: number; sinLat: number; c
 const RAD = Math.PI / 180;
 // Resting view until a city or a route gives a better one.
 const LON = 108;
-const LAT = -2;
-/** Latitude difference between the planet's centre and the open middle of the window. */
-const TILT = 33;
-const ZOOM_MAX = 2;
+const LAT = 19;
+/** The origin sits a little above the middle of the planet. */
+const TILT = 12;
+const ZOOM_MAX = 1.35;
 /** Left alone this long, a turned planet drifts back. */
 const IDLE_MS = 5000;
 const GROW = 0.9;
 const FRAME_MS = 1000 / 30;
 const ARC_STEPS = 72;
 /** Points of the whole sphere; the sea keeps every seventh. */
-const POINTS = 42000;
+const POINTS = 13000;
 
 /** The planet's two inks on a light and a dark ground: land points, then routes and their ends. */
-const INK = { light: { land: '#2B5CB3', route: '#0071E3' }, dark: { land: '#73A3F0', route: '#5AB0FF' } } as const;
+const INK = { light: { land: '#2C63FF', route: '#2C63FF' }, dark: { land: '#78A0FF', route: '#8FB0FF' } } as const;
 const glsl = (hex: string) => `vec3(${[1, 3, 5].map(i => (parseInt(hex.slice(i, i + 2), 16) / 255).toFixed(3)).join()})`;
 
 const VERTEX = `attribute vec4 p;uniform vec3 c;uniform vec2 size,lo,tilt;uniform float dpr,lt,quiet;varying vec4 col;
@@ -57,8 +59,8 @@ void main(){
  vec3 k=mix(${glsl(INK.light.land)},${glsl(INK.dark.land)},dk);
  float al=mix(.09,.84,f)*land+(1.-land)*mix(.03,.18,f);al=mix(al,land*mix(.16,.22,dk),back);
  // The sidebar and the readings stay on clear ground.
- al=clamp(al,0.,1.)*smoothstep(quiet-20.,quiet+300.,at.x);
- gl_PointSize=dpr*pow(c.z/300.,.8)*mix(1.2,2.9,f)*mix(.62,1.,land);col=vec4(k*al,al);}`;
+ al=clamp(al,0.,1.)*smoothstep(quiet-60.,quiet+60.,at.x);
+ gl_PointSize=dpr*pow(c.z/230.,.8)*mix(1.2,2.9,f)*mix(.62,1.,land);col=vec4(k*al,al);}`;
 const FRAGMENT = 'precision mediump float;varying vec4 col;void main(){gl_FragColor=col*(1.-smoothstep(.36,.5,length(gl_PointCoord-.5)));}';
 
 /** Evenly spread points, four numbers each: position and 1 for land, 0 for sea. */
@@ -128,11 +130,15 @@ function nearestLabelY(neighbours: LabelBox[], y: number, h: number, fits: (v: n
   return best;
 }
 
-/** Anchored to the panel area so the planet grows with the window. */
-function cameraFor({ left }: GlobeState, w: number, h: number): Camera {
-  const span = w - left - 12;
-  const s = Math.min(span / 862, (h - 118) / 692);
-  return { x: left + span * 0.5615, y: h * 0.699, r: 436 * s };
+/** Under the title bar and beside the readings, sinking behind the card. Mirrors .hero in pages.css. */
+const TITLE = 52;
+const HERO = 306;
+/** Right end of the readings, measured from the panel area. */
+const READINGS = 420;
+function cameraFor({ left }: GlobeState, w: number): Camera {
+  const span = w - left;
+  const r = Math.max(140, Math.min(206, (span - 400) / 2.1));
+  return { x: w - Math.max(r * 1.34, span * 0.31), y: TITLE + 216, r };
 }
 
 /** Magnifies around the open middle of the window, so what is being looked at stays put. */
@@ -244,14 +250,14 @@ class Planet {
     canvas.height = Math.round(h * dpr);
     g.scale(dpr, dpr);
     g.fillStyle = INK[light ? 'light' : 'dark'].land;
-    const size = 1.9 * Math.pow(cam.r / 300, 0.8);
+    const size = 1.9 * Math.pow(cam.r / 230, 0.8);
     for (let i = 0; i < points.length; i += 4) {
       const x = points[i] * rot.cosLon - points[i + 2] * rot.sinLon;
       const z = points[i] * rot.sinLon + points[i + 2] * rot.cosLon;
       const depth = points[i + 1] * rot.sinLat + z * rot.cosLat;
       if (depth < 0.02) continue;
       const px = cam.x + x * cam.r, py = cam.y - (points[i + 1] * rot.cosLat - z * rot.sinLat) * cam.r;
-      const clear = Math.max(0, Math.min(1, (px - quiet) / 300));
+      const clear = Math.max(0, Math.min(1, (px - quiet + 60) / 120));
       g.globalAlpha = (points[i + 3] ? 0.7 : 0.14) * Math.min(1, 0.2 + depth * 1.6) * clear;
       g.fillRect(px, py, size, size);
     }
@@ -311,7 +317,9 @@ export class Globe {
     private fallback: HTMLCanvasElement,
     land: string,
     private pinElement: (id: string) => HTMLElement | null,
-    private onTap: () => void,
+    /** The pin under a tap, or null for the open sea. */
+    private onTap: (id: string | null, x: number, y: number) => void,
+    private onMenu: (id: string, x: number, y: number) => void,
     private state: GlobeState,
   ) {
     this.light = state.light ? 1 : 0;
@@ -363,7 +371,7 @@ export class Globe {
       this.drag = null;
       if (!d) return;
       if (e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
-      if (d.travel < 4) this.onTap();
+      if (d.travel < 4) this.onTap(this.pinAt(e), e.clientX, e.clientY);
       this.hold();
     };
     fx.addEventListener('pointerup', release, { signal });
@@ -374,8 +382,28 @@ export class Globe {
       this.zoomGoal = Math.max(1, Math.min(ZOOM_MAX, this.zoomGoal * Math.exp(-e.deltaY * 0.0016)));
       this.hold();
     }, { signal, passive: false });
+    fx.addEventListener('contextmenu', (e) => {
+      const id = this.pinAt(e);
+      if (id) this.onMenu(id, e.clientX, e.clientY);
+    }, { signal });
+    fx.addEventListener('mousemove', (e) => {
+      if (!this.drag) fx.style.cursor = this.pinAt(e) ? 'pointer' : '';
+    }, { signal });
     fx.addEventListener('dblclick', () => this.interactive && this.rest(), { signal });
     this.resize();
+  }
+
+  private pinAt(e: MouseEvent): string | null {
+    const box = this.fx.getBoundingClientRect();
+    let best: string | null = null;
+    let near = 13;
+    for (const pin of this.interactive ? this.state.pins : []) {
+      const at = this.routes.get(pin.id)?.projected[ARC_STEPS];
+      if (!at || at[2] < 0.02) continue;
+      const far = Math.hypot(e.clientX - box.left - at[0], e.clientY - box.top - at[1]);
+      if (far < near) [best, near] = [pin.id, far];
+    }
+    return best;
   }
 
   /** Never show or hit-test a route without a rendered planet underneath it. */
@@ -414,7 +442,7 @@ export class Globe {
     const homeChanged = next.home.lat !== prev.home.lat || next.home.lon !== prev.home.lon || !!next.home.city !== !!prev.home.city;
     if (!this.interactive) {
       // The still picture is aimed too.
-      if (viewChanged || homeChanged || next.focus !== prev.focus) this.invalidate();
+      if (viewChanged || homeChanged) this.invalidate();
       return;
     }
     const moved = homeChanged || next.pins.length !== prev.pins.length || next.pins.some((p, i) => {
@@ -422,9 +450,9 @@ export class Globe {
       return p.id !== old.id || p.lat !== old.lat || p.lon !== old.lon;
     });
     if (moved) this.plot();
-    if (next.focus !== prev.focus || homeChanged) this.rest();
+    if (homeChanged) this.rest();
     else if (viewChanged) this.invalidate();
-    else if (moved || next.pins.some((p, i) => p.weight !== prev.pins[i].weight)) {
+    else if (moved || next.focus !== prev.focus || next.pins.some((p, i) => p.weight !== prev.pins[i].weight || p.idle !== prev.pins[i].idle)) {
       this.stale = true;
       this.schedule();
     }
@@ -470,7 +498,7 @@ export class Globe {
     return !this.state.animated || this.reduced.matches;
   }
 
-  /** Back to the origin, or the focused route. */
+  /** Back to the origin. */
   private rest() {
     window.clearTimeout(this.idle);
     this.free = false;
@@ -478,22 +506,10 @@ export class Globe {
     this.invalidate();
   }
 
-  /** Frames home and the focused pin together: close pairs get closer, far ones share the horizon. */
+  /** The view answers to the origin and to the hand only: opening a label or changing nodes never turns it. */
   private aim(): { lon: number; lat: number; zoom: number } {
-    const { home, pins, focus } = this.state;
-    const pin = pins.find((p) => p.id === focus);
-    if (!focus && !home.city) return { lon: LON, lat: LAT, zoom: 1 };
-    if (!pin) return { lon: home.lon, lat: Math.max(-80, home.lat - TILT), zoom: 1 };
-    const a = toVec(home.lat, home.lon);
-    const b = toVec(pin.lat, pin.lon);
-    const m: Vec = [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-    const n = Math.hypot(...m) || 1;
-    const gap = 2 * Math.acos(Math.min(1, n / 2));
-    return {
-      lon: Math.atan2(m[0], m[2]) / RAD,
-      lat: Math.max(-80, Math.asin(m[1] / n) / RAD - TILT + gap * 2),
-      zoom: Math.max(1, Math.min(1.65, 1.75 - gap * 0.55)),
-    };
+    const { home } = this.state;
+    return home.city ? { lon: home.lon + 12, lat: Math.max(-80, Math.min(75, home.lat - TILT)), zoom: 1 } : { lon: LON, lat: LAT, zoom: 1 };
   }
 
   private plot() {
@@ -529,7 +545,7 @@ export class Globe {
       canvas.height = Math.round(h * this.dpr);
     }
     // A resized window re-anchors at once; only page changes glide.
-    this.base0 = cameraFor(this.state, w, h);
+    this.base0 = cameraFor(this.state, w);
     this.cam = magnify(this.base0, this.zoom);
     this.invalidate();
   }
@@ -547,7 +563,7 @@ export class Globe {
     this.raf = 0;
     if (!this.cam || !this.w) return;
     const { rot, still } = this;
-    const quiet = this.state.left;
+    const quiet = this.state.left + READINGS;
     const aimed = () => {
       rot.lon = this.lon * RAD;
       rot.sinLon = Math.sin(rot.lon);
@@ -559,7 +575,7 @@ export class Globe {
       if (this.interactive) this.suspend();
       ({ lon: this.lon, lat: this.lat } = this.aim());
       aimed();
-      this.planet.drawStatic(this.fallback, cameraFor(this.state, this.w, this.h), rot, this.state.light, this.dpr, this.w, this.h, quiet);
+      this.planet.drawStatic(this.fallback, cameraFor(this.state, this.w), rot, this.state.light, this.dpr, this.w, this.h, quiet);
       return;
     }
     // Growing routes run at 30 fps; the camera follows the display.
@@ -615,7 +631,7 @@ export class Globe {
   /** Eases camera, theme and the planet's rotation; returns whether anything still moves. */
   private advance(still: boolean, dt: number): boolean {
     const cam = this.base0!;
-    const goal = cameraFor(this.state, this.w, this.h);
+    const goal = cameraFor(this.state, this.w);
     const lightGoal = this.state.light ? 1 : 0;
     const ease = still ? 1 : 1 - Math.pow(0.84, dt * 60);
     let moving = false;
@@ -717,7 +733,7 @@ export class Globe {
     this.drawNode(this.routes.get(pins[0].id)!.projected[0], INK[light ? 'light' : 'dark'].route, 3.6, light);
     for (const pin of pins) {
       if (!this.born.has(pin.id)) {
-        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], INK[light ? 'light' : 'dark'].route, 3, light);
+        this.drawNode(this.routes.get(pin.id)!.projected[ARC_STEPS], INK[light ? 'light' : 'dark'].route, 3, light, pin.idle && pin.id !== this.state.focus);
       }
     }
     g.globalAlpha = 1;
@@ -728,10 +744,9 @@ export class Globe {
   private placeLabels(still: boolean): boolean {
     const { pins, focus, left } = this.state;
     let settling = false;
-    // Below the title and above the 220px overview panels, with their 12px inset and 4px gap.
-    const top = 60, right = this.w - 12, bottom = this.h - 236;
-    // Keep the unboxed rate text legible on top of the map.
-    const taken: LabelBox[] = [{ x: left, y: 59, w: 312, h: 146, dy: 0 }];
+    // Below the window keys, above the card, beside the readings.
+    const top = 40, right = this.w - 14, bottom = Math.min(this.h, TITLE + HERO) - 6;
+    const taken: LabelBox[] = [{ x: left, y: top, w: READINGS, h: bottom - top, dy: 0 }];
     const selected = pins.find((p) => p.id === focus);
     const order = selected && selected !== pins[0] ? [selected, ...pins.filter((p) => p !== selected)] : pins;
     for (const pin of order) {
@@ -739,14 +754,18 @@ export class Globe {
       if (!el) continue;
       const open = pin.id === focus;
       // .orbit-pin always lays out at 196 × 118. Only its top-left clip is interactive.
-      const w = open ? 196 : 112, h = open ? 118 : 30;
+      const w = open ? 196 : 132, h = open ? 118 : 30;
       const line = this.routes.get(pin.id)!;
       const at = line.projected[ARC_STEPS];
-      const spot = at[2] > 0.08 ? at : line.projected[line.horizon];
+      // With home behind the planet there is no point of disappearance; the mark itself is still there.
+      const spot = at[2] > 0.08 || (line.horizon < 0 && at[2] > 0.02) ? at : line.projected[line.horizon];
       const ax = spot ? spot[0] + 14 : 0;
       const ay = spot ? spot[1] - 15 : 0;
-      const inView = open || (ax >= left && ay >= top - 20 && ay + 30 <= bottom + 20);
-      const x = Math.max(left, Math.min(right - w, ax));
+      const inView = open || (!pin.idle && ax >= left && ay >= top - 20 && ay + 30 <= bottom + 20);
+      // To the other side of its mark when the edge is near.
+      const flipped = ax + w > right && spot ? spot[0] - 14 - w : ax;
+      // An open card is taller than the gaps beside the readings: keep it clear of them.
+      const x = Math.max(open ? Math.min(right - w, left + READINGS + 4) : left, Math.min(right - w, flipped));
       const y = Math.max(top, Math.min(bottom - h, ay));
       const neighbours = taken.filter((b) => x < b.x + b.w + 4 && x + w + 4 > b.x);
       const fits = (v: number) => v >= top && v + h <= bottom &&
@@ -819,7 +838,7 @@ export class Globe {
     }
     line.grown = this.grown(pin.id);
     const reach = Math.ceil(line.grown * ARC_STEPS);
-    if (!reach) return;
+    if (!reach || pin.idle) return;
     g.beginPath();
     for (let i = 0; i <= reach; i++) {
       if (!seen[i]) continue;
@@ -843,8 +862,17 @@ export class Globe {
     }
   }
 
-  private drawNode(p: Vec, color: string, r: number, light: boolean) {
+  private drawNode(p: Vec, color: string, r: number, light: boolean, hollow = false) {
     if (p[2] < 0.02) return;
+    if (hollow) {
+      const g = this.ctx!;
+      this.dot(p[0], p[1], r, 1, light ? '#fff' : '#171D2A');
+      g.strokeStyle = color;
+      g.lineWidth = 1.5;
+      g.globalAlpha = 0.75;
+      g.stroke();
+      return;
+    }
     this.dot(p[0], p[1], r * 1.9, 0.18, color);
     this.dot(p[0], p[1], r, 1, light ? color : '#fff');
   }

@@ -6,8 +6,8 @@ import { isValidIPv4, isValidIPv6, splitHostPort, formatHostPort } from '../src/
 import { bytesStr, rateStr, clock, latencyTone, probeLabel } from '../src/lib/format.ts';
 import { showBytes, showRate, showDuration, countStr, clockMsStr } from '../src/client/display.ts';
 import { nodeRows } from '../src/client/nodeRows.ts';
-import { byteAxis, speedAxis } from '../src/charts/scale.ts';
-import { speedColumns } from '../src/charts/speedColumns.ts';
+import { byteAxis } from '../src/charts/scale.ts';
+import { speedColumnsInWindow } from '../src/charts/speedColumns.ts';
 
 test('netAddr validates IPv4/IPv6 strictly and brackets bare IPv6 in formatHostPort & nodeRows', () => {
   assert.equal(isValidIPv4('1.1.1.1'), true);
@@ -58,10 +58,10 @@ test('format & display handle <1024 B, PB tier, NaN/Infinity/negative inputs and
   }
 
   assert.equal(latencyTone(80), 'ok');
-  assert.equal(latencyTone(199), 'ok');
-  assert.equal(latencyTone(200), 'mid');
-  assert.equal(latencyTone(499), 'mid');
-  assert.equal(latencyTone(500), 'bad');
+  assert.equal(latencyTone(99), 'ok');
+  assert.equal(latencyTone(100), 'mid');
+  assert.equal(latencyTone(199), 'mid');
+  assert.equal(latencyTone(200), 'bad');
   assert.equal(latencyTone(1500), 'bad');
   assert.equal(clockMsStr(''), '—');
   assert.equal(clockMsStr(null), '—');
@@ -76,11 +76,8 @@ test('chart axes, speedColumns, WeekBars and TrafficDistribution sanitize NaN/In
   assert.equal(Number.isFinite(bAx.top) && bAx.top > 0, true);
   assert.equal(bAx.ticks.every((t) => Number.isFinite(t) && t >= 0), true);
 
-  const sAx = speedAxis([NaN, Infinity, -Infinity, -500]);
-  assert.equal(Number.isFinite(sAx.top) && sAx.top > 0, true);
-  assert.equal(sAx.ticks.every((t) => Number.isFinite(t) && t >= 0), true);
-
-  const cols = speedColumns([NaN, 100, Infinity, -5], [0, NaN, 50, 10], 200);
+  const cols = speedColumnsInWindow([[NaN, 0], [100, NaN], [Infinity, 50], [-5, 10], [3, 4]].map(([down, up], i) => ({ at: 100 * (i + 1), down, up })), 0, 500, 200, 0);
+  assert.equal(cols.filter((c) => c.count).length, 1);
   assert.equal(
     cols.every(
       (c) =>

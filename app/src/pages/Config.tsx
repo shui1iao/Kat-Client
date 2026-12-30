@@ -222,7 +222,7 @@ export function Config({ c }: { c: Client }) {
     ? [
         { key: 'client', path: isMihomo ? [] : ['client'], label: '系统设置', icon: 'settings' },
         { key: 'outbounds', path: isMihomo ? ['proxies'] : ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
-        { key: 'groups', path: isMihomo ? ['proxy-groups'] : ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'policies' },
+        { key: 'groups', path: isMihomo ? ['proxy-groups'] : ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'layers' },
         { key: 'rules', path: isMihomo ? ['rules'] : ['kernel', 'routing', 'rules'], label: '分流规则', count: (outlineDoc.kernel.routing?.rules?.length ?? 0) + 1, icon: 'rules' },
         ...(outlineDoc.kernel.rule_sets?.length
           ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'layers' as IconName }]
@@ -287,7 +287,7 @@ export function Config({ c }: { c: Client }) {
               )}
               <CopyButton variant="menu" text={activeText} icon="copy" label="复制全文" copiedLabel="已复制" />
               <MenuItem
-                icon="rules"
+                icon="doc"
                 {...tip(isMihomo ? '仅 JSON 视图支持格式化' : '格式化 JSON')}
                 disabled={isMihomo || !current || !parsed.ok || c.doc.saving || c.doc.installing}
                 onClick={() => {

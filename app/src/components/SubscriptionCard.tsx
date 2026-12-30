@@ -3,7 +3,7 @@ import { metric } from './metric';
 import { useState } from 'react';
 import { tip } from './Tooltip';
 import { KState } from './labels';
-import { Modal } from './Editors';
+import { LocalChanges } from './LocalChanges';
 import { intervalLabel, routeLabel, subscriptionUsage } from '../client/subscription';
 import { dateStr, shortDateTimeStr, showBytes } from '../client/display';
 import { subscriptionFailureText, subscriptionFailureShort } from '../lib/errors';
@@ -97,7 +97,7 @@ export function SubscriptionCard({
           </button>
         ) : invalids.length > 0 ? (
           <button type="button" className="sub-invalid" onClick={() => setInvalid(true)}>
-            {invalids.length} 条覆盖失效
+            {invalids.length} 处修改失效
           </button>
         ) : null}
       </div>
@@ -143,30 +143,7 @@ export function SubscriptionCard({
         </div>
       )}
 
-      {invalid && (
-        <Modal className="overlay-list-modal" title="失效的本地修改" close={() => setInvalid(false)}>
-          <p className="sub-help">订阅已移除相关内容，更新时会跳过这些修改。</p>
-          <ul className="sub-invalid-list">
-            {invalids.map((entry) => (
-              <li key={entry}>
-                <span>{entry}</span>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void c.selectSubscription(s.id, { remove_invalid: entry, edit_only: true }).then((ok) => {
-                      if (ok) setInvalid(false);
-                    })
-                  }
-                >
-                  删除
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Modal>
-      )}
+      {invalid && <LocalChanges c={c} initial="invalid" subscriptionId={s.id} close={() => setInvalid(false)} />}
     </section>
   );
 }

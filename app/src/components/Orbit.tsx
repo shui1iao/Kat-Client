@@ -4,7 +4,10 @@ import { latencyTone } from '../lib/format';
 import { orbitPins } from '../client/orbit';
 import { MAIN_WINDOW_SHOWN_EVENT, type Client } from '../client/useClient';
 import { Globe, type GlobeState } from '../lib/globe';
-import { bareName, isoToFlag } from '../lib/region';
+import { bareName, isoToFlag, regionName, regionOf } from '../lib/region';
+import type { FlowPick } from '../charts/FlowChart';
+import { useContextMenu } from './Menu';
+import { MenuItem } from './ui';
 import { showRate } from '../client/display';
 import { tip } from './Tooltip';
 
@@ -19,12 +22,14 @@ export const Orbit = memo(function Orbit({
   origin,
   animated,
   collapsed,
+  onConnections,
 }: {
   c: Client;
   open: boolean;
   origin: OrbitOrigin | null;
   animated: boolean;
   collapsed: boolean;
+  onConnections: (pick: FlowPick) => void;
 }) {
   const base = useRef<HTMLCanvasElement>(null);
   const fx = useRef<HTMLCanvasElement>(null);
@@ -38,12 +43,16 @@ export const Orbit = memo(function Orbit({
   const picked = pins.some((p) => p.id === shown) ? shown : null;
   const state: GlobeState = {
     focus: picked,
-    left: collapsed ? 64 : 206,
+    left: collapsed ? 70 : 210,
     light: document.documentElement.dataset.theme === 'light',
     animated,
     home: origin ?? HOME,
     pins,
   };
+  const menu = useContextMenu(c.source);
+  // The canvas reports a mark by its region; the label registers what that region offers.
+  const menuFor = useRef(menu.open);
+  menuFor.current = menu.open;
   const openNow = useRef(home);
   const syncVisible = useRef(() => {});
   const latest = useRef(state);
@@ -53,7 +62,10 @@ export const Orbit = memo(function Orbit({
     if (!base.current || !fx.current || !fallback.current) return;
     const g = new Globe(
       base.current, fx.current, fallback.current, LAND,
-      (id) => labels.current.get(id) ?? null, () => setShown(null), latest.current,
+      (id) => labels.current.get(id) ?? null,
+      (id) => setShown((old) => (id && id !== old ? id : null)),
+      (id, x, y) => menuFor.current(id, regionName(id) ?? id, { x, y }, labels.current.get(id) ?? null),
+      latest.current,
     );
     globe.current = g;
     const root = document.documentElement;
@@ -107,18 +119,21 @@ export const Orbit = memo(function Orbit({
           // The same facts are in the panels; the planet stays out of the tab order.
           tabIndex={-1}
           className={'orbit-pin' + (picked === p.id ? ' is-open' : '')}
-          aria-label={`${p.id}，主要节点 ${p.label}，节点延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}，地区速率 ${p.rate == null ? '未知' : showRate(p.rate)}，地区连接 ${p.connections}`}
+          aria-label={`${regionName(p.id)}，主要节点 ${p.label}，节点延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}，地区速率 ${p.rate == null ? '未知' : showRate(p.rate)}，地区连接 ${p.connections}`}
           {...tip(picked === p.id ? undefined : `主要节点 ${p.label}，延迟 ${p.probe == null ? '未知' : p.probe + ' ms'}`)}
           data-short={p.probe != null && p.probe >= 1000 ? true : undefined}
           aria-expanded={picked === p.id}
           onClick={() => setShown(picked === p.id ? null : p.id)}
+          onContextMenu={menu.on(p.id, regionName(p.id) ?? p.id, () => (
+            <RegionMenu c={c} region={p.id} onConnections={p.connections ? () => onConnections({ column: 2, key: p.id, label: regionName(p.id) ?? p.id }) : undefined} />
+          ))}
           ref={(el) => {
             if (el) labels.current.set(p.id, el);
             else labels.current.delete(p.id);
           }}
         >
           <span className="op-line op-head">
-            <span>{isoToFlag(p.id)} {p.id}</span>
+            <span>{isoToFlag(p.id)} {regionName(p.id)}</span>
             <b className="num op-latency"><small aria-hidden="true">节点延迟</small><span className={'lat-' + latencyTone(p.probe)}>{p.probe == null ? '—' : `${Math.round(p.probe)} ms`}</span></b>
           </span>
           <span className="op-line"><span>主要节点</span><b {...tip(picked === p.id ? p.label : undefined, true)}>{bareName(p.label)}</b></span>
@@ -126,6 +141,32 @@ export const Orbit = memo(function Orbit({
           <span className="op-line"><span>地区连接</span><b className="num">{p.connections}</b></span>
         </button>
       ))}
+      {menu.element}
     </div>
   );
 });
+
+/** What can be done with a region: measure it, look at its connections, or send a policy group there. */
+function RegionMenu({ c, region, onConnections }: { c: Client; region: string; onConnections?: () => void }) {
+  const here = (name: string) => (regionOf(c.label(name)) ?? regionOf(name))?.iso === region;
+  const nodes = (c.status?.nodes ?? []).filter((n) => here(n.name));
+  const ms = (name: string) => {
+    const n = nodes.find((x) => x.name === name);
+    return n && !n.probe_error && n.probe_ms != null ? n.probe_ms : Infinity;
+  };
+  const targets = (c.status?.groups ?? []).filter((g) => g.type === 'select').flatMap((g) => {
+    const best = g.members.map((m) => m.name).filter(here).sort((a, b) => ms(a) - ms(b))[0];
+    return best ? [{ group: g.name, best, current: !!g.current && here(g.current) }] : [];
+  });
+  return (
+    <>
+      <MenuItem icon="bolt" disabled={c.probeLocked || !nodes.length || c.busy.has('probe.nodes')} onClick={() => void c.probeNodes(nodes.map((n) => n.name))}>测速</MenuItem>
+      <MenuItem icon="connections" disabled={!onConnections} onClick={onConnections}>查看连接</MenuItem>
+      {targets.map((t) => (
+        <MenuItem key={t.group} icon="layers" disabled={t.current} onClick={() => void c.selectMember(t.group, t.best)}>
+          {t.current ? `${c.label(t.group)} 已在使用此地区` : `${c.label(t.group)} 切换到 ${c.label(t.best)}`}
+        </MenuItem>
+      ))}
+    </>
+  );
+}

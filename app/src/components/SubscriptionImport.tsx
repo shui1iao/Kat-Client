@@ -264,6 +264,7 @@ export function SubscriptionImport({
               { value: 'local', label: '本地文件 / 原文' },
             ]}
             onChange={(v) => {
+              if (v === mode) return;
               setMode(v);
               change(v === 'remote' ? (old?.url ?? '') : '');
             }}

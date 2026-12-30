@@ -19,5 +19,5 @@ export function ServiceIcon({ name, size = 16 }: { name: string; size?: number }
   if (name === 'Google') return <img className="service-icon si-google" src={googleGradient} width={size} height={size} alt="" aria-hidden="true" draggable={false} />;
   const simple = SIMPLE[name];
   if (simple) return <svg className={'service-icon si-' + simple.tone} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true"><path d={simple.path} fill="currentColor" /></svg>;
-  return <span className="service-icon si-generic" aria-hidden="true"><Icon name="nodes" size={size} /></span>;
+  return <span className="service-icon si-generic" aria-hidden="true"><Icon name="globe" size={size} /></span>;
 }

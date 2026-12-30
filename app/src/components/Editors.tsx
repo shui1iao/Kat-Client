@@ -8,6 +8,8 @@ import { comeFromPress } from '../lib/continuity';
 const FieldErrorsContext = createContext<Record<string, string>>({});
 export const EditorSessionContext = createContext<DocumentSession | null>(null);
 
+const openDialogs = () => [...document.querySelectorAll('[role="dialog"]:not(.kat-leaving *), [role="alertdialog"]:not(.kat-leaving *)')];
+
 export function Modal({
   title,
   close,
@@ -87,6 +89,20 @@ export function Modal({
     };
   }, []);
 
+  // A button that is disabled or removed under the focus leaves it nowhere; the window still answers the keyboard.
+  useEffect(() => {
+    const lost = (e: KeyboardEvent) => {
+      const el = ref.current;
+      if (!el || document.activeElement !== document.body || el !== openDialogs().at(-1)) return;
+      el.focus();
+      if (e.key !== 'Escape' && e.key !== 'Tab') return;
+      e.preventDefault();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, shiftKey: e.shiftKey, bubbles: true, cancelable: true }));
+    };
+    document.addEventListener('keydown', lost);
+    return () => document.removeEventListener('keydown', lost);
+  }, []);
+
   const hasFooter = !!(footerLeft || footerExtra || footnote || (closable && !hideCancel && close) || save);
 
   return createPortal(
@@ -104,8 +120,7 @@ export function Modal({
         className={'modal' + (wide ? ' wide' : ' modal-' + size) + (className ? ' ' + className : '')}
         onKeyDown={(e) => {
           const el = ref.current;
-          const dialogs = [...document.querySelectorAll('[role="dialog"]:not(.kat-leaving *), [role="alertdialog"]:not(.kat-leaving *)')];
-          if (!el || el !== dialogs.at(-1) || e.nativeEvent.isComposing || e.defaultPrevented) return;
+          if (!el || el !== openDialogs().at(-1) || e.nativeEvent.isComposing || e.defaultPrevented) return;
           if (closable && e.key === 'Escape' && !document.querySelector('.kat-pop:not(.kat-leaving), .rule-judge-pop:not(.kat-leaving)')) {
             e.preventDefault();
             e.stopPropagation();

@@ -1,13 +1,16 @@
 import type { ReactNode } from 'react';
 
 const P = {
-  overview: (<><rect x="3.5" y="3.5" width="7" height="9" rx="1.6" /><rect x="13.5" y="3.5" width="7" height="5" rx="1.6" /><rect x="13.5" y="11.5" width="7" height="9" rx="1.6" /><rect x="3.5" y="15.5" width="7" height="5" rx="1.6" /></>),
-  policies: (<><circle cx="6" cy="6" r="2.4" /><circle cx="6" cy="18" r="2.4" /><circle cx="18" cy="12" r="2.4" /><path d="M6 8.4v7.2M8.2 7.1l7.6 3.8M8.2 16.9l7.6-3.8" /></>),
-  nodes: (<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.6 3.5 5.4 3.5 8.5s-1.1 5.9-3.5 8.5c-2.4-2.6-3.5-5.4-3.5-8.5s1.1-5.9 3.5-8.5z" /></>),
-  rules: (<><path d="M10 6h10M10 12h10M10 18h10" /><path d="M4.5 6h1.5M4.5 12h1.5M4.5 18h1.5" /></>),
-  config: (<><path d="M14 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z" /><path d="M14 3.5v5h5" /><path d="M10 12.5l-2 2 2 2M14 12.5l2 2-2 2" /></>),
-  dns: (<><circle cx="11" cy="11" r="7" /><path d="M4 11h14M11 4c2 2.1 3 4.4 3 7s-1 4.9-3 7c-2-2.1-3-4.4-3-7s1-4.9 3-7z" /><path d="M16.2 16.2L20 20" /></>),
-  connections: (<><path d="M4 8h14M14 4l4 4-4 4" /><path d="M20 16H6M10 12l-4 4 4 4" /></>),
+  overview: <path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z" />,
+  globe: (<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.6 3.5 5.4 3.5 8.5s-1.1 5.9-3.5 8.5c-2.4-2.6-3.5-5.4-3.5-8.5s1.1-5.9 3.5-8.5z" /></>),
+  tun: <path d="M4 12h4M16 12h4M8 8h8v8H8z" />,
+  sun: (<><circle cx="12" cy="12" r="3.5" /><path d="M12 3.5V5M12 19v1.5M3.5 12H5M19 12h1.5M6 6l1 1M17 17l1 1M18 6l-1 1M7 17l-1 1" /></>),
+  moon: <path d="M18.5 14A7.5 7.5 0 0 1 10 5.5a7 7 0 1 0 8.5 8.5z" />,
+  nodes: <path d="M7.5 18.5a4 4 0 0 1-.4-8 5 5 0 0 1 9.7-.6 4.3 4.3 0 0 1-.3 8.6z" />,
+  rules: <path d="M5 6h5l3 6-3 6H5M13 12h6M17 9.5l2.5 2.5-2.5 2.5" />,
+  config: <path d="M9 8l-4 4 4 4M15 8l4 4-4 4" />,
+  dns: (<><path d="M5 5h14v5H5zM5 14h14v5H5z" /><path d="M8 7.5h.01M8 16.5h.01" /></>),
+  connections: <path d="M4 8.5h15l-3.5-3.5M20 15.5H5l3.5 3.5" />,
   logs: (<><rect x="4.5" y="3.5" width="15" height="17" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" /></>),
   settings: (<><path d="M4 7h9M17 7h3M4 17h3M11 17h9" /><circle cx="15" cy="7" r="2" /><circle cx="9" cy="17" r="2" /></>),
   link: (<><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" /></>),
@@ -24,6 +27,10 @@ const P = {
   bolt: <path d="M13 3L5 13.5h6L10 21l8-10.5h-6z" />,
   refresh: (<><path d="M20 11a8 8 0 0 0-14.6-4.5M4.5 3.5v3.5H8" /><path d="M4 13a8 8 0 0 0 14.6 4.5M19.5 20.5V17H16" /></>),
   undo: <path d="M8.5 5L4.5 9l4 4M5 9h9a5.5 5.5 0 0 1 0 11h-4" />,
+  arrowUp: <path d="M12 19V6M7 10.5l5-5 5 5" />,
+  arrowDown: <path d="M12 5v13M7 13.5l5 5 5-5" />,
+  arrowRight: <path d="M5 12h13.5M13.5 7l5 5-5 5" />,
+  local: (<><path d="M4 5.5h16v10H4zM9 19h6M12 15.5V19" /><path d="M9 10.5l2 2 4-4" /></>),
   chevUp: <path d="M6.5 14.5L12 9l5.5 5.5" />,
   chevDown: <path d="M6.5 9.5L12 15l5.5-5.5" />,
   chevRight: <path d="M9.5 6.5L15 12l-5.5 5.5" />,
@@ -39,7 +46,6 @@ const P = {
   download: (<><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5" /><path d="M5 19.5h14" /></>),
   upload: (<><path d="M12 15V4M7.5 8.5L12 4l4.5 4.5" /><path d="M5 19.5h14" /></>),
   folder: <path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />,
-  clock: (<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>),
   doc: (<><path d="M7 3.5h7l5 5V19a1.5 1.5 0 0 1-1.5 1.5h-10.5A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5z" /><path d="M9 12.5h6M9 16h6" /></>),
   direct: (<><path d="M4 12h14" /><path d="M13.5 7.5L18 12l-4.5 4.5" /><path d="M20.5 6v12" /></>),
   pin: (<><path d="M9.5 3.5h5l-.8 5.2 3.3 3.3v1.6H7v-1.6l3.3-3.3z" /><path d="M12 13.6v6.9" /></>),
@@ -53,17 +59,18 @@ export type IconName = keyof typeof P;
 
 /** One colour per meaning, the same everywhere. Icons not listed (chevrons, close, search) stay neutral. */
 const TINT: Partial<Record<IconName, string>> = {
-  overview: 'ic-blue', connections: 'ic-green', dns: 'ic-cyan', logs: 'ic-orange',
-  policies: 'ic-purple', nodes: 'ic-teal', rules: 'ic-coral', config: 'ic-indigo', settings: 'ic-gray',
-  monitor: 'ic-blue', shield: 'ic-green', bolt: 'ic-yellow', refresh: 'ic-blue', edit: 'ic-blue', trash: 'ic-red',
-  undo: 'ic-orange', copy: 'ic-indigo', link: 'ic-cyan', eye: 'ic-teal', eyeOff: 'ic-gray', plus: 'ic-green',
-  layers: 'ic-purple', target: 'ic-coral', direct: 'ic-green', route: 'ic-cyan', traffic: 'ic-blue',
-  download: 'ic-blue', upload: 'ic-orange', folder: 'ic-yellow', doc: 'ic-indigo', clock: 'ic-orange',
-  pin: 'ic-orange', check: 'ic-green', alert: 'ic-red', info: 'ic-blue', power: 'ic-red', window: 'ic-blue', more: 'ic-blue', keyboard: 'ic-indigo',
+  overview: 'ic-blue', connections: 'ic-cyan', logs: 'ic-orange',
+  layers: 'ic-purple', nodes: 'ic-sky', rules: 'ic-rose',
+  dns: 'ic-green', config: 'ic-indigo', settings: 'ic-gray',
+  shield: 'ic-green', tun: 'ic-purple', globe: 'ic-indigo', monitor: 'ic-blue', bolt: 'ic-orange', refresh: 'ic-blue', edit: 'ic-blue',
+  trash: 'ic-red', undo: 'ic-orange', copy: 'ic-indigo', link: 'ic-cyan', eye: 'ic-cyan', eyeOff: 'ic-gray', plus: 'ic-green',
+  target: 'ic-rose', direct: 'ic-cyan', route: 'ic-cyan', traffic: 'ic-blue', download: 'ic-blue', upload: 'ic-orange',
+  folder: 'ic-orange', doc: 'ic-indigo', pin: 'ic-orange', check: 'ic-green', alert: 'ic-red', info: 'ic-blue',
+  power: 'ic-blue', window: 'ic-blue', more: 'ic-gray', keyboard: 'ic-indigo', local: 'ic-blue',
 };
 const SOLID = new Set<IconName>([
-  'overview', 'policies', 'nodes', 'dns', 'logs', 'config', 'settings', 'monitor', 'shield', 'bolt', 'trash', 'copy',
-  'layers', 'target', 'folder', 'doc', 'clock', 'pin', 'edit', 'eye', 'window', 'alert', 'info', 'more', 'keyboard',
+  'overview', 'nodes', 'rules', 'tun', 'globe', 'dns', 'logs', 'config', 'settings', 'monitor', 'shield', 'bolt', 'trash', 'copy',
+  'layers', 'target', 'folder', 'doc', 'pin', 'edit', 'eye', 'window', 'alert', 'info', 'more', 'keyboard',
 ]);
 
 export function Icon({ name, size = 18, stroke = 1.7 }: { name: IconName; size?: number; stroke?: number }) {

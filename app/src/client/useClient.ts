@@ -1,5 +1,6 @@
+import { clearToast, toast } from '../lib/toast';
 import { normalizeDesktopSettings, normalizeNetworkStatus } from './normalize';
-import {handleTrayAction,selectGroupMember,traySnapshot,type TrayAPI} from './tray';
+import {handleTrayAction,selectGroupMember,traySnapshot,tunControl,type TrayAPI} from './tray';
 import {probeInterruption} from './policyProbe';
 import { PolicyIndex } from './policyIndex';
 import {connectionRates,withConnectionSnapshot} from './presentation';
@@ -14,7 +15,7 @@ import { core, hasHost, host } from './ipc';
 import { normalizeConnections, normalizePreview, normalizeSpeedHistory, normalizeStatus } from './normalize';
 import { errorText, isMutationUncertain, subscriptionFailureText } from '../lib/errors';
 import { updatePreferences } from './daily';
-import { DocumentSession } from './session';
+import { DocumentSession, sameVersion, type Commit } from './session';
 import { createSniffWrites, patchSniff } from './sniff';
 import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
 import { ReadLane, RATE_BEAT_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
@@ -207,6 +208,7 @@ export function useClient(connectionsVisible = false) {
   const subscriptionPause=useRef(0),subscriptionAttempts=useRef(new Map<string,number>());
   const pauseSubscriptions=(paused:boolean)=>{subscriptionPause.current=Math.max(0,subscriptionPause.current+(paused?1:-1));};
   const jobs = useRef(new Set<string>());
+  const stopNotice = useRef(0);
   const mounted = useRef(true), lifetime = useRef(0);
   const session = useRef<DocumentSession | null>(null);
   if (!session.current) session.current = new DocumentSession({ validate: (text, format) => core('document.validate', { text, format }), apply: (text, format) => core<DocumentReply>('document.apply', { text, format }) }, () => { if (mounted.current) redraw(x => x + 1); });
@@ -488,7 +490,11 @@ export function useClient(connectionsVisible = false) {
   }
   async function run(key: string, task: () => Promise<unknown>, onError?: (e:unknown)=>void): Promise<boolean> {
     if (!mounted.current || jobs.current.has(key) || doc.installing || appRestartingRef.current || quitting.current) return false;
+    // The core and the network change one at a time.
+    if ((key === 'core' && jobs.current.has('network')) || (key === 'network' && jobs.current.has('core'))) return false;
     const life=lifetime.current,revision=doc.revision;
+    // Another core or network action outdates the offer to undo the last stop.
+    if (key === 'core' || key === 'network') clearToast(stopNotice.current);
     jobs.current.add(key); if(active(life)){setBusy(new Set(jobs.current));setError('');}
     try { await task(); return true; }
     catch (e) {
@@ -653,7 +659,47 @@ export function useClient(connectionsVisible = false) {
     return()=>{live=false;for(const stop of stops)stop();};
   },[]);
   async function readActualNetwork() { if(!mounted.current)return;try { await refreshNetwork(); } catch { /* refresh owns ordering and failure projection */ } }
-  const edit = (fn: (d: DocumentSource) => void,onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.edit(fn); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
+  const write = (task: () => Promise<unknown>, onError?: (e: unknown) => void) => run('save', async () => {
+    try { await task(); } finally { await readActualNetwork(); }
+    try { await refreshStatus(); } catch { /* refresh owns failure projection */ }
+  }, onError);
+  const edit = (fn: (d: DocumentSource) => void, onError?: (e: unknown) => void, commits?: Commit[]) => write(async () => {
+    const commit = await doc.edit(fn);
+    if (commit) commits?.push(commit);
+  }, onError);
+  /** Waits until nothing is being written and the last save has read its results back. */
+  const quiet = async () => {
+    do await doc.idle(); while (jobs.current.has('save') && await new Promise(r => setTimeout(r, 30, true)));
+  };
+  /** Everything a change may address by its number. */
+  const numbered = (source: DocumentSource | null) => JSON.stringify([source?.kernel.routing?.rules, source?.subscriptions?.map(s => [s.id, s.active, s.overlay?.rules, s.overlay?.invalid])]);
+  const shownSource = doc.source;
+  /** A change that can be taken back. The whole earlier document returns, and with it the origin and
+   *  place of every rule, shown or hidden. `change` collects the saves it makes itself; the offer is
+   *  void once anything else has changed. */
+  const undoable = async (text: string, change: (commits: Commit[]) => Promise<boolean>) => {
+    // What is still being written comes first. If the rules are no longer as they were shown, the number
+    // clicked on is another rule now.
+    await quiet();
+    if (doc.source !== shownSource && numbered(doc.source) !== numbered(shownSource)) {
+      toast.note('规则刚刚有变化，请重试');
+      return false;
+    }
+    const commits: Commit[] = [];
+    if (!(await change(commits))) return false;
+    const own = commits.every((x, i) => !i || sameVersion(x.before, commits[i - 1].after));
+    const before = commits[0]?.before, after = commits.at(-1)?.after;
+    toast.done(text, !before || !own ? undefined : () => void (async () => {
+      // Another change being saved right now decides whether this one can still be taken back.
+      await quiet();
+      if (doc.saved === null || !after || !sameVersion({ text: doc.saved, format: doc.savedFormat }, after)) toast.note('配置已有新的变化，无法撤销');
+      else await write(() => {
+        if (doc.dirty || doc.draftFilename) throw Error('请先保存或取消当前草稿');
+        return doc.save(before.text, before.format);
+      }, reportOperationError);
+    })());
+    return true;
+  };
   const sniffWrites = useMemo(() => createSniffWrites(
     () => patchSniff(doc.source?.client.sniff, {}),
     () => jobs.current.has('save') || doc.saving,
@@ -666,7 +712,7 @@ export function useClient(connectionsVisible = false) {
   ), [doc]);
   // A different editor can still own the save lane after document.apply.
   useEffect(() => { void sniffWrites.flush(); }, [sniffWrites, busy, doc.saving]);
-  const save = (onError?:(e:unknown)=>void) => run('save', async () => { try { await doc.save(); } finally { await readActualNetwork(); } try { await refreshStatus(); } catch { /* refresh owns failure projection */ } },onError);
+  const save = (onError?: (e: unknown) => void) => write(() => doc.save(), onError);
   async function migrateOne(name:string){
     if(doc.dirty||doc.draftFilename||doc.editing||doc.saving||doc.uncertain)throw new Error('请先关闭编辑并保存或取消草稿');
     const revision=doc.revision;let p:SubscriptionPreview|undefined;
@@ -746,6 +792,14 @@ export function useClient(connectionsVisible = false) {
       if (text) throw new Error(`${text}，未取得新的节点延迟`);
     }
   },reportOperationError);
+  /** Measures many nodes, a few at a time. Another configuration or a failed request ends the round. */
+  const probeNodes = (nodes: string[]) => run('probe.nodes', async () => {
+    const source = doc.source, waiting = nodes.filter(n => !nodeProbing(n));
+    const next = async () => {
+      for (let n; mounted.current && doc.source === source && (n = waiting.shift()); ) if (!(await probe('node', n))) waiting.length = 0;
+    };
+    await Promise.all(Array.from({ length: 6 }, next));
+  });
   // Optional existing-layout cancel action: an old ID can never cancel a newer
   // round. Route changes alone do not cancel Host-owned measurements.
   const cancelProbeGroup=(name:string,id:string)=>run(`probe.group.cancel:${name}`,async()=>{
@@ -841,20 +895,51 @@ export function useClient(connectionsVisible = false) {
   }, []);
   // Native remains responsible for core/OS write gating and safe network shutdown.
   const restartCore=()=>run('core',async()=>{const revision=doc.revision;try{await host('core_restart');}catch(e){observeUncertain(e,revision);throw e;}finally{await readActualNetwork();try{await refreshStatus();if(mounted.current&&doc.saved===null&&!jobs.current.has('connect'))void connect();}catch{/* final state owns the stopped/error projection */}}},reportOperationError);
-  const control = (method: CoreMethod) => run('core', async () => { const revision=doc.revision;try { await core(method); } catch(e){observeUncertain(e,revision);throw e;} finally { await readActualNetwork(); } await refreshStatus(); });
+  const control = async (method: CoreMethod, prepare?: () => Promise<void>) => {
+    let done = false;
+    await run('core', async () => {
+      await prepare?.();
+      const revision = doc.revision;
+      try { await core(method); done = true; }
+      catch (e) { observeUncertain(e, revision); throw e; }
+      finally { await readActualNetwork(); }
+      try { await refreshStatus(); } catch { /* polling owns the status error; the command itself succeeded */ }
+    }, reportOperationError);
+    return done;
+  };
+  const startCore = () => control('core.start');
+  /** Turns the system proxy or TUN on or off; a stopped core is started first. */
+  const intercept = async (target: 'proxy' | 'tun', enabled: boolean) => {
+    if (enabled && status?.runtime.state === 'stopped' && !(await startCore())) return false;
+    return os(target === 'tun' ? 'tun_set' : 'system_proxy_set', { enabled });
+  };
+  // The host restores the system proxy and removes TUN before it stops the core.
+  const stopCore = async () => {
+    // What to bring back is read now, under the same lock, not remembered from the last poll.
+    let before: NetworkStatus | null = null;
+    if (!(await control('core.stop', async () => { before = await refreshNetwork().catch(() => null); }))) return;
+    const { system_proxy, tun: was } = before ?? {} as Partial<NetworkStatus>;
+    const proxy = system_proxy?.enabled, tun = tunControl(was).on;
+    stopNotice.current = toast.done('内核已停止，系统代理和 TUN 已关闭', before ? () => void (async () => {
+      if (!(await startCore())) return;
+      if (proxy && !(await os('system_proxy_set', { enabled: true }))) return;
+      if (tun) await os('tun_set', { enabled: true });
+    })() : undefined);
+  };
   async function updateSubscription(id:string):Promise<'confirmation'|'done'> {
    const sub=doc.source?.subscriptions?.find(s=>s.id===id);if(!sub)return 'done';
    const r=await startSubscription({id,download_mode:sub.download_mode??'auto',full_only:true},id);
    return r?.confirmation?'confirmation':'done';
   }
-  async function selectSubscription(id:string,patch:Record<string,unknown>={},onError?:(e:unknown)=>void){
+  async function selectSubscription(id:string,patch:Record<string,unknown>={},onError?:(e:unknown)=>void,commits?:Commit[]){
     return run('subscription:' + id, async () => {
       assertSubscriptionWritable(doc);
       const revision = doc.revision;
       let p: SubscriptionPreview | undefined;
       try {
         p = normalizePreview(await core<unknown>('subscription.select', {id, ...patch}));
-        await acceptSubscription(doc,p,revision);
+        const commit = await acceptSubscription(doc,p,revision);
+        commits?.push(commit);
         clearSubscriptionReview(id);
         try { await refreshStatus(); } catch { /* poll owns the status error, apply succeeded */ }
       } finally {
@@ -884,6 +969,7 @@ export function useClient(connectionsVisible = false) {
   const pendingSelection = (group:string) => Object.hasOwn(selections, group) ? selections[group] : undefined;
   const label = useMemo(() => {
     const labels = originalNames(doc.source);
+    labels.set('direct', 'Direct').set('reject', 'Reject');
     return (name: string | null | undefined) => name ? labels.get(name) ?? name : '—';
   }, [doc.source]);
   // Host owns its app-restarting flag. Do not echo our own accepted restart as
@@ -954,7 +1040,7 @@ export function useClient(connectionsVisible = false) {
       catch(e){appRestartingRef.current=false;setAppRestarting(false);throw e;}
     },reportOperationError);
   };
-  const trayAPI=useRef<TrayAPI|null>(null);trayAPI.current={blocked:trayBlocked,editing:()=>doc.editing,lifecycleBlocked,restartCore,restartApp,quit:()=>run('window',()=>host('window_action',{action:'quit'}),reportOperationError),mode:m=>edit(d=>{d.client.mode=m;if(m==='global'){const gs=d.kernel.groups??[];if(gs.length&&(!d.client.global_group||!gs.some(g=>g.name===d.client.global_group)))d.client.global_group=gs[0].name;}},reportOperationError),select:selectMember,network:(cmd,enabled)=>os(cmd,{enabled}),show:()=>host('window_action',{action:'show'}),error:reportOperationError};
+  const trayAPI=useRef<TrayAPI|null>(null);trayAPI.current={blocked:trayBlocked,editing:()=>doc.editing,lifecycleBlocked,restartCore,restartApp,quit:()=>run('window',()=>host('window_action',{action:'quit'}),reportOperationError),mode:m=>edit(d=>{d.client.mode=m;if(m==='global'){const gs=d.kernel.groups??[];if(gs.length&&(!d.client.global_group||!gs.some(g=>g.name===d.client.global_group)))d.client.global_group=gs[0].name;}},reportOperationError),select:selectMember,network:(cmd,enabled)=>intercept(cmd==='tun_set'?'tun':'proxy',enabled),show:()=>host('window_action',{action:'show'}),error:reportOperationError};
   const trayListenerReady=useRef(false);
   const lastTray=useRef<{state:string;payload:ReturnType<typeof traySnapshot>}|null>(null);
   const trayBlockedNow = trayProjectionBlocked();
@@ -1046,6 +1132,6 @@ export function useClient(connectionsVisible = false) {
       window.clearInterval(periodic);
     };
   }, [doc.saved !== null, dbAutoUpdateDays]);
-  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, control, connect, setError, refreshStatus, refreshNetwork };
+  return { rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

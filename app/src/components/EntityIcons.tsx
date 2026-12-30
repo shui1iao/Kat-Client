@@ -81,7 +81,7 @@ export function DomainIcon({
 
   return (
     <span className={cls} aria-hidden="true">
-      <Icon name={isIpLiteral(clean) ? 'target' : 'nodes'} size={size === 'sm' ? 15 : 22} stroke={1.65} />
+      <Icon name={isIpLiteral(clean) ? 'target' : 'globe'} size={size === 'sm' ? 15 : 22} stroke={1.65} />
     </span>
   );
 }

@@ -97,12 +97,12 @@ export function DomainRankList({ items }: { items: DomainRankItem[] }) {
           const widthPct = safeTotal > 0 ? Math.min(100, Math.max(4, (safeTotal / safeMax) * 100)) : 0;
           const proxyRatio = safeTotal > 0 ? Math.min(100, Math.max(0, (safeProxy / safeTotal) * 100)) : 0;
           const directRatio = Math.max(0, 100 - proxyRatio);
-          const detail = `代理 ${showBytes(d.proxy)} · 直连 ${showBytes(d.direct)} · ↓ ${showBytes(d.down)} · ↑ ${showBytes(d.up)} （占已记录流量 ${trafficPercent(d.total, totalAll)}）`;
+          const detail = `代理 ${showBytes(d.proxy)} · Direct ${showBytes(d.direct)} · ↓ ${showBytes(d.down)} · ↑ ${showBytes(d.up)} （占已记录流量 ${trafficPercent(d.total, totalAll)}）`;
           return (
             <li
               key={d.name}
               className="rank-row"
-              aria-label={`${d.name} 合计 ${showBytes(d.total)}，代理 ${showBytes(d.proxy)}，直连 ${showBytes(d.direct)}`}
+              aria-label={`${d.name} 合计 ${showBytes(d.total)}，代理 ${showBytes(d.proxy)}，Direct ${showBytes(d.direct)}`}
               {...tip(detail)}
             >
               <DomainIcon domain={d.name} size="sm" />

@@ -238,7 +238,7 @@ test("fixed-geometry secondary modals, popovers, table cards and zero scale/unde
     /\.modal\.rule-editor-modal\s*\{[^}]*height:/s,
     /\.modal\.subscription-modal\s*\{[^}]*height:/s,
     /\.modal\.sub-viewer-modal\s*\{[^}]*height:/s,
-    /\.modal\.overlay-list-modal\s*\{[^}]*height:/s,
+    /\.modal\.local-changes\s*\{[^}]*height:/s,
     /\.modal\.sparkle-update-modal\s*\{[^}]*height:/s,
     /\.dns-query-pop\s*\{[^}]*height:\s*280px/s,
     /\.dns-addr-pop\s*\{[^}]*height:\s*236px/s,

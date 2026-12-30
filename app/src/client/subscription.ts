@@ -1,5 +1,5 @@
 import { readDocument } from './document';
-import type { DocumentFormat, DocumentSource, SubscriptionPreview, SubscriptionStatus } from './types';
+import type { DocumentFormat, DocumentSource, FullSubscription, SubscriptionPreview, SubscriptionStatus } from './types';
 import type { DocumentSession } from './session';
 export function importKind(text:string, format:DocumentFormat='yaml'):'native'|'clash'|'nodes' {
  try {const d=readDocument(text,format);if(d?.schema_version===1)return 'native';if(d&&typeof d==='object'&&['proxies','proxy-groups','rule-providers','rules'].some(k=>Object.hasOwn(d,k)))return 'clash';}catch { /* core returns the authoritative safe error */ }
@@ -14,7 +14,7 @@ export async function acceptSubscription(doc:DocumentSession,p:SubscriptionPrevi
  assertSubscriptionWritable(doc);
  if(doc.revision!==revision)throw new Error('配置或草稿已变化，请重新预览');
  if(!p.token||!p.text||!p.format||(p.issues??[]).length)throw new Error('没有可接纳的完整候选');
- await doc.save(p.text,p.format);
+ return doc.save(p.text,p.format);
 }
 export function dueSubscriptions(source: DocumentSource | null, now: number, attempts: Map<string, number>,
   statuses: Record<string, SubscriptionStatus> = {}, busy: Set<string> = new Set(), pending: ReadonlySet<string> = new Set()) {
@@ -105,38 +105,87 @@ export function subscriptionGroup(source:DocumentSource|null,name?:string){retur
 
 const stableSubscriptionValue=(v:any):any=>Array.isArray(v)?v.map(stableSubscriptionValue):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stableSubscriptionValue(v[k])])):v;
 const stableSubscriptionKey=(v:unknown)=>JSON.stringify(stableSubscriptionValue(v));
-const subscriptionRuleIndex=new WeakMap<object,{overlayRef:unknown;overlayLen:number;snapshotRef:unknown;snapshotLen:number;patches:Map<string,{patch:number;originalKey:string}>;remotes:Map<string,number>}>();
-function getSubscriptionRuleIndex(s:any){
- const overlayRef=s.overlay?.rules,overlayLen=Array.isArray(overlayRef)?overlayRef.length:0;
- const snapshotRef=s.snapshot?.rules,snapshotLen=Array.isArray(snapshotRef)?snapshotRef.length:0;
- let cached=subscriptionRuleIndex.get(s);
- if(cached&&cached.overlayRef===overlayRef&&cached.overlayLen===overlayLen&&cached.snapshotRef===snapshotRef&&cached.snapshotLen===snapshotLen)return cached;
- const patches=new Map<string,{patch:number;originalKey:string}>(),remotes=new Map<string,number>();
- if(Array.isArray(overlayRef))overlayRef.forEach((p:any,i:number)=>{
-  const valKey=stableSubscriptionKey(p?.value),origKey=stableSubscriptionKey(p?.original);
-  if(!patches.has(valKey))patches.set(valKey,{patch:i,originalKey:origKey});
-  if(!patches.has(origKey))patches.set(origKey,{patch:i,originalKey:origKey});
- });
- if(Array.isArray(snapshotRef))snapshotRef.forEach((r:unknown,i:number)=>{
-  const k=stableSubscriptionKey(r);if(!remotes.has(k))remotes.set(k,i);
- });
- cached={overlayRef,overlayLen,snapshotRef,snapshotLen,patches,remotes};
- subscriptionRuleIndex.set(s,cached);
- return cached;
+interface OwnedRule { patch: number; remote: number }
+const ownedRules = new WeakMap<object, { overlay: unknown; snapshot: unknown; rows: Map<string, OwnedRule[]> }>();
+/** What each visible rule of the subscription comes from, in the order the core shows them. Must match
+ *  effectiveSubscription in the core: changes that are off, deleted or no longer valid show nothing. */
+function visibleRules(s: FullSubscription) {
+  const overlay = s.overlay, snapshot = s.snapshot?.rules;
+  const cached = ownedRules.get(s);
+  if (cached && cached.overlay === overlay && cached.snapshot === snapshot) return cached.rows;
+  const remotes = (Array.isArray(snapshot) ? snapshot : []).map(stableSubscriptionKey);
+  const patches = overlay?.rules ?? [];
+  const invalid = new Set(overlay?.invalid);
+  const originals = patches.map((p) => (p.original ? stableSubscriptionKey(p.original) : null));
+  // Exact places first, then the first free rule of the same text.
+  const taken = new Set<number>();
+  const origins = patches.map((p, i) => {
+    if (originals[i] === null || remotes[p.position] !== originals[i] || taken.has(p.position)) return -1;
+    taken.add(p.position);
+    return p.position;
+  });
+  const free = new Map<string, number[]>();
+  remotes.forEach((key, n) => {
+    if (taken.has(n)) return;
+    const same = free.get(key);
+    if (same) same.push(n);
+    else free.set(key, [n]);
+  });
+  const used = new Map<string, number>();
+  origins.forEach((n, i) => {
+    const key = originals[i];
+    if (n >= 0 || key === null) return;
+    const at = used.get(key) ?? 0;
+    used.set(key, at + 1);
+    origins[i] = free.get(key)?.[at] ?? -1;
+  });
+  const replaced = new Set<number>();
+  const shown: (OwnedRule & { key: string; position: number; order: number })[] = [];
+  patches.forEach((p, i) => {
+    if (invalid.has('rule:' + i)) return;
+    if (origins[i] >= 0) replaced.add(origins[i]);
+    const key = stableSubscriptionKey(p.value);
+    // Off and on again, it is the subscription's own rule in its own place.
+    const unchanged = key === originals[i] && origins[i] === p.position;
+    if (!p.deleted && !p.disabled) shown.push({ key, patch: unchanged ? -1 : i, remote: origins[i], position: p.position, order: i - patches.length });
+  });
+  remotes.forEach((key, n) => {
+    if (!replaced.has(n)) shown.push({ key, patch: -1, remote: n, position: n, order: n });
+  });
+  const rows = new Map<string, OwnedRule[]>();
+  for (const { key, patch, remote } of shown.sort((a, b) => a.position - b.position || a.order - b.order)) {
+    const same = rows.get(key);
+    if (same) same.push({ patch, remote });
+    else rows.set(key, [{ patch, remote }]);
+  }
+  ownedRules.set(s, { overlay, snapshot, rows });
+  return rows;
 }
-export function subscriptionRule(source:DocumentSource|null,rule:unknown){
- const subs=source?.subscriptions;if(!subs?.length)return undefined;
- const ruleKey=stableSubscriptionKey(rule);
- for(const s of subs){
-  if(s.active===false)continue;
-  const idx=getSubscriptionRuleIndex(s);
-  const hit=idx.patches.get(ruleKey);
-  const patch=hit?hit.patch:-1;
-  const originalKey=hit?hit.originalKey:ruleKey;
-  const remote=idx.remotes.get(originalKey)??-1;
-  if(patch>=0||remote>=0)return {owner:s,patch,remote};
- }
- return undefined;
+const ordinals = new WeakMap<object, number[]>();
+/** For each rule, how many above it read the same. */
+function occurrences(rules: unknown[] | undefined) {
+  if (!rules) return [];
+  let found = ordinals.get(rules);
+  if (!found) {
+    const seen = new Map<string, number>();
+    found = rules.map((rule) => {
+      const key = stableSubscriptionKey(rule), n = seen.get(key) ?? 0;
+      seen.set(key, n + 1);
+      return n;
+    });
+    ordinals.set(rules, found);
+  }
+  return found;
+}
+/** Which subscription rule a visible row is. `index` tells rows with the same text apart. */
+export function subscriptionRule(source: DocumentSource | null, rule: unknown, index?: number) {
+  const owner = source?.subscriptions?.find((s) => s.active !== false);
+  if (!owner) return undefined;
+  const key = stableSubscriptionKey(rule);
+  const same = visibleRules(owner).get(key);
+  if (!same) return undefined;
+  const before = index && same.length > 1 ? occurrences(source!.kernel.routing?.rules)[index] ?? 0 : 0;
+  return { owner, ...same[Math.min(before, same.length - 1)] };
 }
 
 export function subscriptionFieldErrors(p:{mode:'remote'|'local';text:string;name:string;interval:string}){

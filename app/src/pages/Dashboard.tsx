@@ -1,325 +1,271 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FlowChart, type FlowPick } from '../charts/FlowChart';
+import { DomainRankList, TrafficDistribution } from '../charts/TrafficDistribution';
+import { domainRanking, todayTraffic, usageStats, type UsageRange } from '../charts/traffic';
+import { WeekBars } from '../charts/WeekBars';
+import { SERIES_COLORS, countStr, showBytes, showDuration, showRate, trafficClock, trafficSlices } from '../client/display';
+import { flowModel, type FlowSlots } from '../client/flow';
+import type { ConnectionInfo, CoreStatus, Group } from '../client/types';
+import type { Client } from '../client/useClient';
+import { PolicyMiniIcon } from '../components/EntityIcons';
+import { Icon } from '../components/Icon';
 import { metric } from '../components/metric';
 import { NetworkDiagnostics, type useNetworkDiagnostics } from '../components/NetworkDiagnostics';
-import { parseConnectionRule, topConnections } from '../client/presentation';
-import { useMemo, useState } from 'react';
-import { Icon } from '../components/Icon';
-import { DomainIcon } from '../components/EntityIcons';
-import { tip } from '../components/Tooltip';
+import { RatePanel } from '../components/RatePanel';
 import { Card, Empty, Segmented, Swap } from '../components/ui';
-import { SpeedChart } from '../charts/SpeedChart';
-import { WeekBars } from '../charts/WeekBars';
-import { DomainRankList, TrafficDistribution } from '../charts/TrafficDistribution';
-import { countStr, trafficClock, showBytes, showRate, showDuration, trafficSlices, SERIES_COLORS } from '../client/display';
-import { domainRanking, todayTraffic, usageStats, type UsageRange } from '../charts/traffic';
-import type { CoreStatus, Group } from '../client/types';
-import type { Client } from '../client/useClient';
-import { windowSamples } from '../client/realtime';
+import { tip } from '../components/Tooltip';
 
-export type ConnTab = 'active' | 'closed';
-type SpeedRange = '5m' | '1h' | '12h';
-type DestTab = 'domain' | 'policy';
-type Panel = 'rate' | 'usage' | 'dest' | 'check';
+type Panel = 'flow' | 'usage' | 'check';
+type Rank = 'domain' | 'policy';
+const PANELS: Panel[] = ['flow', 'usage', 'check'];
+const NO_ITEMS: ConnectionInfo[] = [];
 
 function policyDistribution(t: CoreStatus['traffic'] | undefined, groups: Group[] | undefined, label: Client['label']) {
-  // Policy distribution slices (reusing real configured group icons & types)
-  const groupMeta = new Map<string, { icon?: string; type: string }>();
-  for (const g of groups ?? []) {
-    const meta = { icon: g.icon, type: g.type };
-    groupMeta.set(g.name, meta);
-    groupMeta.set(label(g.name), meta);
+  const meta = new Map((groups ?? []).map((g) => [label(g.name), { icon: g.icon as string | undefined, type: g.type }]));
+  const raw = (t?.groups ?? []).map((g) => ({ ...g, name: label(g.name) }));
+  if ((t?.direct_up || t?.direct_down) && !raw.some((g) => g.name.toLowerCase() === 'direct')) {
+    raw.push({ name: 'direct', up: t?.direct_up ?? 0, down: t?.direct_down ?? 0 });
   }
-  const rawGroups = (t?.groups ?? []).map((g) => ({ ...g, name: label(g.name) }));
-  if ((t?.direct_up || t?.direct_down) && !rawGroups.some((g) => g.name === 'direct' || g.name === 'Direct')) {
-    rawGroups.push({ name: 'direct', up: t?.direct_up ?? 0, down: t?.direct_down ?? 0 });
-  }
-  let paletteIdx = 0;
-  const distribution = trafficSlices(rawGroups).map((sl) => {
-    const lower = sl.label.toLowerCase();
-    const meta = groupMeta.get(sl.label);
-    if (sl.label === '直连' || lower === 'direct') {
-      return { ...sl, iconUrl: meta?.icon, groupType: 'direct', color: 'var(--direct)' };
+  let n = 0;
+  const slices = trafficSlices(raw).map((s) => {
+    const kind = s.label === '直连' ? 'direct' : s.label.toLowerCase();
+    const own = meta.get(s.label);
+    if (kind === 'direct' || kind === 'reject') {
+      return { ...s, label: kind === 'direct' ? 'Direct' : 'Reject', iconUrl: own?.icon, groupType: kind, color: kind === 'direct' ? 'var(--direct)' : 'var(--bad)' };
     }
-    if (lower === 'reject') {
-      return { ...sl, iconUrl: meta?.icon, groupType: 'reject', color: '#DE5B5B' };
-    }
-    return {
-      ...sl,
-      iconUrl: meta?.icon,
-      groupType: meta?.type ?? 'select',
-      color: SERIES_COLORS[paletteIdx++ % SERIES_COLORS.length],
-    };
+    return { ...s, iconUrl: own?.icon, groupType: own?.type ?? 'select', color: SERIES_COLORS[n++ % SERIES_COLORS.length] };
   });
-  const distTotal = distribution.reduce((sum, d) => sum + d.value, 0);
-
-  const total = t?.total_down == null || t.total_up == null ? null : t.total_down + t.total_up;
-  return { distribution, distTotal, total };
+  return { slices, total: slices.reduce((sum, d) => sum + d.value, 0) };
 }
 
-export function Dashboard({ c, diagnostics, onConnections }: {
+/** One line on whether Kat is in the way of the traffic, and since when. */
+function connectionState(c: Client): { tone: 'on' | 'wait' | 'bad' | 'off'; text: string; connected: boolean } {
+  const state = c.status?.runtime.state;
+  const { system_proxy: proxy, tun } = c.network ?? {};
+  if (c.kernelRestarting || c.busy.has('core') || state === 'starting') return { tone: 'wait', text: '正在处理内核', connected: false };
+  if (c.coreUnreachable) return { tone: 'bad', text: '内核没有响应', connected: false };
+  if (state === 'error') return { tone: 'bad', text: '内核出错', connected: false };
+  if (state !== 'running') return { tone: 'off', text: '内核已停止', connected: false };
+  // The switches are unknown for now, which is not the same as off.
+  if (!c.network) return { tone: 'wait', text: c.networkStale ? '无法读取代理状态' : '正在读取代理状态', connected: true };
+  // A fault on one side is said even while the other one carries the traffic.
+  const connected = !!(proxy?.enabled || tun?.enabled);
+  if (proxy?.error || tun?.error) return { tone: 'bad', text: proxy?.error ? '系统代理异常' : 'TUN 异常', connected };
+  if (tun?.state === 'waiting_network') return { tone: 'wait', text: '等待网络恢复', connected: true };
+  if (connected) return { tone: 'on', text: '已连接', connected };
+  return { tone: 'off', text: '系统代理和 TUN 未开启', connected: false };
+}
+
+/** Three digits at most, so the number never pushes its unit. */
+function Reading({ value, size }: { value: string; size: 'big' | 'small' }) {
+  const [digits, unit] = value.split(' ');
+  const length = digits.replace('.', '').length;
+  return (
+    <span className={`reading is-${size} num` + (unit ? '' : ' is-none')}>
+      <b><span style={length > 3 ? { fontSize: `${3 / length}em` } : undefined}>{digits}</span></b>
+      <small>{unit ?? ''}</small>
+    </span>
+  );
+}
+
+function Ring({ part }: { part: number }) {
+  return (
+    <svg className="ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+      <circle cx="9" cy="9" r="7" />
+      <circle cx="9" cy="9" r="7" pathLength={100} strokeDasharray={`${Math.max(0, Math.min(1, part)) * 100} 100`} opacity={part > 0 ? 1 : 0} />
+    </svg>
+  );
+}
+
+export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptions }: {
   c: Client;
   diagnostics: ReturnType<typeof useNetworkDiagnostics>;
-  onConnections: (tab: ConnTab, connId?: number) => void;
+  /** Moving light in the streams, together with the planet's routes. */
+  moving: boolean;
+  onConnections: (pick: FlowPick | null) => void;
+  onSubscriptions: () => void;
 }) {
-  const [range, setRange] = useState<SpeedRange>('5m');
+  const [panel, setPanel] = useState<Panel>('flow');
   const [usageRange, setUsageRange] = useState<UsageRange>('today');
-  const [panel, setPanel] = useState<Panel>('rate');
-  const [destTab, setDestTab] = useState<DestTab>('domain');
+  const [rank, setRank] = useState<Rank>('domain');
+  const [toolSlot, setToolSlot] = useState<HTMLElement | null>(null);
 
   const s = c.status;
   const t = s?.traffic;
-  const nowMs = c.rateAt;
-  const windowMs = { '5m': 300000, '1h': 3600000, '12h': 43200000 }[range];
-  const minSlotMs = range === '5m' ? 2500 : 30000;
-  const windowStart = nowMs - windowMs;
-  const speedFine = c.speedHistory?.fine;
-  const speedCoarse = c.speedHistory?.coarse;
-  const history = useMemo(() => {
-    if (panel !== 'rate') return null;
-    // The chart clips fine samples as it bins them. Merge only when
-    // integrated buckets may displace part of a fine measurement.
-    if (range === '5m') return speedFine?.length ? speedFine : c.samples;
-    return speedCoarse?.length ? windowSamples(c.samples, speedCoarse, windowStart, nowMs) : c.samples;
-  }, [panel, range, speedFine, speedCoarse, c.samples, windowStart, nowMs]);
-  const onSpeedRangeChange = (next: SpeedRange) => {
-    setRange(next);
-    if (next !== '5m') void c.refreshSpeedHistory?.(!speedCoarse?.length);
-  };
   const running = s?.runtime.state === 'running';
+  const link = connectionState(c);
+  const groups = c.source?.kernel.groups;
+  const empty = !!c.source && !c.source.kernel.outbounds?.length && !c.source.subscriptions?.length;
+
   const { date, hour } = trafficClock(Date.now());
   const today = useMemo(() => todayTraffic(t, date), [t, date]);
-  const usage = useMemo(() => panel === 'usage' ? usageStats(t, usageRange, today, hour) : null,
-    [panel, t, usageRange, today, hour]);
-  const domains = useMemo(() => panel === 'dest' && destTab === 'domain' ? domainRanking(t, usageRange, date) : null,
-    [panel, destTab, t, usageRange, date]);
-  const groups = c.source?.kernel.groups;
-  const policy = useMemo(() => panel === 'dest' && destTab === 'policy' ? policyDistribution(t, groups, c.label) : null,
-    [panel, destTab, t, groups, c.label]);
+  const month = useMemo(() => usageStats(t, 'month', today, hour), [t, today, hour]);
+  const usage = useMemo(() => (panel === 'usage' ? usageStats(t, usageRange, today, hour) : null), [panel, t, usageRange, today, hour]);
+  const domains = useMemo(() => (panel === 'usage' && rank === 'domain' ? domainRanking(t, usageRange, date) : null), [panel, rank, t, usageRange, date]);
+  const policies = useMemo(() => (panel === 'usage' && rank === 'policy' ? policyDistribution(t, groups, c.label) : null), [panel, rank, t, groups, c.label]);
+  const lifetime = t?.total_down == null || t.total_up == null ? null : t.total_down + t.total_up;
 
-  const items = c.connectionError ? [] : s?.connections.items ?? [];
   let { tcp, udp } = s?.connections ?? {};
+  const items = running && !c.connectionError ? s?.connections.items ?? NO_ITEMS : NO_ITEMS;
   if (items.length && (tcp == null || udp == null)) {
-    const udpRows = items.reduce((n, x) => n + Number(x.network === 'udp'), 0);
-    tcp ??= items.length - udpRows;
-    udp ??= udpRows;
+    udp ??= items.reduce((n, x) => n + Number(x.network === 'udp'), 0);
+    tcp ??= items.length - udp;
   }
-  const all = running ? s?.connections.total ?? null : null;
-
-  const topRows = useMemo(() => running ? topConnections(items, c.connectionSpeeds, 3) : [],
-    [running, items, c.connectionSpeeds]);
-  const rangeLabel = { today: '今天', '7d': '7 天', month: '本月' }[usageRange];
-
-  const [downValue, downUnit] = (running ? showRate(t?.down_rate) : '—').split(' ');
-  const digits = downValue.replace('.', '').length;
-
-  const panelView = panel === 'rate' ? range : panel === 'usage' ? usageRange : panel === 'dest' ? destTab : 'check';
-  const [toolSlot, setToolSlot] = useState<HTMLElement | null>(null);
-
-  const panelTabs = (
-    <Segmented
-      ariaLabel="流量面板"
-      value={panel}
-      onChange={setPanel}
-      options={[
-        { value: 'rate', label: '速率' },
-        { value: 'usage', label: '用量' },
-        { value: 'dest', label: '去向' },
-        { value: 'check', label: '检测' },
-      ]}
-    />
+  const slots = useRef<FlowSlots>([[], [], []]);
+  const flow = useMemo(
+    () => flowModel(panel === 'flow' ? items : NO_ITEMS, c.connectionSpeeds, c.label, slots.current),
+    [panel, items, c.connectionSpeeds, c.label],
   );
+  useLayoutEffect(() => {
+    if (panel === 'flow') slots.current = flow.slots;
+  }, [panel, flow]);
+  const programs = useMemo(() => new Map((panel === 'flow' ? items : NO_ITEMS).map((x) => [x.process_name || '', x.process_path])), [panel, items]);
+  const names = useMemo(() => (groups ?? []).map((g) => g.name), [groups]);
+  const proxiedPart = flow.proxied;
+
+  const openUsage = (range: UsageRange) => {
+    setUsageRange(range);
+    setPanel('usage');
+  };
+  const connecting = c.busy.has('core') || c.busy.has('network');
+
   return (
     <div className="overview">
       <section className="hero" aria-label="实时速率">
-        <div className="hero-rate" aria-label="下载速率">
-          <span className="hero-value"><span style={digits > 3 ? { fontSize: `${3 / digits}em` } : undefined}>{downValue}</span></span>
-          <span className="rate-unit"><small><Icon name="download" size={16} stroke={2} />下载</small>{downUnit ?? '—'}</span>
+        <div className="hero-state">
+          <i className={'state-dot is-' + link.tone} />
+          <span>{link.text}</span>
+          {running && <span className="muted num">已运行 {showDuration(s?.runtime.uptime_ms)}</span>}
         </div>
-        <dl>
-          <dt><Icon name="upload" size={16} stroke={2} />上传</dt>
-          <dd className="num">{metric(running ? showRate(t?.up_rate) : '—')}</dd>
-          <dt><Icon name="traffic" size={16} stroke={2} />今天</dt>
-          <dd className="num">{metric(showBytes(t ? today.total : null))}</dd>
-          <dt><Icon name="clock" size={16} stroke={2} />已运行</dt>
-          <dd className="num">{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
-        </dl>
+        <div className="hero-rates">
+          <div className="is-down">
+            <span className="hero-label"><Icon name="arrowDown" size={15} stroke={2} />下载</span>
+            <Reading value={running ? showRate(t?.down_rate) : '—'} size="big" />
+          </div>
+          <div className="is-up">
+            <span className="hero-label"><Icon name="arrowUp" size={15} stroke={2} />上传</span>
+            <Reading value={running ? showRate(t?.up_rate) : '—'} size="small" />
+          </div>
+        </div>
+        <RatePanel c={c} />
+        <div className="hero-foot">
+          {([['today', '今天', today], ['month', '本月', month]] as const).map(([range, label, v]) => (
+            <button key={range} type="button" className="hero-usage" onClick={() => openUsage(range)} aria-label={`${label} ${showBytes(t ? v.total : null)}，查看用量`}>
+              <Ring part={v.total > 0 ? v.proxy / v.total : 0} />
+              <span className="muted">{label}</span>
+              <span className="num">{metric(showBytes(t ? v.total : null))}</span>
+            </button>
+          ))}
+          {!link.connected && (
+            empty ? (
+              <button type="button" className="btn primary" onClick={onSubscriptions}><Icon name="plus" size={16} />添加订阅</button>
+            ) : (
+              <button type="button" className="btn primary" disabled={connecting || c.coreUnreachable || !c.network} onClick={() => void c.intercept('proxy', true)}>
+                <Icon name="power" size={16} />{connecting ? '正在连接' : '连接'}
+              </button>
+            )
+          )}
+        </div>
       </section>
 
-      <div className="split">
-        <Card
-          title="活跃连接"
-          extra={
-            <button
-              type="button"
-              className="link-btn num"
-              aria-label="查看全部连接"
-              onClick={() => onConnections('active')}
-              {...tip(`TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(all)} 条`)}
-            >
-              {c.coreUnreachable ? '未响应' : running ? countStr(c.connectionError ? null : s?.connections.active) : '未运行'}
-              <Icon name="chevRight" size={13} />
-            </button>
-          }
-        >
-          <div className="ac-list">
-            {topRows.map((x) => {
-              const chain = x.chain ?? [];
-                const rawExit = chain.at(-1);
-                const exit = chain.length ? (rawExit === 'direct' ? 'direct' : c.label(rawExit)) : null;
-                const target = x.dest_host || x.host || x.target;
-                const parsedRule = parseConnectionRule(x.rule);
-                const hoverDetail = [
-                x.process_name,
-                x.network ? x.network.toUpperCase() : '',
-                parsedRule ? `${parsedRule.type}${parsedRule.payload ? ' ' + parsedRule.payload : ''}` : x.rule,
-                chain.map(c.label).join(' → '),
-              ]
-                .filter(Boolean)
-                .join(' · ');
-                const spd = c.connectionSpeeds[x.id];
-                const spdText = spd == null ? '—' : spd === 0 ? '0 B/s' : showRate(spd);
-              return (
-                <button
-                  key={x.id}
-                  type="button"
-                  className="ac-row"
-                  aria-label={`${target || '无目标'}，${hoverDetail}，打开连接详情`}
-                  onClick={() => onConnections('active', x.id)}
-                  {...tip(hoverDetail)}
-                >
-                  <DomainIcon domain={target} ip={x.dest_ip} rule={x.rule} />
-                  <span className="ac-text">
-                    <span>{target || '—'}</span>
-                    <span className="ac-exit">{exit || '—'}</span>
+      <Card
+        className="ov-panel"
+        extra={
+          <>
+            <Segmented
+              ariaLabel="概览面板"
+              value={panel}
+              onChange={setPanel}
+              options={[
+                { value: 'flow', label: '流向' },
+                { value: 'usage', label: '用量' },
+                { value: 'check', label: '检测' },
+              ]}
+            />
+            {/* Each view brings its own control; the network check fills the slot itself. */}
+            <div className="ov-tools" ref={setToolSlot}>
+              {panel === 'flow' && (
+                <div className="flow-sum num">
+                  <button type="button" className="flow-count" onClick={() => onConnections(null)}
+                    {...tip(running ? `TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(s?.connections.total)}` : null)}>
+                    <Icon name="connections" size={15} />
+                    <b>{running ? countStr(c.connectionError ? null : s?.connections.active) : '—'}</b>个连接
+                  </button>
+                  <span className="key is-proxy">代理<b>{proxiedPart == null ? '—' : `${proxiedPart}%`}</b></span>
+                  <span className="key is-direct">Direct<b>{proxiedPart == null ? '—' : `${100 - proxiedPart}%`}</b></span>
+                  <span className="flow-share" aria-hidden="true">
+                    {proxiedPart != null && proxiedPart > 0 && <i style={{ flexGrow: proxiedPart, background: 'var(--proxy)' }} />}
+                    {proxiedPart != null && proxiedPart < 100 && <i style={{ flexGrow: 100 - proxiedPart, background: 'var(--direct)' }} />}
                   </span>
-                  <span className={'ac-rate num' + (!spd ? ' is-zero' : '')}>{metric(spdText)}</span>
-                </button>
-              );
-            })}
-            {!topRows.length && <Empty>{c.coreUnreachable ? '内核未响应' : !running ? '内核未运行' : c.connectionError ? '连接数据已过期' : !c.connectionSnapshot ? '正在读取连接…' : '暂无活跃连接'}</Empty>}
-          </div>
-        </Card>
-
-        <Card
-          className="ov-panel"
-          extra={
-            <>
-              {panelTabs}
-              {/* Each view brings its own control; the diagnostics view fills the slot itself. */}
-              <div className="ov-tools" ref={setToolSlot}>
-                {panel === 'rate' && (
-            <Segmented
-              ariaLabel="速率时段"
-              value={range}
-              onChange={onSpeedRangeChange}
-              options={[
-                { value: '5m', label: '5 分钟' },
-                { value: '1h', label: '1 小时' },
-                { value: '12h', label: '12 小时' },
-              ]}
-            />
-                )}
-                {panel === 'usage' && (
-            <Segmented
-              ariaLabel="用量时段"
-              value={usageRange}
-              onChange={setUsageRange}
-              options={[
-                { value: 'today', label: '今天' },
-                { value: '7d', label: '7 天' },
-                { value: 'month', label: '本月' },
-              ]}
-            />
-                )}
-                {panel === 'dest' && (
-            <Segmented
-              ariaLabel="去向分类"
-              value={destTab}
-              onChange={setDestTab}
-              options={[
-                { value: 'domain', label: '域名' },
-                { value: 'policy', label: '策略' },
-              ]}
-            />
-                )}
-              </div>
-            </>
-          }
-        >
-          <Swap id={panelView} order={PANELS.indexOf(panel) * 10 + PANEL_VIEWS.indexOf(panelView)}>
-            {history && (
-              <div className="speed-chart-box">
-                <SpeedChart
-                  samples={history}
-                  windowMs={windowMs}
-                  nowMs={nowMs}
-                  minSlotMs={minSlotMs}
-                  withSec={range === '5m'}
-                  density={range === '5m' ? 'relaxed' : 'default'}
-                />
-              </div>
-            )}
-            {usage && (
-              <>
-                <div className="usage-overview">
-                  <div className="usage-top-row num">
-                    <div className="usage-big-total">
-                      <RateValue value={showBytes(t ? usage.total : null)} />
-                    </div>
-                    <div className="usage-split-legend">
-                      <span className="us-leg-item">
-                        <i className="dot-proxy" />
-                        <em>代理</em>
-                        <b>{metric(showBytes(t ? usage.proxy : null))}</b>
-                      </span>
-                      <span className="us-leg-item">
-                        <i className="dot-direct" />
-                        <em>直连</em>
-                        <b>{metric(showBytes(t ? usage.direct : null))}</b>
-                      </span>
-                    </div>
-                  </div>
                 </div>
+              )}
+              {panel === 'usage' && (
+                <Segmented
+                  ariaLabel="用量时段"
+                  value={usageRange}
+                  onChange={setUsageRange}
+                  options={[
+                    { value: 'today', label: '今天' },
+                    { value: '7d', label: '7 天' },
+                    { value: 'month', label: '本月' },
+                  ]}
+                />
+              )}
+            </div>
+          </>
+        }
+      >
+        <Swap id={panel} order={PANELS.indexOf(panel)}>
+          {panel === 'flow' && (flow.connections ? (
+            <FlowChart
+              model={flow}
+              groups={names}
+              groupIcon={(name) => {
+                const g = groups?.find((x) => x.name === name);
+                return <PolicyMiniIcon name={c.label(name)} iconUrl={g?.icon} groupType={g?.type} running={running} />;
+              }}
+              label={c.label}
+              paths={programs}
+              moving={moving}
+              onPick={onConnections}
+            />
+          ) : (
+            <Empty>{c.coreUnreachable ? '内核没有响应' : !running ? link.text : c.connectionError ? '连接数据已过期' : !c.connectionSnapshot ? '正在读取连接…' : '有连接后，这里显示流量去向'}</Empty>
+          ))}
+          {usage && (
+            <div className="usage">
+              <div className="usage-chart">
+                <dl className="usage-sum num">
+                  <div><dt>合计</dt><dd>{metric(showBytes(t ? usage.total : null))}</dd></div>
+                  <div><dt className="key is-proxy">代理</dt><dd>{metric(showBytes(t ? usage.proxy : null))}</dd></div>
+                  <div><dt className="key is-direct">Direct</dt><dd>{metric(showBytes(t ? usage.direct : null))}</dd></div>
+                </dl>
                 <WeekBars data={usage.bars} mode={usageRange} />
-              </>
-            )}
-            {policy && (
-              <>
-                <TrafficDistribution items={policy.distribution} total={policy.distTotal} running={running} />
-                <footer className="analytics-foot num">
-                  <span>本次运行<b>{metric(policy.distTotal > 0 ? showBytes(policy.distTotal) : '—')}</b></span>
-                  <span>累计<b>{metric(showBytes(policy.total))}</b></span>
+              </div>
+              <div className="usage-rank">
+                <Segmented
+                  ariaLabel="排行分类"
+                  value={rank}
+                  onChange={setRank}
+                  options={[
+                    { value: 'domain', label: '网站' },
+                    { value: 'policy', label: '策略组' },
+                  ]}
+                />
+                {domains && <DomainRankList items={domains.items} />}
+                {policies && <TrafficDistribution items={policies.slices} total={policies.total} running={running} />}
+                <footer className="usage-foot num">
+                  {domains
+                    ? <span>{domains.runtime ? '本次运行' : '每天最多记录前 12 个网站'}<b>共 {t ? countStr(domains.items.length) : '—'} 个</b></span>
+                    : <span>本次运行<b>{metric(showBytes(policies?.total))}</b></span>}
+                  <span>累计<b>{metric(showBytes(lifetime))}</b></span>
                 </footer>
-              </>
-            )}
-            {domains && (
-              <>
-                <DomainRankList items={domains.items} />
-                <footer className="analytics-foot num">
-                  <span>{domains.runtime ? '本次运行' : `${rangeLabel} · 每天最多保留前 12 名`}</span>
-                  <span>已记录域名<b>{t ? countStr(domains.items.length) : '—'}</b></span>
-                </footer>
-              </>
-            )}
-            {panel === 'check' && <NetworkDiagnostics c={c} tools={toolSlot} state={diagnostics} />}
-          </Swap>
-        </Card>
-      </div>
+              </div>
+            </div>
+          )}
+          {panel === 'check' && <NetworkDiagnostics c={c} tools={toolSlot} state={diagnostics} />}
+        </Swap>
+      </Card>
     </div>
-  );
-}
-
-const PANELS = ['rate', 'usage', 'dest', 'check'];
-/** Left-to-right position of each view inside its panel. */
-const PANEL_VIEWS = ['5m', '1h', '12h', 'today', '7d', 'month', 'domain', 'policy', 'check'];
-
-function RateValue({ value }: { value: string }) {
-  const split = value.lastIndexOf(' ');
-  return split < 0 ? (
-    <>{value}</>
-  ) : (
-    <>
-      {value.slice(0, split)}
-      <span className="rate-unit">{value.slice(split + 1)}</span>
-    </>
   );
 }

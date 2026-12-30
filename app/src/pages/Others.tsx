@@ -44,7 +44,7 @@ function KernelCard({ c }: { c: Client }) {
         <button
           type="button"
           className={'btn sm' + (restarting ? ' spin' : '')}
-          disabled={!c.hasHost || restarting}
+          disabled={!c.hasHost || restarting || c.busy.has('network')}
           onClick={() => void c.restartCore()}
         >
           <Icon name="refresh" size={13} />
@@ -119,10 +119,11 @@ function KernelCard({ c }: { c: Client }) {
 // A scroll should only update the tab strip, never re-render the entire form.
 function SettingsTabs({ scrollRef, section, onSection }: {
   scrollRef: RefObject<HTMLDivElement | null>;
-  section?: SettingsSection;
+  /** A new object is a new request, also for the section shown last. */
+  section?: { key: SettingsSection };
   onSection?: (s: SettingsSection) => void;
 }) {
-  const [active, setActive] = useState<SettingsSection>(section ?? 'general');
+  const [active, setActive] = useState<SettingsSection>(section?.key ?? 'general');
   const current = useRef(active);
   const localJump = useRef<SettingsSection | null>(null);
   const positions = useRef<{ key: SettingsSection; top: number }[]>([]);
@@ -168,11 +169,11 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     return () => { ro.disconnect(); controller.abort(); };
   }, [scrollRef]);
   useEffect(() => {
-    if (section && localJump.current !== section) jump(section, false);
+    if (section && localJump.current !== section.key) jump(section.key, false);
     localJump.current = null;
   }, [section]);
   return <PageBar tabs={<Segmented value={active} options={SETTINGS_SECTIONS} onChange={(key) => {
-    localJump.current = section === key ? null : key;
+    localJump.current = key;
     onSection?.(key);
     jump(key, !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   }} />} />;
@@ -198,7 +199,8 @@ export function Settings({
   onMotion: (on: boolean) => void;
   locate: boolean;
   onLocate: (on: boolean) => void;
-  section?: SettingsSection;
+  /** A new object is a new request, also for the section shown last. */
+  section?: { key: SettingsSection };
   onSection?: (s: SettingsSection) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -373,7 +375,7 @@ export function Settings({
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={!c.hasHost || !service || c.busy.has('network')}
+                    disabled={!c.hasHost || !service || c.busy.has('network') || c.busy.has('core')}
                     onClick={() => setConfirm(service?.installed ? 'update' : 'install')}
                   >
                     <StableText current={service?.installed ? '更新服务' : '安装服务'} items={['安装服务', '更新服务']} />
@@ -381,7 +383,7 @@ export function Settings({
                   <button
                     type="button"
                     className="btn sm danger"
-                    disabled={!c.hasHost || !service?.installed || c.busy.has('network')}
+                    disabled={!c.hasHost || !service?.installed || c.busy.has('network') || c.busy.has('core')}
                     onClick={() => setConfirm('uninstall')}
                   >
                     卸载服务

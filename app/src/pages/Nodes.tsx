@@ -1,3 +1,5 @@
+import { useContextMenu } from '../components/Menu';
+import { ProbeAllTool } from '../components/ProbeAllTool';
 import { metric } from '../components/metric';
 import { useMemo, useRef, useState } from 'react';
 import { useVirtualRows } from '../lib/virtualRows';
@@ -9,7 +11,7 @@ import { copyNodeName, nodeRows } from '../client/nodeRows';
 import { SubscriptionCard } from '../components/SubscriptionCard';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { SubscriptionViewer } from '../components/SubscriptionViewer';
-import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, StableText, IconButton } from '../components/ui';
+import { CopyButton, DisplaySortSelect, Empty, SearchInput, Select, IconButton, MenuItem } from '../components/ui';
 import { BarTool, PageBar, filterClass } from '../components/PageBar';
 import { Icon } from '../components/Icon';
 import { ConfirmModal } from '../components/Confirm';
@@ -111,6 +113,7 @@ export function Nodes({ c }: { c: Client }) {
   const canImport = editable && !c.busy.has('subscription:new');
   const addSubscription = () => setFull({ initialMode: 'remote' });
 
+  const menu = useContextMenu(c.source);
   const remove = async () => {
     if (!deleting) return;
     if (
@@ -202,27 +205,12 @@ export function Nodes({ c }: { c: Client }) {
           filters={
             <>
               <DisplaySortSelect className={filterClass(sort !== 'config')} value={sort} onChange={setSort} ariaLabel="节点显示排序" />
-              <BarTool icon="eyeOff" label="隐藏不可用" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
-              <BarTool
-                icon={c.probeAllProgress ? 'refresh' : 'bolt'}
-                spin={!!c.probeAllProgress}
-                label={c.probeAllProgress ? `测速中 ${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '全部测速'}
-                text={
-                  <StableText
-                    current={c.probeAllProgress ? `${c.probeAllProgress.done}/${c.probeAllProgress.total}` : '测速'}
-                    items={['测速', '99/99']}
-                  />
-                }
-                disabled={
-                  c.status?.runtime.state !== 'running' ||
-                  !!c.probeAllProgress ||
-                  [...c.busy].some((k) => k.startsWith('probe.node:') || k.startsWith('probe.group:'))
-                }
-                onClick={() => void c.probeAll()}
-              />
+              <BarTool icon="eyeOff" label="隐藏超时" text="隐藏超时" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
             </>
           }
           action={
+            <>
+            <ProbeAllTool c={c} />
             <button
               type="button"
               className="btn primary"
@@ -230,8 +218,9 @@ export function Nodes({ c }: { c: Client }) {
               onClick={() => setNode({ previous: null, value: { name: '', type: 'anytls', server: '', port: 0 } })}
             >
               <Icon name="plus" size={14} />
-              添加节点
+              添加
             </button>
+            </>
           }
         />
         <div className="node-table-scroll" ref={nodeScrollRef}>
@@ -253,7 +242,21 @@ export function Nodes({ c }: { c: Client }) {
             const interruption = c.nodeProbeFeedback?.(n.name, runtime?.probe_at);
             const busy = c.nodeProbing(n.name);
             return (
-              <div key={n.name} className="row flow-row is-cols is-nodes" data-node={n.name}>
+              <div
+                key={n.name}
+                className="row flow-row is-cols is-nodes"
+                data-node={n.name}
+                onContextMenu={menu.on(n.name, c.label(n.name), () => (
+                    <>
+                      <MenuItem icon="bolt" disabled={c.probeLocked || busy} onClick={() => void c.probe('node', n.name)}>测速</MenuItem>
+                      <CopyButton variant="menu" text={c.label(n.name)} label="复制名称" />
+                      {shareUri && <CopyButton variant="menu" icon="link" text={shareUri} label="复制节点链接" />}
+                      {copy && <MenuItem icon="plus" disabled={!editable} onClick={() => setNode({ value: { ...structuredClone(copy), name: makeCopyName(copy.name) }, previous: null })}>复制为手动节点</MenuItem>}
+                      {manual && <MenuItem icon="edit" disabled={!editable} onClick={() => setNode({ value: manual, previous: n.name })}>编辑</MenuItem>}
+                      {manual && <MenuItem icon="trash" disabled={!editable} onClick={() => setDeleting({ kind: 'outbounds', name: n.name })}>删除</MenuItem>}
+                    </>
+                ))}
+              >
                 {region ? (
                   <span className="lead is-flag">{isoToFlag(region.iso)}</span>
                 ) : (
@@ -303,7 +306,7 @@ export function Nodes({ c }: { c: Client }) {
                     icon="bolt"
                     label="节点测速"
                     spin={busy}
-                    disabled={c.status?.runtime.state !== 'running' || busy || !!c.probeAllProgress}
+                    disabled={c.probeLocked || busy}
                     onClick={() => void c.probe('node', n.name)}
                   />
                 </div>
@@ -358,6 +361,7 @@ export function Nodes({ c }: { c: Client }) {
           <LocalError text={c.error} />
         </ConfirmModal>
       )}
+      {menu.element}
     </div>
   );
 }

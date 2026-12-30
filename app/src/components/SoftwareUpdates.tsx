@@ -1,6 +1,5 @@
 import { metric } from './metric';
-import { createPortal } from 'react-dom';
-import { useTopNoticeAnchor } from '../lib/floating';
+import { ToastBar } from './Toast';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { host } from '../client/ipc';
@@ -9,7 +8,6 @@ import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
 import { Card, SettingRow, Empty, SettingSwitch, StableText, IconButton } from './ui';
 import { Modal, LocalError } from './Editors';
-import { Icon } from './Icon';
 import { fullDateTimeStr, showBytes } from '../client/display';
 
 import type { UpdateRow as Row, UpdateState as State } from '../client/types';
@@ -469,64 +467,61 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
   );
 }
 
-export function SoftwareUpdateLayer({ u, onOpen }: { u: SoftwareUpdateController; onOpen: () => void }) {
+/** Update messages for the top of the window. They stay until answered. */
+export function UpdateNotices({ u, onOpen }: { u: SoftwareUpdateController; onOpen: () => void }) {
   const d = u.data;
+  if (!d || d.preparing) return null;
+  const ask = d.confirmation;
+  if (ask?.pending) {
+    return (
+      <ToastBar tone="note">
+        <span className="toast-text">
+          {ask.message || '需要管理员确认才能完成更新'}
+          {u.error && <span role="alert"> · {u.error}</span>}
+        </span>
+        <button type="button" className="btn sm"
+          disabled={!u.readError && (ask.running || u.working || u.transferring || d.checking)}
+          onClick={() => u.readError ? void u.refresh() : void u.action('update_recover')}>
+          <StableText current={u.readError ? '重新读取' : ask.running ? '等待确认…' : '重试确认'} items={['重试确认', '等待确认…', '重新读取']} />
+        </button>
+      </ToastBar>
+    );
+  }
+  const row = d.notice ? (d.rows ?? []).find((r) => r.offer && r.latest && r.latest !== r.current) : undefined;
+  if (!row) return null;
+  return (
+    <ToastBar tone="info">
+      <span className="toast-text">发现新版本 {label(row.kind)} {row.latest}</span>
+      <button type="button" className="btn sm"
+        onClick={() => {
+          u.setDialog(row);
+          void u.action('update_dismiss');
+        }}
+      >
+        查看更新内容
+      </button>
+      <IconButton
+        icon="settings"
+        label="前往软件更新设置"
+        onClick={() => {
+          onOpen();
+          void u.action('update_dismiss');
+        }}
+      />
+      <IconButton icon="x" label="关闭更新通知" onClick={() => void u.action('update_dismiss')} />
+    </ToastBar>
+  );
+}
 
-  // Find active Sparkle update dialog target row
-  const availableRows = (d?.rows ?? []).filter((r) => r.offer && r.latest && r.latest !== r.current);
+export function SoftwareUpdateLayer({ u }: { u: SoftwareUpdateController }) {
+  const d = u.data;
   const dialog = u.dialog;
   const dialogRow = dialog
     ? (d?.rows ?? []).find((r) => r.kind === dialog.kind && r.offer === dialog.offer && (r.offer || r.notes)) ?? null
     : null;
-  const firstOfferRow = availableRows[0] ?? null;
-  const noticePos = useTopNoticeAnchor(Boolean(d?.confirmation?.pending || (d?.notice && firstOfferRow)));
 
   return (
     <>
-      {d?.confirmation?.pending && !d.preparing && noticePos && createPortal(
-        <div className="toast update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
-          <Icon name="info" size={16} />
-          <span>
-            {d.confirmation.message || '需要管理员确认才能完成更新'}
-            {u.error && <span role="alert"> · {u.error}</span>}
-          </span>
-          <button type="button" className="btn sm update-confirm-btn"
-            disabled={!u.readError && (d.confirmation.running || u.working || u.transferring || d.checking)}
-            onClick={() => u.readError ? void u.refresh() : void u.action('update_recover')}>
-            <StableText current={u.readError ? '重新读取' : d.confirmation.running ? '等待确认…' : '重试确认'} items={['重试确认', '等待确认…', '重新读取']} />
-          </button>
-        </div>,
-        document.body,
-      )}
-
-      {d?.notice && !d.confirmation.pending && !d.preparing && firstOfferRow && noticePos && createPortal(
-        <div className="toast update-notice" style={{ top: noticePos.top, left: noticePos.left, maxWidth: noticePos.maxWidth }} role="status">
-          <Icon name="info" size={16} />
-          <span>
-            发现新版本 <b>{label(firstOfferRow.kind)} {firstOfferRow.latest}</b>
-          </span>
-          <button type="button"
-            className="link-btn"
-            onClick={() => {
-              u.setDialog(firstOfferRow);
-              void u.action('update_dismiss');
-            }}
-          >
-            查看更新内容
-          </button>
-          <IconButton
-            icon="settings"
-            label="前往软件更新设置"
-            onClick={() => {
-              onOpen();
-              void u.action('update_dismiss');
-            }}
-          />
-          <IconButton icon="x" label="关闭更新通知" onClick={() => void u.action('update_dismiss')} />
-        </div>,
-        document.body,
-      )}
-
       {/* Surge / Sparkle Classic Update Sheet Dialog */}
       {dialogRow && !d?.preparing && (
         <Modal

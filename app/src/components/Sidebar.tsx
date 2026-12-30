@@ -1,4 +1,4 @@
-import { Fragment, memo, type ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import { tip } from './Tooltip';
 import { Icon, type IconName } from './Icon';
 import { GlideThumb } from './ui';
@@ -20,14 +20,13 @@ const NAV: { section: string; items: { id: PageId; label: string; icon: IconName
     items: [
       { id: 'overview', label: '概览', icon: 'overview' },
       { id: 'connections', label: '连接', icon: 'connections' },
-      { id: 'dns', label: 'DNS', icon: 'dns' },
       { id: 'logs', label: '日志', icon: 'logs' },
     ],
   },
   {
     section: '代理',
     items: [
-      { id: 'policies', label: '策略组', icon: 'policies' },
+      { id: 'policies', label: '策略组', icon: 'layers' },
       { id: 'nodes', label: '节点与订阅', icon: 'nodes' },
       { id: 'rules', label: '规则', icon: 'rules' },
     ],
@@ -35,6 +34,7 @@ const NAV: { section: string; items: { id: PageId; label: string; icon: IconName
   {
     section: '系统',
     items: [
+      { id: 'dns', label: 'DNS', icon: 'dns' },
       { id: 'config', label: '配置', icon: 'config' },
       { id: 'settings', label: '设置', icon: 'settings' },
     ],
@@ -111,9 +111,7 @@ export const Sidebar = memo(function Sidebar({
       <div className="nav-list">
         <GlideThumb dep={page} motion="nav" />
         {NAV.map((group) => (
-          <Fragment key={group.section}>
-            <div className="nav-sec" role="group" aria-label={group.section}>
-              <div className="nav-sec-title" aria-hidden="true">{group.section}</div>
+            <div key={group.section} className="nav-sec" role="group" aria-label={group.section}>
               {group.items.map((it) => {
                 const showDirtyDot = it.id === 'config' && !!configDirty;
                 const showUpdateDot = it.id === 'settings' && !!hasUpdate;
@@ -133,14 +131,13 @@ export const Sidebar = memo(function Sidebar({
                       <Icon name={it.icon} size={18} stroke={1.6} />
                     </span>
                     <span className="nav-txt">{it.label}</span>
-                    {it.id === 'connections' && !!connections && <span className="nav-badge num" aria-hidden="true">{connections > 999 ? '999+' : connections}</span>}
+                    {it.id === 'connections' && <span className="nav-badge num" aria-hidden="true">{!connections ? '' : connections > 999 ? '999+' : connections}</span>}
                     {showDirtyDot && <span className="nav-dirty-dot" {...tip('配置有未保存修改')} aria-label="未保存" />}
                     {showUpdateDot && <span className="nav-update-dot" {...tip('查看新版本说明')} aria-label="有可用更新" />}
                   </button>
                 );
               })}
             </div>
-          </Fragment>
         ))}
       </div>
       {footer}

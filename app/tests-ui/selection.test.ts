@@ -21,3 +21,17 @@ test('typing during a selection preserves the raw draft',async()=>{
  const a=doc.select(d=>selectGroupMember(d,'A','reject',false,[]));await Promise.resolve();doc.setDraft(raw+' ');release();await a;
  assert.equal(doc.draft,raw+' ');assert.equal(doc.dirty,true);assert.equal(doc.source!.kernel.groups![0].selected,'reject');
 });
+
+test('a save reports its own two documents, without a selection queued before it or a write after it',async()=>{
+ let release!:()=>void,calls=0;const blocked=new Promise<void>(r=>release=r);
+ const doc=new DocumentSession({validate:async()=>{},apply:async text=>{if(++calls===1)await blocked;return reply(text)}});doc.load(reply(raw));
+ const pick=doc.select(d=>selectGroupMember(d,'A','reject',false,[]));
+ const change=doc.edit(d=>{d.client.mode='direct';});release();await pick;const commit=await change;
+ assert.equal(JSON.parse(commit!.before.text).kernel.groups[0].selected,'reject');
+ assert.deepEqual(commit!.after,{text:doc.saved,format:doc.savedFormat});
+ await doc.select(d=>selectGroupMember(d,'B','reject',false,[]));
+ assert.notEqual(commit!.after.text,doc.saved);
+ await doc.idle();
+ await doc.save(commit!.before.text,commit!.before.format);
+ assert.equal(doc.source!.kernel.groups![0].selected,'reject');
+});

@@ -156,7 +156,7 @@ function matchSemanticIcon(groupName: string, type: string): { flag?: string; ba
     return {
       badge: {
         color: '#4C8DFF',
-        svg: <Icon name="nodes" size={25} />,
+        svg: <Icon name="globe" size={25} />,
       },
     };
   }
@@ -164,7 +164,7 @@ function matchSemanticIcon(groupName: string, type: string): { flag?: string; ba
   return {
     badge: {
       color: '#A371F7',
-      svg: <Icon name="policies" size={25} />,
+      svg: <Icon name="layers" size={25} />,
     },
   };
 }

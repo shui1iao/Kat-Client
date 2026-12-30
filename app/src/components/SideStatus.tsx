@@ -1,74 +1,23 @@
 import { metric } from './metric';
-import { memo, useId } from 'react';
-import { Icon } from './Icon';
+import { memo } from 'react';
+import { RateCurve } from '../charts/RateCurve';
+import { Menu } from './Menu';
+import { IconButton, MenuItem } from './ui';
 import { tip } from './Tooltip';
-import { showBytes, showRate } from '../client/display';
-import { stateLabel, type SpeedSample } from '../client/types';
-import { RATE_BEAT_MS, type Client } from '../client/useClient';
+import { showBytes, showDuration, showRate } from '../client/display';
+import type { SpeedSample } from '../client/types';
+import { RATE_BEAT_MS } from '../client/realtime';
+import type { Client } from '../client/useClient';
 
-const W = 180;
-const AXIS = 27;
-const SPAN_MS = 44 * RATE_BEAT_MS;
+const NO_SAMPLES: SpeedSample[] = [];
 
-/** Use actual timestamps. Do not connect a pause, a sleep or a restarted core
- * across the chart as though it had been continuously sampled. */
-function trace(samples: SpeedSample[], now: number, key: 'down' | 'up', height: number) {
-  const peak = Math.max(64 * 1024, ...samples.map(s => s[key]));
-  let line = '', fill = '', part = '', from = 0, px = 0, py = 0;
-  const finish = () => {
-    if (!part) return;
-    line += part;
-    fill += `${part}L${px.toFixed(1)},${AXIS}L${from.toFixed(1)},${AXIS}Z`;
-  };
-  samples.forEach((s, i) => {
-    const x = W * (1 - (now - s.at) / SPAN_MS);
-    const y = AXIS - height * s[key] / peak;
-    if (!i || (s.from != null ? s.from > samples[i - 1].at : s.at - samples[i - 1].at > RATE_BEAT_MS * 1.25)) {
-      finish();
-      from = Math.max(0, W * (1 - (now - (s.from ?? s.at)) / SPAN_MS));
-      part = `M${from.toFixed(1)},${y.toFixed(1)}L${x.toFixed(1)},${y.toFixed(1)}`;
-    } else {
-      const mid = ((px + x) / 2).toFixed(1);
-      part += `C${mid},${py.toFixed(1)} ${mid},${y.toFixed(1)} ${x.toFixed(1)},${y.toFixed(1)}`;
-    }
-    px = x;
-    py = y;
-  });
-  finish();
-  return { line, fill };
-}
-
-function RateCurve({ samples, now }: { samples: SpeedSample[]; now: number }) {
-  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const recent = samples.filter(s => s.at >= now - SPAN_MS && s.at <= now);
-  const down = trace(recent, now, 'down', 24);
-  const up = trace(recent, now, 'up', -11);
-  return (
-    <svg className="ss-curve" viewBox={`0 0 ${W} 40`} preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <linearGradient id={id + 'd'} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--down)" stopOpacity="0.42" />
-          <stop offset="1" stopColor="var(--down)" stopOpacity="0.04" />
-        </linearGradient>
-        <linearGradient id={id + 'u'} x1="0" y1="1" x2="0" y2="0">
-          <stop offset="0" stopColor="var(--up)" stopOpacity="0.36" />
-          <stop offset="1" stopColor="var(--up)" stopOpacity="0.04" />
-        </linearGradient>
-      </defs>
-      <line x1="0" x2={W} y1={AXIS} y2={AXIS} />
-      {recent.length > 1 && (
-        <>
-          <path className="is-fill" d={down.fill} style={{ fill: `url(#${id}d)` }} />
-          <path className="is-fill" d={up.fill} style={{ fill: `url(#${id}u)` }} />
-          <path className="is-down" d={down.line} />
-          <path className="is-up" d={up.line} />
-        </>
-      )}
-    </svg>
-  );
-}
-
-export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
+/** Live rates, then the core: its state, its memory, its menu and its power key. */
+export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }: {
+  c: Client;
+  /** The overview has the full chart; there the small one keeps its place but is not drawn. */
+  ratesShown: boolean;
+  onSettings: () => void;
+}) {
   const s = c.status;
   const state = s?.runtime.state;
   const running = state === 'running';
@@ -77,38 +26,66 @@ export const SideStatus = memo(function SideStatus({ c }: { c: Client }) {
   // fault; a healthy core that is simply stopped is not.
   const unreachable = !starting && c.coreUnreachable;
   const faulted = !starting && (unreachable || state === 'error');
-  const stopped = !starting && !faulted && state !== 'running';
-  const label = starting ? '重启中…' : unreachable ? '内核未响应' : faulted ? '内核错误' : stopped ? '已停止' : c.rateStale ? '速率已过期' : stateLabel(state);
+  // Before the first reading nothing is known, so nothing can be started either.
+  const unread = !s && !unreachable;
+  const label = starting ? '处理中…' : unread ? '连接中…' : unreachable ? '未响应' : faulted ? '错误' : !running ? '已停止' : c.rateStale ? '数据过期' : '运行中';
   const reason = unreachable ? c.statusError || c.error : '';
-  const disabled = !c.hasHost || starting;
-  const memory = running ? showBytes(s?.runtime.memory_bytes) : '—';
+  const locked = !c.hasHost || starting || unread || c.busy.has('network');
+  const memory = showBytes(s?.runtime.memory_bytes);
+  const power = running ? '停止内核' : '启动内核';
 
   return (
     <section
       className="side-status"
-      data-state={starting ? 'starting' : faulted ? 'error' : stopped ? 'stopped' : state ?? 'stopped'}
+      data-state={starting ? 'starting' : faulted ? 'error' : running ? 'running' : 'stopped'}
       aria-label={'内核：' + label + (reason ? '（' + reason + '）' : '')}
     >
-      <div className="ss-line" {...(reason ? tip(reason) : {})}>
-        <i className="ss-dot" />
-        <span className="ss-state">{label}</span>
-        <span className="ss-mem num">{metric(memory)}</span>
+      <div className={'ss-live' + (ratesShown ? '' : ' is-away')}>
+        <RateCurve now={c.rateAt} samples={running && ratesShown ? c.speedHistory?.fine ?? NO_SAMPLES : NO_SAMPLES} windowMs={44 * RATE_BEAT_MS} slotMs={RATE_BEAT_MS} />
+        <dl className="ss-rates num">
+          <dt className="is-down">下载</dt>
+          <dd>{metric(running ? showRate(s?.traffic.down_rate) : '—')}</dd>
+          <dt className="is-up">上传</dt>
+          <dd>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</dd>
+        </dl>
       </div>
-      <RateCurve now={c.rateAt} samples={running ? c.speedHistory?.fine ?? [] : []} />
-      <div className="ss-rates num">
-        <span className="is-down"><i aria-hidden="true">↓</i>{metric(running ? showRate(s?.traffic.down_rate) : '—')}</span>
-        <span className="is-up"><i aria-hidden="true">↑</i>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</span>
+      <div className="ss-line">
+        <Menu
+          label="内核"
+          align="start"
+          trigger={(props) => (
+            <button type="button" className="ss-core" aria-label="内核菜单" {...props} {...tip(reason || null)}>
+              <i className="ss-dot" />
+              <span>内核</span>
+              <span className="ss-mem num">{running && !c.rateStale && !starting ? metric(memory) : label}</span>
+            </button>
+          )}
+        >
+          <div className="core-card">
+            <b>内核{label}</b>
+            <dl className="num">
+              <dt>版本</dt>
+              <dd>{s?.runtime.core_version ?? '—'}</dd>
+              <dt>内存占用</dt>
+              <dd>{running ? metric(memory) : '—'}</dd>
+              <dt>已运行</dt>
+              <dd>{running ? showDuration(s?.runtime.uptime_ms) : '—'}</dd>
+            </dl>
+          </div>
+          {running || faulted ? (
+            <MenuItem icon="refresh" disabled={locked} onClick={() => void c.restartCore()}>重启内核</MenuItem>
+          ) : null}
+          <MenuItem icon="power" disabled={locked || unreachable} onClick={() => void (running ? c.stopCore() : c.startCore())}>{power}</MenuItem>
+          <MenuItem icon="settings" onClick={onSettings}>内核设置</MenuItem>
+        </Menu>
+        <IconButton
+          icon="power"
+          label={power}
+          className={'ss-power' + (running ? ' is-on' : '')}
+          disabled={locked || unreachable}
+          onClick={() => void (running ? c.stopCore() : c.startCore())}
+        />
       </div>
-      <button
-        type="button"
-        className={'ss-restart' + (starting ? ' spin' : '')}
-        disabled={disabled}
-        {...tip(starting ? '重启中…' : '重启内核')}
-        aria-label={starting ? '重启中…' : '重启内核'}
-        onClick={() => void c.restartCore()}
-      >
-        <Icon name="refresh" size={13} />
-      </button>
     </section>
   );
 });

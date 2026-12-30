@@ -1,5 +1,6 @@
 import { metric } from './metric';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { DomainIcon } from './EntityIcons';
 import { ServiceIcon } from './ServiceIcon';
 import { Empty, Segmented, Swap, IconButton } from './ui';
 import { createPortal } from 'react-dom';
@@ -30,22 +31,39 @@ function regionLabel(iso?: string) {
     : '—';
 }
 
+function hostOf(url?: string) {
+  try {
+    return url ? new URL(url).hostname : '';
+  } catch {
+    return '';
+  }
+}
+
 function ipBreak(ip?: string) {
   return ip
     ? ip.split(':').flatMap((part, i, all) => (i < all.length - 1 ? [part + ':', <wbr key={i} />] : [part]))
     : '—';
 }
 
-const KINDS = ['unlock', 'connectivity', 'exit'];
+type View = 'service' | 'exit';
+/** What one press of the button measures; the core runs one check at a time. */
+const CHECKS: Record<View, DiagnosticKind[]> = { service: ['unlock', 'connectivity'], exit: ['exit'] };
+
+const addresses = (c: Client) => (Array.isArray(c.desktop?.preferences?.diagnostic_urls) ? c.desktop.preferences.diagnostic_urls : []);
 
 /** The window owns the request and the result. The panel only owns its transient form. */
-export function useNetworkDiagnostics() {
-  const [kind, setKind] = useState<DiagnosticKind>('unlock');
+export function useNetworkDiagnostics(c: Client) {
+  const [view, setView] = useState<View>('service');
   const [cache, setCache] = useState<Partial<Record<DiagnosticKind, NetworkDiagnosticReply | null>>>({});
   const [busy, setBusy] = useState<DiagnosticKind | null>(null);
   const generation = useRef({ unlock: 0, connectivity: 0, exit: 0 });
   const pending = useRef<DiagnosticKind | null>(null);
-  return { kind, setKind, cache, setCache, busy, setBusy, generation, pending };
+  // Outlives the panel: a run of several checks reads the addresses as they are when their turn comes.
+  const latestUrls = useRef<string[]>([]);
+  useLayoutEffect(() => {
+    latestUrls.current = addresses(c);
+  });
+  return { view, setView, cache, setCache, busy, setBusy, generation, pending, latestUrls };
 }
 
 /** `tools` is the header slot of the panel this view sits in. */
@@ -54,12 +72,12 @@ export function NetworkDiagnostics({ c, tools, state }: {
   tools: HTMLElement | null;
   state: ReturnType<typeof useNetworkDiagnostics>;
 }) {
-  const { kind, setKind, cache, setCache, busy, setBusy, generation, pending } = state;
+  const { view, setView, cache, setCache, busy, setBusy, generation, pending, latestUrls } = state;
   const [adding, setAdding] = useState(false);
   const [url, setURL] = useState('');
   const [error, setError] = useState('');
 
-  const urls = Array.isArray(c.desktop?.preferences?.diagnostic_urls) ? c.desktop.preferences.diagnostic_urls : [];
+  const urls = addresses(c);
   const running = c.status?.runtime.state === 'running';
 
   useEffect(() => {
@@ -81,19 +99,24 @@ export function NetworkDiagnostics({ c, tools, state }: {
     };
   }, [c.hasHost, generation, pending, setCache]);
 
-  async function detect(k: DiagnosticKind) {
-    if (pending.current || c.busy.has('diagnostics')) return;
+
+  async function detect(kinds = CHECKS[view]) {
+    for (const k of kinds) if (!(await check(k))) return;
+  }
+
+  async function check(k: DiagnosticKind) {
+    if (pending.current || c.busy.has('diagnostics')) return false;
     pending.current = k;
     generation.current[k]++;
     setBusy(k);
     try {
-      await c.run(
+      return await c.run(
         'diagnostics',
         async () => {
           const r = await core<NetworkDiagnosticReply>('diagnostics.network', {
             kind: k,
             run: true,
-            ...(k === 'connectivity' ? { urls } : {}),
+            ...(k === 'connectivity' ? { urls: latestUrls.current } : {}),
           });
           setCache((old) => ({ ...old, [k]: r }));
         },
@@ -120,50 +143,57 @@ export function NetworkDiagnostics({ c, tools, state }: {
     }
   }
 
-  const r = cache[kind];
   const connectivityItems = (cache.connectivity?.items ?? []).filter(
-    (x) => !(x.name === 'YouTube' && x.url === 'https://www.youtube.com/'),
+    // An address removed since the last check is no longer listed; built-in targets have a name of their own.
+    (x) => !(x.name === 'YouTube' && x.url === 'https://www.youtube.com/') && (x.name !== x.url || urls.includes(x.url ?? '')),
   );
   const services = ['ChatGPT', 'Gemini', 'Google', 'Netflix'].map((name) => ({
     name,
     row: (cache.unlock?.items ?? []).find((x) => x.name === name),
   }));
 
-  const lastAt = r?.at ? '上次检测 ' + hmStr(r.at) : '尚未检测';
+  const lastAt = (k: DiagnosticKind) => (cache[k]?.at ? hmStr(cache[k]!.at) : '');
+  const locked = !running || !!busy || c.busy.has('diagnostics');
+  const heading = (k: DiagnosticKind, title: string, more?: ReactNode) => (
+    <header className="diag-head">
+      <b>{title}</b>
+      <span className="muted num">{busy === k ? '检测中…' : lastAt(k) || '尚未检测'}</span>
+      {more}
+      <IconButton icon="refresh" label={'检测' + title} spin={busy === k} disabled={locked} onClick={() => void detect([k])} />
+    </header>
+  );
 
   return (
     <>
       {tools &&
         createPortal(
             <div className="diag-tools">
-              {kind === 'connectivity' && (
-                <IconButton icon="plus" label="添加网址" disabled={urls.length >= 16 || c.busy.has('preferences')} onClick={() => setAdding(true)} />
-              )}
               <IconButton
                 icon="refresh"
-                label="检测"
-                hint={`开始检测 · ${lastAt}`}
-                spin={busy === kind}
-                disabled={!running || !!busy || c.busy.has('diagnostics')}
-                onClick={() => void detect(kind)}
+                label={view === 'service' ? '全部检测' : '检测出口 IP'}
+                hint={view === 'exit' && lastAt('exit') ? `检测出口 IP · 上次 ${lastAt('exit')}` : undefined}
+                spin={!!busy && CHECKS[view].includes(busy)}
+                disabled={locked}
+                onClick={() => void detect()}
               />
               <Segmented
                 ariaLabel="检测项目"
-                value={kind}
-                onChange={setKind}
+                value={view}
+                onChange={setView}
                 options={[
-                  { value: 'unlock', label: '解锁' },
-                  { value: 'connectivity', label: '连通性' },
+                  { value: 'service', label: '服务' },
                   { value: 'exit', label: '出口 IP' },
                 ]}
               />
             </div>,
           tools,
         )}
-      <Swap id={kind} order={KINDS.indexOf(kind)}>
-        <div className="diag-body">
-          {kind === 'unlock' && (
-            <div className="diag-list" role="list" aria-label="服务解锁结果">
+      <Swap id={view} order={view === 'service' ? 0 : 1}>
+        <div className={'diag-body is-' + view}>
+          {view === 'service' && (
+            <section>
+              {heading('unlock', '服务解锁')}
+              <div className="diag-list" role="list" aria-label="服务解锁结果">
               {services.map(({ name, row: x }) => (
                 <div className="unlock-row" role="listitem" key={name}>
                   <span className="service-cell">
@@ -187,18 +217,24 @@ export function NetworkDiagnostics({ c, tools, state }: {
                   )}
                 </div>
               ))}
-            </div>
+              </div>
+            </section>
           )}
 
-          {kind === 'connectivity' &&
-            (!r ? (
-              <Empty>点击刷新按钮检测连通性</Empty>
+          {view === 'service' && (
+            <section>
+              {heading('connectivity', '连通性', (
+                <IconButton icon="plus" label="添加网址" disabled={urls.length >= 16 || c.busy.has('preferences')} onClick={() => setAdding(true)} />
+              ))}
+              {!cache.connectivity ? (
+              <Empty>尚未检测</Empty>
             ) : (
               <div className="diag-list" role="list" aria-label="连通性检测结果">
                 {connectivityItems?.map((x) => (
                   <div className="conn-diag-row" role="listitem" key={x.name}>
                     <div className="diagnostic-target">
-                      <span>{x.name}</span>
+                      <DomainIcon domain={hostOf(x.url) || x.name} size="sm" />
+                      <span className="ell" {...tip(x.name, true)}>{x.name}</span>
                       {x.name === x.url && urls.includes(x.url ?? '') && (
                         <IconButton
                           icon="x"
@@ -220,9 +256,11 @@ export function NetworkDiagnostics({ c, tools, state }: {
                   </div>
                 ))}
               </div>
-            ))}
+            )}
+            </section>
+          )}
 
-          {kind === 'exit' &&
+          {view === 'exit' &&
             (!cache.exit ? (
               <Empty>点击刷新按钮查看出口 IP</Empty>
             ) : (cache.exit.items ?? []).length ? (

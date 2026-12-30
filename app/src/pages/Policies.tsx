@@ -3,7 +3,11 @@ import { moveItem } from '../client/presentation';
 import { useEntityRawToggle } from '../client/entityRawToggle';
 import { weightedProbe, smartProbe, groupSummary, groupTypeLabel, resolveGroupPath } from '../client/groupDisplay';
 import { subscriptionGroup } from '../client/subscription';
-import { Checkbox, GlideThumb, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, StableText, IconButton } from '../components/ui';
+import { Checkbox, GlideThumb, DisplaySortSelect, Empty, MoveButtons, SearchInput, Segmented, Select, StableText, IconButton, MenuItem, CopyButton } from '../components/ui';
+import { useContextMenu } from '../components/Menu';
+import { RuleEditor, type RuleDraft } from './Rules';
+import { LocalChanges, LocalChangesTool, type LocalTab } from '../components/LocalChanges';
+import { ProbeAllTool } from '../components/ProbeAllTool';
 import { durationNumber, smartHeaderMember } from '../client/groupSelection';
 import { protocolInfo } from '../components/ProtocolTag';
 import { Fragment, useState, useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react';
@@ -31,11 +35,8 @@ import { setField } from '../client/document';
 import type { Group } from '../client/types';
 import type { Client } from '../client/useClient';
 
-/** Dots drawn per group before the rest become a count. */
-const MAX_DOTS = 12;
 const TYPES = ['select', 'smart', 'url-test', 'fallback'];
 const LABEL: Record<string, string> = { select: 'Select', smart: 'Smart', 'url-test': 'URL Test', fallback: 'Fallback' };
-const PROTOCOL: Record<string, string> = { shadowsocks: 'Shadowsocks', socks5: 'SOCKS5', trojan: 'Trojan', anytls: 'AnyTLS', direct: 'direct', reject: '拒绝' };
 
 function activate(e: KeyboardEvent, fn: () => void) {
   if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
@@ -135,6 +136,9 @@ export function Policies({
   const motion = useGroupMotion(openSet, search);
   const [draft, setDraft] = useState<{ value: Group; previous: string | null } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [local, setLocal] = useState<LocalTab | null>(null);
+  const [rule, setRule] = useState<RuleDraft | null>(null);
+  const menu = useContextMenu(c.source);
 
   // Arriving from the global-mode menu opens that group and brings it into view.
   useLayoutEffect(() => {
@@ -193,8 +197,7 @@ export function Policies({
     const allMemberNames = runtimeMembers ? [...runtimeMembers.keys()] : [...new Set(Array.isArray(g.members) ? g.members : [])];
     const activeMember = runtime?.current && runtimeMembers?.has(runtime.current) ? runtime.current : null;
     const headerMember = smartHeaderMember(runtime, g);
-    // Count availability once per snapshot. Only visible dots need a tone;
-    // availability belongs to this group, not to the nested leaf's sample.
+    // Availability belongs to this group, not to the nested leaf's sample.
     let healthy = 0, unknown = 0;
     for (const name of allMemberNames) {
       const available = runtimeMembers?.get(name)?.available;
@@ -202,13 +205,7 @@ export function Policies({
       else if (available !== false) unknown++;
     }
     const healthLabel = `${healthy} / ${allMemberNames.length} 个成员可用` + (unknown ? ` · ${unknown} 个未知` : '');
-    const health = allMemberNames.slice(0, MAX_DOTS).map(name => {
-      const available = runtimeMembers?.get(name)?.available;
-      const ms = available === true ? scopedMemberProbe(policyIndex, g.name, name)?.probe_ms : null;
-      const tone = available === false ? 'bad' : available !== true ? 'off' : latencyTone(ms) === 'ok' ? 'ok' : 'mid';
-      return { name, tone, on: name === activeMember };
-    });
-    return { g, runtime, runtimeMembers, allMemberNames, activeMember, headerMember, health, healthLabel };
+    return { g, runtime, runtimeMembers, allMemberNames, activeMember, headerMember, healthLabel };
   }), [groups, running, policyIndex]);
   const visibleGroups = useMemo(() => summaries.flatMap(summary => {
     const filteredMemberNames = matchingMembers(summary.g, summary.allMemberNames, needle, label);
@@ -240,6 +237,7 @@ export function Policies({
     return {
       ...summary, wt, pin, busy, currentProbe, headerWeight, hops, hasRuntime: !!runtime,
       common, pending, headerIssue,
+      leaf: headerLeaf && policyIndex.nodes.has(headerLeaf) ? headerLeaf : null,
     };
   };
   const probeText = (g: Group, probe: { probe_ms?: number | null; probe_error?: string } | undefined, weight: number) =>
@@ -248,6 +246,30 @@ export function Policies({
       : weightedProbe(probe?.probe_ms, probe?.probe_error, weight);
 
   const allOpen = visibleGroups.length > 0 && visibleGroups.every(({ g }) => openSet.has(g.name));
+
+  const groupMenu = (d: ReturnType<typeof describe>, open: boolean) => menu.on(d.g.name, c.label(d.g.name), () => {
+    const { g } = d;
+    const owner = subscriptionGroup(c.source, g.name);
+    return (
+      <>
+        <MenuItem icon="bolt" disabled={c.probeLocked || d.busy || !d.allMemberNames.length} onClick={() => void c.probe('group', g.name)}>测速</MenuItem>
+        <MenuItem icon="edit" disabled={c.doc.saving} onClick={() => setDraft({ value: g, previous: g.name })}>编辑</MenuItem>
+        <MenuItem icon={open ? 'chevUp' : 'chevDown'} disabled={!!needle} onClick={() => toggleGroup(g.name)}>{open ? '收起' : '展开'}</MenuItem>
+        {d.pin && g.fixed && <MenuItem icon="pin" disabled={c.doc.saving} onClick={() => editMember(g.name, '', true)}>取消固定</MenuItem>}
+        {owner?.overlay?.groups?.[g.name] && <MenuItem icon="undo" onClick={() => setLocal('groups')}>查看本地修改</MenuItem>}
+        {!owner && <MenuItem icon="trash" disabled={c.doc.saving} onClick={() => setDeleting(g.name)}>删除</MenuItem>}
+      </>
+    );
+  });
+  const memberMenu = (g: Group, m: string, state: { target: string | null; testing: boolean; picked: boolean; pinned: boolean }, choose: () => void) =>
+    menu.on(`${g.name}\0${m}`, c.label(m), () => (
+      <>
+        <MenuItem icon="bolt" disabled={c.probeLocked || state.testing || !state.target} onClick={() => void c.probe('node', state.target!)}>测速</MenuItem>
+        {g.type === 'select' && <MenuItem icon="check" disabled={state.picked || c.doc.saving} onClick={choose}>使用此节点</MenuItem>}
+        {pinnable(g.type) && <MenuItem icon="pin" disabled={c.doc.saving} onClick={choose}>{state.pinned ? '取消固定' : '固定到此节点'}</MenuItem>}
+        <CopyButton variant="menu" text={c.label(m)} label="复制名称" />
+      </>
+    ));
 
   const renderMembers = ({
     g, runtime, runtimeMembers, wt, pin, activeMember, allMemberNames, filteredMemberNames, hasRuntime,
@@ -291,7 +313,7 @@ export function Policies({
           const protoType = member?.protocol ?? typeByName.get(m) ?? '';
           const isDirectOrReject = m === 'direct' || m === 'reject';
           const subtitle = isGroup ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
-            : isDirectOrReject ? PROTOCOL[m] : protoType ? protocolInfo(protoType).label : '—';
+            : isDirectOrReject ? c.label(m) : protoType ? protocolInfo(protoType).label : '—';
           const usage = g.type === 'smart' ? smartUsage(member?.tcp_dials_10m, runtime?.most_used_member === m) : null;
           const toggleOrSelect = () => {
             if (c.doc.saving) return;
@@ -309,6 +331,8 @@ export function Policies({
               aria-disabled={c.doc.saving || (!pin && g.type !== 'select')}
               tabIndex={0}
               data-member={m}
+              data-fixed={(!pin && g.type !== 'select') || undefined}
+              onContextMenu={memberMenu(g, m, { target, testing, picked, pinned: showPin }, toggleOrSelect)}
               {...tip(usage ? `${c.label(m)} · ${subtitle}\n${usage.detail}` : undefined)}
               onClick={(e) => {
                 // Some WebViews bubble clicks on descendants of disabled buttons.
@@ -377,9 +401,9 @@ export function Policies({
   };
 
   const renderGroup = (d: ReturnType<typeof describe>) => {
-    const { g, pin, busy, hasRuntime, hops, health, healthLabel, currentProbe, headerWeight } = d;
+    const { g, pin, busy, hasRuntime, hops, healthLabel, currentProbe, headerWeight, leaf } = d;
     const open = !!needle || openSet.has(g.name);
-    const more = d.allMemberNames.length - MAX_DOTS;
+    const testing = !!leaf && c.memberProbing(leaf);
     return (
       <div key={g.name} className={'policy-slot' + (open ? ' expanded' : '')}>
         <section className={'card pcard' + (open ? ' is-open' : '')} data-group={g.name}>
@@ -390,6 +414,7 @@ export function Policies({
             aria-expanded={open}
             aria-label={c.label(g.name)}
             onClick={() => toggleGroup(g.name)}
+            onContextMenu={groupMenu(d, open)}
             onKeyDown={(e) => activate(e, () => toggleGroup(g.name))}
           >
             <GroupIcon value={g.icon} type={g.type} group={g.name} running={c.status?.runtime.state === 'running'} />
@@ -426,25 +451,27 @@ export function Policies({
                 )}
               </div>
             </div>
-            <span className="pc-health" aria-label={healthLabel} {...tip(healthLabel)}>
-              {health.map((h) => (
-                <i key={h.name} className={'hd-' + h.tone + (h.on ? ' is-current' : '')} />
-              ))}
-              {more > 0 && <em className="num">+{more}</em>}
-            </span>
-            <span
-              className={'pc-lat num lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null))}
-              {...tip([d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, d.headerMember && c.label(d.headerMember), probeFailureTitle(currentProbe?.probe_error)].filter(Boolean).join(' · '))}
+            <button
+              type="button"
+              className={'pc-lat num' + (testing ? ' spin' : ' lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null)))}
+              disabled={c.probeLocked || testing || !leaf}
+              aria-label={`${leaf ? c.label(leaf) : '当前节点'}延迟 ${probeText(g, currentProbe, headerWeight)}，测速`}
+              {...tip([leaf && `测试 ${c.label(leaf)}`, d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, probeFailureTitle(currentProbe?.probe_error), healthLabel].filter(Boolean).join(' · '))}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (leaf) void c.probe('node', leaf);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
             >
-              {metric(hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—')}
-            </span>
+              {testing ? <Icon name="refresh" size={14} /> : metric(hasRuntime ? d.headerIssue ?? probeText(g, currentProbe, headerWeight) : '—')}
+            </button>
             <div className="pc-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
               <IconButton
                 icon={busy ? 'refresh' : 'bolt'}
                 label={`策略组测速 ${c.label(g.name)}`}
                 hint="策略组测速"
                 spin={busy}
-                disabled={c.probeLocked || busy || !health.length}
+                disabled={c.probeLocked || busy || !d.allMemberNames.length}
                 onClick={() => void c.probe('group', g.name)}
                 data-action="test-group"
               />
@@ -455,7 +482,6 @@ export function Policies({
                 onClick={() => setDraft({ value: g, previous: g.name })}
                 data-action="edit-group"
               />
-              <IconButton icon="trash" label="删除策略组" danger disabled={c.doc.saving} onClick={() => setDeleting(g.name)} />
             </div>
             <span className="pc-chev" aria-hidden="true">
               <Icon name="chevDown" size={14} stroke={2} />
@@ -470,11 +496,11 @@ export function Policies({
   return (
     <>
       <PageBar
-        search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" placeholder="搜索" />}
+        search={<SearchInput value={search} onChange={setSearch} ariaLabel="搜索策略组或成员节点" placeholder="搜索策略组或节点" />}
         filters={
           <>
             <DisplaySortSelect className={filterClass(sort !== 'config')} value={sort} onChange={setSort} ariaLabel="成员显示排序" />
-            <BarTool icon="eyeOff" label="隐藏不可用" text="隐藏不可用" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
+            <BarTool icon="eyeOff" label="隐藏超时" text="隐藏超时" on={hideUnavailable} onClick={() => setHideUnavailable(!hideUnavailable)} />
             <BarTool
               icon={allOpen ? 'chevUp' : 'chevDown'}
               label={allOpen ? '全部收起' : '全部展开'}
@@ -488,6 +514,9 @@ export function Policies({
           </>
         }
         action={
+          <>
+          <LocalChangesTool c={c} tab="groups" onOpen={() => setLocal('groups')} />
+          <ProbeAllTool c={c} />
           <button
             type="button"
             className="btn primary"
@@ -498,6 +527,7 @@ export function Policies({
             <Icon name="plus" size={14} />
             添加
           </button>
+          </>
         }
       />
       <div className="policies" ref={motion.list}>
@@ -509,7 +539,11 @@ export function Policies({
         )}
       </div>
 
-      {draft && <GroupEditor c={c} value={draft.value} previous={draft.previous} close={() => setDraft(null)} />}
+      {menu.element}
+      {local && <LocalChanges c={c} initial={local} close={() => setLocal(null)} onEditGroup={(g) => setDraft({ value: g, previous: g.name })}
+        onEditRule={(value, patch) => setRule({ index: -1, value, patch })} />}
+      {rule && <RuleEditor c={c} draft={rule} close={() => setRule(null)} />}
+      {draft && <GroupEditor c={c} value={draft.value} previous={draft.previous} close={() => setDraft(null)} onDelete={() => setDeleting(draft.previous)} />}
       {deleting && (
         <ConfirmModal
           danger
@@ -526,8 +560,10 @@ export function Policies({
                     (c.status?.nodes ?? []).map((n) => n.name),
                   );
                 })
-              )
+              ) {
                 setDeleting(null);
+                setDraft(null);
+              }
             })()
           }
           busy={c.doc.saving || c.busy.has('save')}
@@ -539,7 +575,7 @@ export function Policies({
   );
 }
 
-function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; previous: string | null; close: () => void }) {
+export function GroupEditor({ c, value, previous, close, onDelete }: { c: Client; value: Group; previous: string | null; close: () => void; onDelete: () => void }) {
   const [g, setG] = useState<Group>(() => structuredClone(value));
   const [saveError, setSaveError] = useState('');
   const [sourceChanged, setSourceChanged] = useState(false);
@@ -783,6 +819,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
       save={() => void save()}
       busy={validating || c.doc.saving || c.busy.has('save')}
       wide
+      footerLeft={previous && !owner && <button type="button" className="btn danger" onClick={onDelete}>删除</button>}
       headerExtra={
         <RawJsonToggle
           active={raw !== null}
@@ -822,7 +859,7 @@ function GroupEditor({ c, value, previous, close }: { c: Client; value: Group; p
                       type="button"
                       className="btn sm"
                       onClick={() =>
-                        void c.selectSubscription(owner.id, { restore_group: previous }).then((ok) => {
+                        void c.undoable(`${c.label(previous)} 已恢复订阅原样`, (commits) => c.selectSubscription(owner.id, { restore_group: previous, edit_only: true }, undefined, commits)).then((ok) => {
                           if (ok) close();
                         })
                       }

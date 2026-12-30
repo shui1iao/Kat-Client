@@ -14,8 +14,10 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const sys = network?.system_proxy;
   const tun = network?.tun;
   const service = network?.service;
-  const busy = c.busy.has('network');
+  const busy = c.busy.has('network') || c.busy.has('core');
   const running = c.status?.runtime.state === 'running';
+  // A stopped core is started first; one that is starting, failing or unreachable is not.
+  const startable = c.status?.runtime.state === 'stopped' && !c.busy.has('core');
   const sysReady = running && Boolean(c.status?.local?.http?.ready);
   const tunReady = running && Boolean(c.status?.local?.socks?.ready);
   const [netPending, setNetPending] = useState<{ key: 'sysproxy' | 'tun'; enabled: boolean } | null>(null);
@@ -23,14 +25,16 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const toggle = (key: 'sysproxy' | 'tun', enabled: boolean) => {
     if (netPending || busy) return;
     setNetPending({ key, enabled });
-    void c.os(key === 'tun' ? 'tun_set' : 'system_proxy_set', { enabled }).finally(() => setNetPending(null));
+    void c.intercept(key === 'tun' ? 'tun' : 'proxy', enabled).finally(() => setNetPending(null));
   };
 
-  const sysShown = netPending?.key === 'sysproxy' ? netPending.enabled : !!sys?.enabled;
+  // Until a stopped core runs, nothing goes through it: the switch waits.
+  const sysWaits = netPending?.key === 'sysproxy' && netPending.enabled && !running;
+  const sysShown = netPending?.key === 'sysproxy' ? netPending.enabled && !sysWaits : !!sys?.enabled;
   const { on: tunOn, cleaning } = tunControl(tun);
   const tunState = netPending?.key === 'tun' ? (netPending.enabled ? 'starting' : 'stopping') : tunPhase(tun);
   const tunShown = !tunState && !!tun?.enabled;
-  const tunDisabled = !tun || busy || !!netPending || cleaning || (!tun.error && !tunOn && (!tunReady || !service?.installed));
+  const tunDisabled = !tun || busy || !!netPending || cleaning || (!tun.error && !tunOn && (!(tunReady || startable) || !service?.installed));
   const cleanupHint = cleaning ? '正在清理 TUN，请稍后再切换' : '';
   const tunTransition = !!tunState && tunState !== 'error';
   const tunLabel = tunState ? `TUN ${{
@@ -44,8 +48,8 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const tunHint = cleanupHint || tunError || (tunState ? tunLabel : '');
   const tunHelp = tunHint && tunOn && !cleaning && !netPending ? `${tunHint}，点击关闭 TUN` : tunHint;
 
+  const sysDisabled = !sys || busy || !!netPending || (!sys.error && !sys.enabled && !(sysReady || startable));
   if (collapsed) {
-    const sysDisabled = !sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady);
     return (
       <div className="side-rail-controls" role="group" aria-label="入站接管开关">
         <button
@@ -56,9 +60,9 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
           aria-pressed={sysShown}
           aria-label="系统代理"
           data-toggle="sysproxy"
-          {...tip(sysError || '系统代理：' + (sysShown ? '开' : '关'))}
+          {...tip(sysError || '系统代理：' + (!sys ? '状态未知' : sysShown ? '开' : '关'))}
         >
-          <Icon name="monitor" size={17} />
+          <Icon name="shield" size={18} />
         </button>
         <button
           type="button"
@@ -68,9 +72,9 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
           aria-pressed={tunShown}
           aria-label={tunHelp || 'TUN'}
           data-toggle="tun"
-          {...tip(tunHelp || (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
+          {...tip(tunHelp || (!tun ? 'TUN：状态未知' : !service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : 'TUN：' + (tunShown ? '开' : '关')))}
         >
-          <Icon name="shield" size={17} />
+          <Icon name="tun" size={18} />
         </button>
       </div>
     );
@@ -80,8 +84,8 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
       <div className="net-toggles" role="group" aria-label="入站接管开关">
         <button
           type="button"
-          className={'net-switch' + (sysShown ? ' on' : '') + (sysError ? ' has-error' : '')}
-          disabled={!sys || busy || !!netPending || (!sys.error && !sys.enabled && !sysReady)}
+          className={'net-switch' + (sysShown ? ' on' : '') + (sysWaits ? ' is-transition' : '') + (sysError ? ' has-error' : '')}
+          disabled={sysDisabled}
           onClick={() => toggle('sysproxy', !sys?.enabled)}
           aria-pressed={sysShown}
           data-toggle="sysproxy"
@@ -92,6 +96,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
               <Icon name="alert" size={13} />
             </span>
           )}
+          <Icon name="shield" size={18} stroke={1.6} />
           <span className="ns-label">系统代理</span>
           <Switch on={sysShown} />
         </button>
@@ -111,7 +116,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
           aria-label={tunHelp || 'TUN'}
           {...tip(
             tunHelp ||
-              (!service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : null),
+              (tun && !service?.installed && !tunShown ? 'TUN：需先在设置中安装网络服务' : null),
           )}
         >
           {tunError && (
@@ -119,6 +124,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
               <Icon name="alert" size={13} />
             </span>
           )}
+          <Icon name="tun" size={18} stroke={1.6} />
           <span className="ns-label">{tunLabel}</span>
           <Switch on={tunShown} />
         </button>
@@ -126,8 +132,9 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   );
 });
 
-/** Proxy mode at the top of the sidebar; global mode adds its exit group below. */
-export const ModeControl = memo(function ModeControl({ c, collapsed = false, onOpenGlobalGroup }: { c: Client; collapsed?: boolean; onOpenGlobalGroup?: (groupName?: string) => void }) {
+/** Proxy mode at the top of the sidebar. The row below says where traffic goes; it is there in every mode,
+ *  so nothing under it moves when the mode changes. */
+export const ModeControl = memo(function ModeControl({ c, collapsed = false, onOpenGlobalGroup, onOpenRules }: { c: Client; collapsed?: boolean; onOpenGlobalGroup: (groupName?: string) => void; onOpenRules: () => void }) {
   const mode = c.status?.mode ?? c.source?.client.mode;
   const [pending, setPending] = useState<Mode | null>(null);
   const shown = pending ?? mode;
@@ -186,14 +193,27 @@ export const ModeControl = memo(function ModeControl({ c, collapsed = false, onO
           itemProps: { 'data-mode': m },
         }))}
       />
-      {shown === 'global' && <GlobalGroup c={c} locked={locked} onOpen={onOpenGlobalGroup} />}
+      {shown === 'global' ? (
+        <GlobalGroup c={c} locked={locked} onOpen={onOpenGlobalGroup} />
+      ) : shown === 'direct' ? (
+        <div className="mode-to">
+          <Icon name="direct" size={16} />
+          <span>全部直连</span>
+        </div>
+      ) : (
+        <button type="button" className="mode-to is-link" onClick={onOpenRules}>
+          <Icon name="rules" size={16} />
+          <span>按规则分流</span>
+          <Icon name="chevRight" size={14} />
+        </button>
+      )}
     </div>
   );
 });
 
 const MODES: Mode[] = ['rule', 'global', 'direct'];
 
-function GlobalGroup({ c, locked, onOpen, collapsed = false }: { c: Client; locked: boolean; onOpen?: (groupName?: string) => void; collapsed?: boolean }) {
+function GlobalGroup({ c, locked, onOpen, collapsed = false }: { c: Client; locked: boolean; onOpen: (groupName?: string) => void; collapsed?: boolean }) {
   const groups = c.source?.kernel.groups ?? [];
   const current = c.source?.client.global_group || groups[0]?.name;
   const running = c.status?.runtime.state === 'running' ? c.status.groups ?? [] : [];
@@ -205,7 +225,7 @@ function GlobalGroup({ c, locked, onOpen, collapsed = false }: { c: Client; lock
   };
   return (
     <Select
-      {...(collapsed && { className: 'rail-btn', trigger: <Icon name="policies" size={17} />, tipText: `全局策略组：${current ? c.label(current) : '未选择'}`, beside: true })}
+      {...(collapsed && { className: 'rail-btn', trigger: <Icon name="layers" size={17} />, tipText: `全局策略组：${current ? c.label(current) : '未选择'}`, beside: true })}
       ariaLabel="全局策略组"
       placeholder="选择策略组"
       live={false}
@@ -219,7 +239,7 @@ function GlobalGroup({ c, locked, onOpen, collapsed = false }: { c: Client; lock
       }}
       options={[
         ...groups.map((g) => ({ value: g.name, label: c.label(g.name), hint: () => leaf(g.name) })),
-        ...(onOpen ? [{ value: '\0open', label: '在策略组中切换节点…', action: () => onOpen(current) }] : []),
+        { value: '\0open', label: '在策略组中切换节点…', action: () => onOpen(current) },
       ]}
     />
   );

@@ -73,7 +73,7 @@ export function SubscriptionViewer({
 
   const counts = data?.counts;
   const metaParts = [
-    data?.active ? '使用中' : '未启用',
+    (data?.active ?? s.active !== false) ? '使用中' : '未启用',
     counts ? `${counts.outbounds} 节点 · ${counts.groups} 组 · ${counts.rules} 规则` : null,
     data?.updated ? `更新于 ${shortDateTimeStr(data.updated * 1000)}` : null,
     data?.has_raw && data.raw_bytes > 0 ? showBytes(data.raw_bytes) : null,
@@ -88,7 +88,7 @@ export function SubscriptionViewer({
       close={close}
       closeLabel="关闭"
       headerExtra={<CopyButton text={content} label={truncated ? '复制已显示部分' : data && !data.has_raw ? '复制快照' : '复制全文'} copiedLabel="已复制" disabled={!content} />}
-      footnote={metaParts.length ? metaParts.join(' · ') : (s.active !== false ? '使用中' : '未启用')}
+      footnote={metaParts.join(' · ')}
     >
       <div className="sub-viewer-bar">
         <SearchInput

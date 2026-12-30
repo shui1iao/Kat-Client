@@ -148,9 +148,10 @@ try {
       const steps = [
         ['overview', async () => p.click('[data-page="overview"]')],
         ['overview-usage-7d', async () => { await p.getByRole('tab', { name: '用量', exact: true }).click(); await p.getByRole('tab', { name: '7 天', exact: true }).click(); }],
-        ['overview-dest-policy', async () => { await p.getByRole('tab', { name: '去向', exact: true }).click(); await p.getByRole('tab', { name: '策略', exact: true }).click(); }],
-        ['overview-diag-conn', async () => { await p.getByRole('tab', { name: '检测', exact: true }).click(); await p.getByRole('tab', { name: '连通性', exact: true }).click(); }],
+        ['overview-usage-policy', async () => p.getByRole('tab', { name: '策略组', exact: true }).click()],
+        ['overview-check', async () => p.getByRole('tab', { name: '检测', exact: true }).click()],
         ['overview-diag-exit', async () => p.getByRole('tab', { name: '出口 IP', exact: true }).click()],
+        ['overview-flow', async () => p.getByRole('tab', { name: '流向', exact: true }).click()],
         ['connections-active', async () => p.click('[data-page="connections"]')],
         ['connections-grouped', async () => { await p.locator('.pb-filter').getByRole('button', { name: '按进程分组' }).click(); }],
         ['connections-closed', async () => p.getByRole('tab', { name: /已关闭/ }).click()],
@@ -183,13 +184,13 @@ try {
               out.push(`${tag}: overflowX=${el.scrollWidth - el.clientWidth}px on ${el.tagName}.${[...el.classList].join('.')}`);
             }
           }
-          // 2. Window and mode keys share one height and the control radius.
-          const keyRadius = '8px';
+          // 2. Window keys fill the title bar.
+          const keyRadius = '0px';
           for (const b of document.querySelectorAll('.winbtns button')) {
             const r = b.getBoundingClientRect();
             const rad = getComputedStyle(b).borderRadius;
             const expectedWidth = 44;
-            if (Math.round(r.width) !== expectedWidth || Math.round(r.height) !== 34 || rad !== keyRadius) {
+            if (Math.round(r.width) !== expectedWidth || Math.round(r.height) !== 32 || rad !== keyRadius) {
               out.push(`${tag}: winbtn=${Math.round(r.width)}x${Math.round(r.height)} radius=${rad}`);
             }
           }
@@ -203,7 +204,7 @@ try {
           }
           for (const c of document.querySelectorAll('.page-bar .seg, .page-bar .search, .pb-group > *, .pb-action > .btn')) {
             const h = Math.round(c.getBoundingClientRect().height);
-            const want = c.classList.contains('seg') ? 28 : 34;
+            const want = c.classList.contains('seg') ? 32 : 34;
             if (h !== want) out.push(`${tag}: page bar ${c.className} height=${h}px != ${want}px`);
           }
           for (const b of document.querySelectorAll('.pb-tabs button:not(:disabled)')) {
@@ -332,7 +333,7 @@ try {
     if (vp.name === 'default-1080x810') {
       // 3a. NodeEditor modal
       await p.click('[data-page="nodes"]');
-      await p.getByRole('button', { name: '添加节点', exact: true }).click();
+      await p.locator('.nodes-panel, .nodes-card, .table-card').first().getByRole('button', { name: '添加', exact: true }).click();
       await p.waitForSelector('[role="dialog"]');
       await p.waitForTimeout(180);
       const nodeModal = await p.evaluate(() => {
@@ -404,7 +405,7 @@ try {
       await p.keyboard.press('Escape');
       await p.waitForTimeout(50);
 
-      await p.getByRole('button', { name: '规则判定', exact: true }).click();
+      await p.getByRole('button', { name: '规则测试', exact: true }).click();
       await p.waitForSelector('.rule-judge-pop');
       const anchor = await p.locator('.judge-at-button:not(.kat-leaving)').evaluate(async pop => {
         await Promise.all(pop.getAnimations().map(a => a.finished));

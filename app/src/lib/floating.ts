@@ -73,6 +73,7 @@ export function useDismissablePopup(
   triggerRef: RefObject<HTMLElement | null>,
   popRef: RefObject<HTMLElement | null>,
   close: () => void,
+  returnRef = triggerRef,
 ) {
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -95,7 +96,7 @@ export function useDismissablePopup(
       if (e.key === 'Escape') {
         e.stopPropagation();
         closeRef.current();
-        triggerRef.current?.focus({ preventScroll: true });
+        returnRef.current?.focus({ preventScroll: true });
       }
     };
     const dismiss = () => closeRef.current();
@@ -109,43 +110,7 @@ export function useDismissablePopup(
       window.removeEventListener('resize', dismiss);
       window.removeEventListener('blur', dismiss);
     };
-  }, [open, triggerRef, popRef]);
-}
-
-interface TopNoticePos {
-  top: number;
-  left: number;
-  maxWidth: number;
-}
-
-/** Upper-center anchor inside the active Kat window (works identically in Tauri & framed preview). */
-export function useTopNoticeAnchor(active: boolean): TopNoticePos | null {
-  const [pos, setPos] = useState<TopNoticePos | null>(null);
-  useLayoutEffect(() => {
-    if (!active) {
-      setPos(null);
-      return;
-    }
-    const update = () => {
-      const r = getAppRect();
-      const next: TopNoticePos = {
-        top: Math.round(r.top + Math.max(96, Math.min(168, r.height * 0.18))),
-        left: Math.round(r.left + r.width / 2),
-        maxWidth: Math.max(260, Math.min(440, Math.round(r.width - 40))),
-      };
-      setPos((prev) =>
-        prev && prev.top === next.top && prev.left === next.left && prev.maxWidth === next.maxWidth ? prev : next,
-      );
-    };
-    update();
-    window.addEventListener('resize', update);
-    window.addEventListener('scroll', update, true);
-    return () => {
-      window.removeEventListener('resize', update);
-      window.removeEventListener('scroll', update, true);
-    };
-  }, [active]);
-  return pos;
+  }, [open, triggerRef, popRef, returnRef]);
 }
 
 interface PopoverRectPos {
