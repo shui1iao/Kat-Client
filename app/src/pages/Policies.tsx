@@ -147,10 +147,10 @@ export function Policies({
     if (search) setSearch('');
     if (!openSet.has(selectedGroup)) setOpenSet(old => new Set(old).add(selectedGroup));
     if (search || !openSet.has(selectedGroup)) return;
-    const target = document.querySelector<HTMLElement>(`[data-group="${CSS.escape(selectedGroup)}"]`);
+    const target = motion.list.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(selectedGroup)}"]`);
     if (target) target.scrollIntoView({ block: 'nearest', behavior: 'instant' });
     if (target || c.source) onSelectGroup?.(null);
-  }, [selectedGroup, search, openSet, c.source, onSelectGroup]);
+  }, [selectedGroup, search, openSet, c.source, onSelectGroup, motion.list]);
 
   const needle = search.trim().toLowerCase();
   // Search overrides expansion without changing manual choices.
@@ -271,7 +271,7 @@ export function Policies({
     // The session's saving flag can change between render and activation.
     const choiceDisabled = () => c.doc.saving || readOnly;
     return (
-      <div className="member-grid" data-smart={g.type === 'smart' || undefined}>
+      <div className="member-grid" data-weighted={wt && rows.some(m => (g.priority?.[m] ?? 1) !== 1) || undefined}>
         <GlideThumb dep={chosen} motion="member" />
         {rows.map((m) => {
           const member = runtimeMembers?.get(m);
@@ -327,9 +327,10 @@ export function Policies({
               aria-disabled={choose.disabled}
               tabIndex={0}
               data-member={m}
+              data-subgroup={isGroup || undefined}
               data-fixed={readOnly || undefined}
               onContextMenu={memberMenu}
-              {...tip(usage ? `${c.label(m)} · ${subtitle}\n${usage.detail}` : undefined)}
+              {...tip(usage ? `${c.label(m)} · ${subtitle}\n${usage.detail}` : isGroup || w !== 1 ? `${c.label(m)} · ${subtitle}` : undefined)}
               onClick={(e) => {
                 // Some WebViews bubble clicks on descendants of disabled buttons.
                 if (!(e.target as Element).closest('.nt-test')) choose.onClick();
@@ -345,17 +346,15 @@ export function Policies({
                   <Icon name={m === 'direct' ? 'direct' : m === 'reject' ? 'shield' : 'nodes'} size={22} />
                 </span>
               )}
-              <span className="row-text">
-                <span className="row-t">
-                  {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
-                  {showPin && <Icon name="pin" size={12} />}
-                </span>
-                <span className="row-s">
-                  {usage ? <span className="smart-usage" data-tone={usage.tone}>{usage.label}</span> : subtitle}
-                  {usage && isGroup && ` ${subtitle}`}
-                  {standIn && ' · 暂代'}
-                  {nodeReading && ` · 最近测速 ${nodeReading}`}
-                </span>
+              <span className="row-t" {...tip(usage ? null : c.label(m), true)}>
+                {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
+                {showPin && <Icon name="pin" size={12} />}
+              </span>
+              <span className="row-s" {...tip(isGroup && !usage ? subtitle : null, true)}>
+                {usage ? <span className="smart-usage" data-tone={usage.tone}>{usage.label}</span> : subtitle}
+                {usage && isGroup && ` ${subtitle}`}
+                {standIn && ' · 暂代'}
+                {nodeReading && ` · 最近测速 ${nodeReading}`}
               </span>
               <button
                 type="button"
@@ -369,7 +368,7 @@ export function Policies({
                 {...tip(
                   !target
                     ? undefined
-                    : (interruption ? `${interruption} · 上次 ${probeText(g, probe, w)}` : '测试此节点') +
+                    : (interruption ? `${interruption} · 上次 ${probeText(g, probe, w)}` : w === 1 ? '测试此节点' : `测试此节点 · ${probeText(g, probe, w)}`) +
                         (nodeReading ? ` · 最近节点测速 ${nodeReading} · 组内 ${probeText(g, probe, w)}` : '') +
                         (probe?.probe_error ? ' · ' + probeFailureTitle(probe.probe_error) : '') +
                         (measuredAt === '—' ? '' : ' · ' + measuredAt),
@@ -427,33 +426,31 @@ export function Policies({
             onKeyDown={(e) => activate(e, toggle.onClick)}
           >
             <GroupIcon value={g.icon} type={g.type} group={g.name} running={c.status?.runtime.state === 'running'} />
-            <div className="row-text">
-              <div className="pc-name">
-                <span className="row-t">{c.label(g.name)}</span>
-                <span className="pc-type">{groupTypeLabel(g.type)}</span>
-              </div>
-              <div className="pc-exit">
-                <span className="pc-route" {...tip(groupSummary(g.type, hops.join(' → ')), true)}>
-                  {hops.map((hop, i) => (
-                    <Fragment key={i}>
-                      {i > 0 && <i>›</i>}
-                      {i === hops.length - 1 ? <b>{hop}</b> : hop}
-                    </Fragment>
-                  ))}
-                </span>
-                {unpin && (
-                  <button
-                    type="button"
-                    className="pc-unpin-chip"
-                    {...tip('已固定到 ' + c.label(g.fixed) + '，点击取消固定')}
-                    {...insideRow(unpin)}
-                    aria-label={`取消固定，${c.label(g.name)} 从 ${c.label(g.fixed)} 恢复自动选择`}
-                  >
-                    <Icon name="pin" size={11} />
-                    取消固定
-                  </button>
-                )}
-              </div>
+            <div className="pc-title">
+              <span className="row-t pc-name" {...tip(c.label(g.name), true)}>{c.label(g.name)}</span>
+              <span className="pc-type">{groupTypeLabel(g.type)}</span>
+            </div>
+            <div className="pc-exit">
+              <span className="pc-route" {...tip(groupSummary(g.type, hops.join(' → ')), true)}>
+                {hops.map((hop, i) => (
+                  <Fragment key={i}>
+                    {i > 0 && <i>›</i>}
+                    {i === hops.length - 1 ? <b>{hop}</b> : hop}
+                  </Fragment>
+                ))}
+              </span>
+              {unpin && (
+                <button
+                  type="button"
+                  className="pc-unpin-chip"
+                  {...tip('已固定到 ' + c.label(g.fixed) + '，点击取消固定')}
+                  {...insideRow(unpin)}
+                  aria-label={`取消固定，${c.label(g.name)} 从 ${c.label(g.fixed)} 恢复自动选择`}
+                >
+                  <Icon name="pin" size={11} />
+                  取消固定
+                </button>
+              )}
             </div>
             <button
               type="button"

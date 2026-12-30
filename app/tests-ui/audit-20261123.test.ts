@@ -21,6 +21,7 @@ import {
   MEMORY_DISPLAY_INTERVAL_MS,
   applyMainWindowHidden,
   nextMemoryDisplay,
+  currentMemoryRead,
   type MemoryDisplayState,
 } from "../src/client/useClient.ts";
 import { errorText } from "../src/lib/errors.ts";
@@ -154,6 +155,14 @@ test("captureCloseTargets freezes connection_instance and deduplicated member_id
   reply.connection_instance = 'other-instance';
   assert.deepEqual(frozen, { connection_instance: 'inst-42', ids: [10, 11, 12] });
   // geometry-gate.mjs also checks the actual request at the mock IPC boundary.
+});
+
+test("memory samples must belong to this visible beat, not a pre-hide or late reply", () => {
+  const read = { at: 1000, epoch: 2 };
+  assert.equal(currentMemoryRead(read, 2000, 2), true);
+  assert.equal(currentMemoryRead(read, 2000, 3), false);
+  assert.equal(currentMemoryRead(read, 4000, 2), false);
+  assert.equal(currentMemoryRead(read, 999, 2), false);
 });
 
 test("nextMemoryDisplay keeps memory_bytes on an independent ~2s cadence without delaying probe/status updates", () => {

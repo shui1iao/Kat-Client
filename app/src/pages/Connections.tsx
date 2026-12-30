@@ -426,7 +426,7 @@ export function Connections({
                 icon="layers"
                 label="按进程分组"
                 hint={groupByProc ? '取消按进程分组' : '按进程分组'}
-                text="分组"
+                text="进程"
                 on={groupByProc}
                 className="proc-group-toggle"
                 onClick={() => {

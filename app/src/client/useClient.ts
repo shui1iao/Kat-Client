@@ -40,6 +40,12 @@ function mainWindowHidden(): boolean {
 export const HIDDEN_POLL_MS = 10000;
 /** Independent ~2 s cadence for runtime.memory_bytes display (with 200 ms jitter tolerance for the 2 s poll). */
 export const MEMORY_DISPLAY_INTERVAL_MS = 1800;
+export const MEMORY_WINDOW_MS = 60_000;
+export interface MemorySample { at: number; bytes: number }
+/** A pending traffic read may outlive the visible beat that requested it. */
+export function currentMemoryRead(read: { at: number; epoch: number }, now: number, epoch: number) {
+  return read.epoch === epoch && read.at <= now && now - read.at <= RATE_BEAT_MS;
+}
 export interface MemoryDisplayState {
   value: number | null;
   at: number;
@@ -223,6 +229,9 @@ export function useClient(connectionsVisible = false) {
   const statusReads = useRef(new ReadLane()), networkReads = useRef(new ReadLane());
   const listReads = useRef(new ReadLane());
   const statusAt = useRef<number | null>(Date.now()), networkAt = useRef<number | null>(Date.now());
+  const memoryEpoch = useRef(0);
+  const [memoryAt, setMemoryAt] = useState(Date.now);
+  const [memorySamples, setMemorySamples] = useState<MemorySample[]>([]);
   const memoryDisplay = useRef<MemoryDisplayState>({ value: null, at: 0, pid: null });
   const reconciliation = useRef<Promise<void> | null>(null);
   const active = (life: number) => mounted.current && lifetime.current === life;
@@ -252,7 +261,7 @@ export function useClient(connectionsVisible = false) {
       }, RATE_NOTICE_MS);
     }
   }
-  const pendingRate = useRef<{ at: number; status: CoreStatus } | null>(null);
+  const pendingRate = useRef<{ at: number; epoch: number; status: CoreStatus } | null>(null);
   const pendingList = useRef<{ at: number; list: ConnectionsReply; full: boolean } | null>(null);
   const statusSource = useRef<DocumentSource | null>(null);
   const connectionsRef = useRef<ConnectionsReply | null>(null);
@@ -273,6 +282,7 @@ export function useClient(connectionsVisible = false) {
   }
   function resetRates(request: number, keepSnapshot = false) {
     pendingRate.current = null;
+    setMemorySamples(old => old.length ? [] : old);
     rateApplied.current = request;
     measuredAt.current = Date.now();
     updateRateNotice(false);
@@ -340,6 +350,7 @@ export function useClient(connectionsVisible = false) {
   const refreshStatus = () => readStatus(false);
   async function readStatus(tick: boolean): Promise<CoreStatus> {
     const request = statusReads.current.begin(), life = lifetime.current, at = Date.now(), source = doc.source;
+    const epoch = memoryEpoch.current;
     let s: CoreStatus;
     try {
       s = normalizeStatus(await core<unknown>('status'));
@@ -380,7 +391,7 @@ export function useClient(connectionsVisible = false) {
     }
     if (tick && running && request >= rateApplied.current && statusRef.current?.runtime.state === 'running') {
       rateApplied.current = request;
-      pendingRate.current = { at, status: s };
+      pendingRate.current = { at, epoch, status: s };
       // Clear a pending or visible alert on the ordered reply itself. A probe,
       // save or historical backfill still cannot move the display clock.
       const sampleAt = rateTime(s.traffic, at);
@@ -432,6 +443,7 @@ export function useClient(connectionsVisible = false) {
     pendingList.current = null;
     let next = statusRef.current;
     if (next?.runtime.state !== 'running') { publishHistory(now); return; }
+    setMemoryAt(now);
     const traffic = reading?.status.traffic;
     const point = traffic?.rate_sample;
     const sampleAt = reading ? rateTime(reading.status.traffic, reading.at) : null;
@@ -439,12 +451,22 @@ export function useClient(connectionsVisible = false) {
     const stale = expired(measuredAt.current, now);
     updateRateNotice(stale, !reading);
     if (reading || stale) {
+      const previousMemory = memoryDisplay.current;
+      const freshMemory = reading && currentMemoryRead(reading, now, memoryEpoch.current);
       next = stabilizeMemory({ ...next,
-        runtime: { ...next.runtime, memory_bytes: reading?.status.runtime.memory_bytes ?? null },
+        runtime: { ...next.runtime, memory_bytes: freshMemory ? reading.status.runtime.memory_bytes ?? null : null },
         traffic: { ...next.traffic, rate_sample: stale ? null : point,
           down_rate: stale ? null : traffic?.down_rate ?? null,
           up_rate: stale ? null : traffic?.up_rate ?? null },
       });
+      // Sample only a newly accepted reading, never the held display value or a traffic sample.
+      const { value } = memoryDisplay.current;
+      if (freshMemory && value !== null && previousMemory !== memoryDisplay.current) {
+        setMemorySamples(old => {
+          const history = old.length && old[old.length - 1].at >= now ? [] : old.filter(p => now - p.at <= MEMORY_WINDOW_MS);
+          return [...history, { at: now, bytes: value }];
+        });
+      }
     }
     if (snapshot && !expired(snapshot.at, now)) {
       const { list, at, full } = snapshot;
@@ -614,6 +636,10 @@ export function useClient(connectionsVisible = false) {
       if (mainWindowHidden()) return;
       const now = Date.now();
       checkFreshness(now);
+      // Expire pre-hide reads (including in-flight replies) without discarding traffic.
+      memoryEpoch.current++;
+      setMemoryAt(now);
+      setMemorySamples(old => old.filter(p => p.at <= now && now - p.at <= MEMORY_WINDOW_MS));
       // A hidden heartbeat may have refreshed metadata but not the display.
       let current = statusRef.current;
       if (current?.runtime.state === 'running') {
@@ -1136,6 +1162,6 @@ export function useClient(connectionsVisible = false) {
     disabled: !hasHost() || busy.has('workspace'),
     onClick: () => void run('workspace', () => host<{ opened: boolean }>('workspace_open')),
   };
-  return { workspaceAction, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
+  return { workspaceAction, memorySamples, memoryAt, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

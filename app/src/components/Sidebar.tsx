@@ -112,6 +112,7 @@ export const Sidebar = memo(function Sidebar({
         <GlideThumb dep={page} motion="nav" />
         {NAV.map((group) => (
             <div key={group.section} className="nav-sec" role="group" aria-label={group.section}>
+              {!collapsed && <span className="nav-section-label" aria-hidden="true">{group.section}</span>}
               {group.items.map((it) => {
                 const showDirtyDot = it.id === 'config' && !!configDirty;
                 const showUpdateDot = it.id === 'settings' && !!hasUpdate;

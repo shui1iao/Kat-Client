@@ -35,7 +35,7 @@ function trace(columns: readonly Column[], key: 'down' | 'up', axis: number, hei
   return { line, fill, y: (c: Column) => (c[key] == null ? null : at(c)[1]) };
 }
 
-/** The one picture of speed: downloads above the axis, uploads below. The sidebar and the overview share it. */
+/** Overview speed: downloads above the axis, uploads below. */
 export function RateCurve({ samples, now, windowMs, slotMs, mark = null, onColumns, children }: {
   samples: readonly TimedSpeedSample[];
   now: number;

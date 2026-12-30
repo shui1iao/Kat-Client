@@ -267,11 +267,11 @@
   gap: 7px;
   padding: 0 13px 0 9px;
   border-radius: 14px;
-  background: var(--pop-solid);
+  background: var(--panel-solid);
   box-shadow: 0 2px 10px rgba(16, 36, 90, 0.14);
   transform: translateX(-50%);
 }
-.stream-row.is-policy:hover:not(:disabled) { background: var(--pop-solid); box-shadow: 0 3px 14px rgba(16, 36, 90, 0.24); }
+.stream-row.is-policy:hover:not(:disabled) { background: var(--panel-solid); box-shadow: 0 3px 14px rgba(16, 36, 90, 0.24); }
 .stream-row.is-policy .stream-name { color: var(--text); }
 .stream-mark { display: grid; place-items: center; flex: none; width: 24px; }
 .is-policy > .stream-mark { width: 18px; }
@@ -715,30 +715,19 @@
   object-fit: contain;
 }
 
-/* ---------- Policies: one card per group; a card opens in place, its neighbours just make room ---------- */
+/* ---------- Policies: one ordered list. Only the members inside each group wrap. ---------- */
 .policies {
-  --group-head: 62px;
+  --group-head: 56px;
   flex: 1;
   min-height: 0;
-  overflow: hidden auto;
-  scrollbar-width: none;
-  /* Room for the cards' shadow inside the scroller; their coordinates stay the same. */
-  margin: -4px -12px -9px -26px;
-  padding: 4px 12px 9px 26px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
+  overflow: hidden auto;
+  scrollbar-width: none;
 }
-
-.policies::-webkit-scrollbar {
-  display: none;
-}
-
-
-.policies > .card, .policy-slot {
-  flex: none;
-  overflow-anchor: none;
-}
+.policies::-webkit-scrollbar { display: none; }
+.policies > .card, .policy-slot { flex: none; min-width: 0; overflow-anchor: none; }
 
 /* Every group is the same card, open or closed; opening only makes it taller.
    Clip retained contents inside the rounded card, never its outer shadow. */
@@ -749,34 +738,19 @@
 .pc-head {
   flex: none;
   display: grid;
-  /* Who, and right under it where it leaves now · how fast. */
-  grid-template-columns: 32px minmax(0, 1fr) 70px auto 24px;
+  grid-template-columns: 32px fit-content(36%) minmax(0, 1fr) auto auto 24px;
+  grid-template-areas: "icon title route latency tools arrow";
   align-items: center;
-  gap: 12px;
+  column-gap: 8px;
   height: var(--group-head);
-  padding: 0 10px 0 14px;
+  padding: 0 12px 0 14px;
   cursor: pointer;
   user-select: none;
 }
-
-.pc-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pc-name > .row-t {
-  font-size: var(--fs-section);
-  font-weight: 700;
-  line-height: 22px;
-  color: var(--text);
-}
-
-.pc-type {
-  flex: none;
-  font-size: var(--fs-micro);
-  color: var(--text-3);
-}
+.pc-head > .pc-icon-box { grid-area: icon; }
+.pc-title { grid-area: title; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.pc-name { font-size: var(--fs-section); font-weight: 600; line-height: 22px; }
+.pc-type { flex: none; font-size: var(--fs-micro); color: var(--text-3); }
 
 .pc-unpin-chip {
   flex: none;
@@ -804,8 +778,10 @@
 }
 
 .pc-exit {
+  grid-area: route;
   display: flex;
   align-items: center;
+  padding-inline: 4px 8px;
   gap: 8px;
   height: 20px;
   min-width: 0;
@@ -826,10 +802,11 @@
 }
 
 .pc-lat {
-  /* A fixed box: the spinner takes the place of the number. */
-  width: 70px;
-  height: 30px;
-  padding: 0 8px;
+  grid-area: latency;
+  justify-self: end;
+  min-width: 64px;
+  height: 28px;
+  padding: 0 6px;
   border-radius: var(--r-ctl);
   display: flex;
   align-items: center;
@@ -842,11 +819,14 @@
 .pc-actions .ib { color: var(--ic-blue); }
 .pc-actions .ib[data-action="test-group"] { color: var(--ic-orange); }
 .pc-actions {
+  grid-area: tools;
+  justify-self: end;
   display: flex;
   gap: 2px;
 }
 
 .pc-chev {
+  grid-area: arrow;
   display: grid;
   place-items: center;
   height: 28px;
@@ -866,22 +846,15 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(212px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--tile-min, 166px), 100%), 1fr));
   grid-auto-rows: 56px;
-  gap: 8px;
-  /* 2px above: the reveal clips there and must not cut the first row's edge. */
-  padding: 2px 16px 14px;
+  gap: 12px;
+  padding: 2px 14px 14px;
 }
 
-.member-grid[data-smart] {
-  grid-auto-rows: 60px;
-}
-
-/* Balance the visible name and caption, not just their line boxes. */
-.member-grid[data-smart] .member > .row-text > .row-s {
-  position: relative;
-  top: 2.5px;
-}
+.member-grid[data-weighted] { --tile-min: 236px; }
+.member-grid[data-weighted] .nt-test { max-width: 120px; }
+.member-grid[data-weighted] .nt-test > span { overflow: hidden; text-overflow: ellipsis; }
 
 .smart-usage {
   font-size: var(--fs-micro);
@@ -900,10 +873,12 @@
 
 .member {
   position: relative;
-  grid-template-columns: 32px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  grid-template-rows: 20px 20px;
+  align-content: center;
+  gap: 0 8px;
   height: 100%;
-  padding-right: 4px;
+  padding: 0 5px 0 10px;
   /* Every node is its own tile; the current one is pale blue. */
   background: var(--member);
 }
@@ -914,6 +889,8 @@
 }
 
 .member > :is(.lead, .pc-icon-box) {
+  grid-row: 1 / 3;
+  width: 26px;
   transition: scale 160ms var(--ease);
 }
 
@@ -926,7 +903,15 @@
   box-shadow: none;
 }
 
-.member .row-t { transition: color var(--t-fast) var(--ease); }
+/* Give the name both text columns. Even a three-digit latency cannot hide the node number. */
+.member .row-t { grid-column: 2 / -1; padding-right: 5px; transition: color var(--t-fast) var(--ease); }
+.member .row-s { font-size: var(--fs-micro); }
+.member .nt-test { height: 24px; min-width: 32px; padding-inline: 0 6px; }
+.member .nt-test .metric-value { font-size: var(--fs-micro); }
+/* In a nested group, the second line is a route rather than a short protocol. */
+.member[data-subgroup] .row-t { grid-area: 1 / 2; padding-right: 0; }
+.member[data-subgroup] .row-s { grid-area: 2 / 2 / 3 / -1; padding-right: 5px; }
+.member[data-subgroup] .nt-test { grid-area: 1 / 3; }
 .member.on .row-t { color: var(--accent-text); }
 
 
@@ -1081,8 +1066,10 @@
   align-items: start;
 }
 
+@container policy-editor (max-width: 360px) {
+  .pe-basic { grid-template-columns: minmax(0, 1fr); }
+}
 @container policy-editor (max-width: 520px) {
-  .pe-basic,
   .pe-two,
   .pe-three {
     grid-template-columns: minmax(0, 1fr);
@@ -2929,7 +2916,7 @@
   translate: 0 -50%;
   padding: 1px 6px;
   border-radius: var(--r-tag);
-  background: var(--pop-solid);
+  background: var(--panel-solid);
   pointer-events: none;
   font-size: var(--fs-micro);
   font-weight: 600;
@@ -3149,7 +3136,7 @@
    ========================================================================== */
 /* Level 1: Process bucket & flat selected row -> a whisper of neutral gray */
 .conn-proc-bucket.is-open > .conn-proc-group-row {
-  background: var(--card-2);
+  background: var(--member);
 }
 
 .conn-proc-bucket.is-open > .conn-proc-group-row:hover {
@@ -3216,7 +3203,7 @@
 
 :is(.node-table-scroll, .rule-table-scroll, .res-list, .conn-table-wrap, .log-scroll, .kernel-log-scroll, .safe-log-list)[data-scrolled-top="1"]
   :is(.flow-head:not(.is-nested), .conn-grid-head, .kernel-log-head, .safe-log-head) {
-  background: var(--pop-solid);
+  background: var(--panel-solid);
 }
 
 
@@ -3408,13 +3395,9 @@
 }
 
 .flow-proc {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 44%;
-  overflow: hidden;
   color: var(--text-2);
 }
 
@@ -3426,16 +3409,14 @@
   overflow: hidden;
 }
 
-/* Use the tag's full height for clipping, then align the visible glyphs
-   with the process icon and network tag without moving either one. */
-.flow-target-cell :is(.flow-proc, .flow-rule) {
-  align-self: stretch;
+/* A single line box for process text and inline tags at every Windows scale. */
+.flow-target-cell .flow-l2,
+.flow-target-cell .ktag {
+  height: 20px;
+  line-height: 20px;
+  font-size: var(--fs-micro);
 }
-
-.flow-target-cell :is(.flow-proc, .flow-rule) > .ell {
-  position: relative;
-  top: 2px;
-}
+.flow-target-cell :is(.flow-proc, .flow-rule) { height: 100%; }
 
 .flow-landing {
   display: block;
@@ -3483,7 +3464,6 @@ time.row-s,
 
 @container kat-workspace (max-width: 800px) {
   .page-bar .pb-tabs > .seg > button { min-width: 64px; padding-inline: 9px; }
-  .flow-row.has-time .flow-proc > :not(.ell) { display: none; }
   .flow-row.has-time .flow-proc { max-width: 56%; }
   .cid-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cid-span { grid-column: auto; }

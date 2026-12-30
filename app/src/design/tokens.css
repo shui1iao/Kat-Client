@@ -21,9 +21,13 @@
   --card-2: rgba(190, 210, 255, 0.085);
   --switch-off: #4B5568;
   --switch-off-hover: #59647A;
-  --pop: rgba(31, 39, 57, 0.97);
-  --modal-bg: rgba(31, 39, 57, 0.98);
-  --pop-solid: #1F2739;
+  --panel-solid: #1F2739;
+  --pop: rgba(36, 37, 40, 0.98);
+  --modal-bg: rgba(30, 31, 34, 0.99);
+  --pop-solid: #242528;
+  --surface-field: rgba(255, 255, 255, 0.07);
+  --surface-hover: rgba(255, 255, 255, 0.10);
+  --surface-line: rgba(255, 255, 255, 0.10);
   --hover: rgba(190, 210, 255, 0.06);
   --press: rgba(190, 210, 255, 0.12);
   --accent: #6E97FF;
@@ -78,7 +82,7 @@
   --chip: rgba(190, 210, 255, 0.085);
   --chip-hover: rgba(190, 210, 255, 0.14);
   --pick: rgba(110, 151, 255, 0.20);
-  --member: rgba(190, 210, 255, 0.085);
+  --member: rgba(255, 255, 255, 0.065);
   --picked: rgba(110, 151, 255, 0.20);
   --ctl-hover: rgba(110, 151, 255, 0.20);
   --light: #6E97FF;
@@ -101,9 +105,13 @@
   --card-2: rgba(40, 66, 120, 0.065);
   --switch-off: #B3BCCB;
   --switch-off-hover: #A3AEC0;
-  --pop: rgba(247, 250, 255, 0.97);
-  --modal-bg: rgba(247, 250, 255, 0.98);
-  --pop-solid: #F7FAFF;
+  --panel-solid: #F7FAFF;
+  --pop: rgba(255, 255, 255, 0.98);
+  --modal-bg: rgba(255, 255, 255, 0.99);
+  --pop-solid: #FFFFFF;
+  --surface-field: rgba(27, 29, 34, 0.044);
+  --surface-hover: rgba(27, 29, 34, 0.067);
+  --surface-line: rgba(27, 29, 34, 0.085);
   --hover: rgba(40, 66, 120, 0.055);
   --press: rgba(40, 66, 120, 0.10);
   --accent: #2C63FF;
@@ -133,8 +141,8 @@
   --bad: #C22A36;
   --bad-soft: rgba(220, 58, 58, 0.09);
   --track: rgba(24, 36, 92, 0.08);
-  --shadow-pop: 0 0 0 1px var(--line), 0 14px 34px -8px rgba(14, 28, 66, 0.32);
-  --shadow-modal: 0 0 0 1px var(--line), 0 30px 80px -14px rgba(10, 22, 56, 0.50);
+  --shadow-pop: 0 0 0 1px var(--surface-line), 0 2px 5px rgba(20, 21, 24, 0.05), 0 12px 30px -8px rgba(20, 21, 24, 0.18);
+  --shadow-modal: 0 0 0 1px var(--surface-line), 0 5px 12px -5px rgba(18, 19, 22, 0.09), 0 22px 60px -14px rgba(18, 19, 22, 0.24);
   --ic-blue: #2C63FF;
   --ic-cyan: #0C9CB0;
   --ic-orange: #D68614;
@@ -145,7 +153,7 @@
   --ic-indigo: #5460E2;
   --ic-gray: #62708A;
   --ic-red: #D63A46;
-  --mask: rgba(20, 32, 60, 0.20);
+  --mask: rgba(18, 19, 22, 0.14);
   --scroll: rgba(24, 36, 92, 0.16);
   --scroll-hover: rgba(24, 36, 92, 0.28);
   --tk-k: #2050D0;
@@ -158,7 +166,7 @@
   --chip: rgba(40, 66, 120, 0.065);
   --chip-hover: rgba(40, 66, 120, 0.11);
   --pick: rgba(44, 99, 255, 0.11);
-  --member: rgba(40, 66, 120, 0.065);
+  --member: rgba(30, 32, 36, 0.042);
   --picked: rgba(44, 99, 255, 0.11);
   --ctl-hover: rgba(44, 99, 255, 0.11);
   --light: #2C63FF;
@@ -178,11 +186,9 @@
   /* The one edge of cards and controls. */
   --edge: none;
   --window-key: 44px;
-  /* Frosted surfaces blur what is behind themselves: cards over the planet, menus and dialogs.
-     The dimmed page around a dialog stays sharp. */
-  --blur-card: blur(26px) saturate(135%);
-  --blur-pop: var(--blur-card);
-  --blur-modal: var(--blur-card);
+  /* Only the floating surfaces blur their backdrop, never the surrounding page. */
+  --blur-pop: blur(20px);
+  --blur-modal: blur(26px);
   /* Windows 11, Windows 10, then the Chinese system face. Flags are bundled: Windows draws none. */
   --font: "Twemoji Country Flags", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --mono: "Twemoji Country Flags", "Cascadia Mono", "Consolas", "JetBrains Mono", ui-monospace, monospace;
@@ -236,10 +242,9 @@
   :root[data-native-acrylic="enabled"][data-theme],
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
     --window: var(--canvas);
-    --card: var(--pop-solid);
+    --card: var(--panel-solid);
     --pop: var(--pop-solid);
     --modal-bg: var(--pop-solid);
-    --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
   }
@@ -448,7 +453,6 @@ time {
   :root[data-native-acrylic="enabled"][data-theme],
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
     --window: Canvas;
-    --blur-card: none;
     --blur-pop: none;
     --blur-modal: none;
     --card: Canvas;

@@ -1,15 +1,11 @@
 import { useMemo, type ReactNode } from 'react';
 import type { Client } from '../client/useClient';
 import { parseConnectionRule, ruleColor } from '../client/presentation';
-import { ProcessIcon } from './EntityIcons';
 import { KTag, NetworkTag } from './labels';
 import { tip } from './Tooltip';
 import { nodeBesideFlag } from '../lib/region';
 
-/* Two-line flow cells shared by 连接 and 连接日志 (user decision 2026-11-27):
-   the row's leading icon column shows the destination site icon (DomainIcon),
-   line 1 carries the target and landing node, and line 2 carries the process
-   icon + process name · network · rule alongside the policy path. */
+/* FlowEntry owns the one destination icon. The process is text, not a second icon. */
 
 const shortRuleType = (t: string) =>
   t.replace('DOMAIN-SUFFIX', 'SUFFIX').replace('DOMAIN-KEYWORD', 'KEYWORD').replace('PROCESS-NAME', 'PROC').replace('RULE-SET', 'SET');
@@ -38,9 +34,8 @@ export function FlowTargetCell({
       </span>
       <span className="flow-l2">
         {processName !== undefined && (
-          <span className="flow-proc" {...tip(processPath || processName || '未知', true)}>
-            <ProcessIcon name={processName ?? undefined} path={processPath} size="sm" />
-            <span className="ell">{processName || '未知'}</span>
+          <span className="flow-proc ell" {...tip(processPath || processName || '未知', !processPath)}>
+            {processName || '未知'}
           </span>
         )}
         <NetworkTag network={network} size="xs" />

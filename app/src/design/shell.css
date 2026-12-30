@@ -70,7 +70,7 @@
   overflow: hidden;
   clip-path: inset(0 64px 88px 0 round 15px);
   border-radius: var(--r-card);
-  background: var(--pop-solid);
+  background: var(--panel-solid);
   box-shadow: none;
   color: var(--text);
   font-size: var(--fs-meta);
@@ -220,9 +220,9 @@
 .mode-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
+  gap: 5px;
   flex: none;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .mode-control > .seg { height: 32px; }
@@ -249,15 +249,13 @@
 
 .net-toggles {
   flex: none;
-  padding-bottom: 16px;
   margin-bottom: 16px;
-  box-shadow: inset 0 -1px var(--line);
 }
 
 .net-switch {
   position: relative;
   width: 100%;
-  height: 40px;
+  height: 32px;
   padding: 0 8px 0 11px;
   border-radius: var(--r-ctl);
   display: flex;
@@ -304,7 +302,7 @@
   flex: none;
   margin-bottom: 8px;
 }
-.side-rail-controls.rail-mode { margin-bottom: 2px; }
+.side-rail-controls.rail-mode { margin-bottom: 10px; }
 .rail-mode { font-size: var(--fs-meta); }
 
 /* Same key as a navigation item, but a state, not a place: lit glyph and dot, never the page's pane. */
@@ -350,7 +348,15 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.nav-sec + .nav-sec::before {
+.nav-section-label {
+  margin-bottom: 8px;
+  padding-left: 11px;
+  font-size: var(--fs-micro);
+  line-height: 18px;
+  color: var(--text-3);
+}
+.sidebar-expanded .nav-sec + .nav-sec { margin-top: var(--nav-section-gap, 12px); }
+.sidebar-collapsed .nav-sec + .nav-sec::before {
   content: "";
   height: 1px;
   margin: 7px 12px;
@@ -363,7 +369,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 36px;
+  height: 30px;
   padding: 0 11px;
   border-radius: var(--r-ctl);
   color: var(--text-2);
@@ -438,80 +444,58 @@
   right: 5px;
 }
 
-/* ---------- Live rates and the core ---------- */
+/* Three aligned labels, with the memory area between the rates and the core reading. */
 .side-status {
+  --ss-pad: 15px;
+  --ss-gap: 15px;
+  --ss-inset: 10px;
   flex: none;
-  padding-top: 8px;
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
-
-.ss-live { padding: 0 11px; }
-
-/* Down above the axis, up below it: the overview's chart in miniature. */
-.ss-live > .rate-curve { height: 34px; margin-bottom: 4px; }
-
+.ss-memory {
+  display: block;
+  width: calc(100% - 2 * var(--ss-inset));
+  height: 30px;
+  margin: 0 var(--ss-inset);
+  color: var(--mark-ok);
+}
 .ss-rates {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 0 8px;
-  font-size: 12px;
-  line-height: 18px;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 0 var(--ss-inset) 0 var(--ss-pad);
+  font-size: var(--fs-body);
+  line-height: 25px;
   white-space: nowrap;
 }
-
-.ss-rates dt {
+.ss-rates dt, .ss-core {
   display: flex;
   align-items: center;
-  gap: 7px;
-  color: var(--text-2);
+  gap: var(--ss-gap);
 }
-
-.ss-rates dt::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--down);
-}
-
-.ss-rates dt.is-up::before { background: var(--up); }
-.ss-rates dd { text-align: right; }
-.ss-rates .metric-value { font-size: inherit; font-weight: 400; }
-
-.ss-line {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: 34px;
-  margin-top: 8px;
-}
-.ss-line::before {
-  content: "";
-  position: absolute;
-  inset: -5px 0 auto;
-  height: 1px;
-  background: var(--line);
-}
-
-.ss-core {
-  flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 6px 0 11px;
-  border-radius: var(--r-ctl);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  white-space: nowrap;
-}
-
-.ss-core:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
-
-.ss-dot {
-  margin: 0 5px;
+.ss-rates dt::before, .ss-dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  flex: none;
+}
+.ss-rates dt::before { content: ""; background: var(--down); }
+.ss-rates dt.is-up::before { background: var(--up); }
+.ss-rates dd { text-align: right; }
+.ss-rates .metric-value { font-weight: 400; }
+.ss-line { display: flex; align-items: center; height: 30px; }
+.ss-core {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 3px 0 var(--ss-pad);
+  border-radius: var(--r-ctl);
+  white-space: nowrap;
+}
+.ss-core:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
+
+.ss-dot {
   background: var(--switch-off);
   transition: background-color var(--t) var(--ease);
 }
@@ -521,43 +505,61 @@
 .side-status[data-state="error"] .ss-dot { background: var(--mark-bad); }
 .side-status[data-state="error"] .ss-mem { color: var(--bad); }
 
-.ss-mem {
-  margin-left: auto;
-  font-size: var(--fs-micro);
-  color: var(--text-3);
-}
-.ss-mem .metric-value { font-size: inherit; font-weight: 400; }
+.ss-mem { margin-left: auto; color: var(--text-2); }
+.ss-mem .metric-value { font-size: var(--fs-title); color: var(--text); }
 
 .ss-power { width: 30px; height: 30px; }
 .ss-power svg { width: 17px; height: 17px; }
 .ss-power.is-on { color: var(--accent); }
 @media (forced-colors: active) { .ss-power.is-on { border: 1px solid Highlight; } }
 
-.sidebar-expanded .ss-power { margin-right: 4px; }
+.sidebar-expanded .ss-power { margin-right: 2px; }
 .sidebar-collapsed .ss-core { display: none; }
 .sidebar-collapsed .ss-line { justify-content: center; }
 
+@media (max-height: 710px) {
+  .ss-rates { line-height: 22px; }
+  .ss-memory { height: 24px; }
+}
+@media (max-height: 645px) {
+  .side-status { padding-top: 6px; margin-top: 5px; }
+  .ss-memory { height: 20px; }
+}
+@media (max-height: 627px) {
+  .side-status { padding-top: 3px; margin-top: 2px; }
+  .ss-rates { line-height: 20px; }
+}
+
 /* Short windows: the pages tighten so the switches and the core both stay in view. */
-@media (max-height: 760px) {
+@media (max-height: 780px) {
   .side-top { margin-bottom: 15px; }
-  .mode-control { gap: 8px; margin-bottom: 9px; }
-  .net-switch { height: 35px; }
-  .net-toggles { padding-bottom: 12px; margin-bottom: 12px; }
+  .mode-control { margin-bottom: 12px; }
+  .net-toggles { margin-bottom: 12px; }
+  .nav-list { --nav-section-gap: 9px; }
 }
 @media (max-height: 740px) {
-  .navcard,
   .rail-btn { height: 31px; }
-  .nav-sec + .nav-sec::before { margin-block: 5px; }
+  .sidebar-collapsed .nav-sec + .nav-sec::before { margin-block: 5px; }
 }
-@media (max-height: 680px) {
-  .ss-live > .rate-curve { display: none; }
-  .navcard { height: 29px; }
+@media (max-height: 724px) {
+  .navcard, .net-switch { height: 29px; }
+  .nav-list { --nav-section-gap: 7px; }
 }
-@media (max-height: 630px) {
-  .side-top { margin-bottom: 12px; }
-  .mode-control { gap: 6px; margin-bottom: 6px; }
-  .net-switch { height: 31px; }
-  .net-toggles { padding-bottom: 8px; margin-bottom: 8px; }
+@media (max-height: 694px) {
+  .side-top { margin-bottom: 10px; }
+  .mode-control { gap: 4px; margin-bottom: 9px; }
+  .net-toggles { margin-bottom: 9px; }
+  .navcard, .net-switch { height: 27px; }
+  .nav-list { --nav-section-gap: 6px; }
+}
+@media (max-height: 658px) {
+  .navcard { height: 25px; }
+  .nav-section-label { line-height: 17px; }
+}
+
+@media (max-height: 627px) {
+  .sidebar-expanded .sidebar { padding-block: 8px; }
+  .sidebar-expanded .navcard { height: 24px; }
 }
 
 /* ---------- Title bar ---------- */
