@@ -1357,6 +1357,19 @@
     "status": {
       "type": "object",
       "properties": {
+        "memory_recent": {
+          "type": "array",
+          "maxItems": 31,
+          "items": {
+            "type": "object",
+            "properties": {
+              "at": {"type": "integer", "minimum": 1},
+              "bytes": {"type": ["integer", "null"], "minimum": 0}
+            },
+            "required": ["at", "bytes"],
+            "additionalProperties": false
+          }
+        },
         "runtime": {
           "type": "object",
           "properties": {

@@ -4,6 +4,7 @@ import { SoftwareUpdateCard, type SoftwareUpdateController } from '../components
 import { showBytes, showDuration } from '../client/display';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { PageBar } from '../components/PageBar';
+import { reducedMotion } from '../lib/continuity';
 import { Icon } from '../components/Icon';
 import { ProbeSettings } from '../components/ProbeSettings';
 import { ProxyBypass } from '../components/ProxyBypass';
@@ -111,18 +112,20 @@ function KernelCard({ c }: { c: Client }) {
   );
 }
 
+export interface SettingsNavigation {
+  key: SettingsSection;
+  open?: (key: SettingsSection) => void;
+}
+
 // A scroll should only update the tab strip, never re-render the entire form.
-function SettingsTabs({ scrollRef, section, onSection }: {
+function SettingsTabs({ scrollRef, navigation }: {
   scrollRef: RefObject<HTMLDivElement | null>;
-  /** A new object is a new request, also for the section shown last. */
-  section?: { key: SettingsSection };
-  onSection?: (s: SettingsSection) => void;
+  navigation: RefObject<SettingsNavigation>;
 }) {
-  const [active, setActive] = useState<SettingsSection>(section?.key ?? 'general');
+  const [active, setActive] = useState<SettingsSection>(() => navigation.current.key);
   const current = useRef(active);
-  const localJump = useRef<SettingsSection | null>(null);
   const positions = useRef<{ key: SettingsSection; top: number }[]>([]);
-  const target = useRef<SettingsSection | null>(null);
+  const target = useRef<number | null>(null);
   const naturalEnd = useRef(0);
   const endSlack = 16;
   const trimSpace = (el: HTMLElement) => {
@@ -143,13 +146,21 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     if (!el || !pos) return;
     select(key);
     const top = pos.top;
+    const from = el.scrollTop;
     if (top > naturalEnd.current) {
       // In tall windows several groups can lie beyond the last natural scroll
       // position. Keep the previous anchor reachable during a smooth return.
-      el.style.setProperty('--jump-top', `${Math.max(top, Math.ceil(el.scrollTop))}px`);
+      el.style.setProperty('--jump-top', `${Math.max(top, Math.ceil(from))}px`);
       el.setAttribute('data-end-jump', '');
     }
-    target.current = smooth && Math.abs(el.scrollTop - top) > 1 ? key : null;
+    // Only animate the arrival. Rasterizing every intervening screen on a
+    // long jump takes over a second; the native scroller can settle one row.
+    const distance = top - from;
+    const approach = 64;
+    target.current = smooth && Math.abs(distance) > 1 ? top : null;
+    if (smooth && Math.abs(distance) > approach) {
+      el.scrollTo({ top: top - Math.sign(distance) * approach, behavior: 'instant' });
+    }
     el.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
   };
   useEffect(() => {
@@ -162,7 +173,15 @@ function SettingsTabs({ scrollRef, section, onSection }: {
       if (!last) return;
       const visible = el.clientHeight - parseFloat(getComputedStyle(el).paddingBottom);
       naturalEnd.current = Math.max(0, last.offsetTop + last.offsetHeight - visible);
-      if (!target.current) trimSpace(el);
+      // A resize during the short approach can clamp the scroll before its
+      // destination. Resolve against the new layout, without another animation.
+      if (target.current !== null) {
+        const dest = positions.current.find(p => p.key === current.current);
+        if (dest && (dest.top !== target.current || dest.top > el.scrollHeight - el.clientHeight + 1)) {
+          jump(dest.key, false);
+        }
+      }
+      if (target.current === null) trimSpace(el);
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -170,8 +189,13 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     groups.forEach(g => ro.observe(g));
     const release = () => { target.current = null; trimSpace(el); };
     const update = () => {
-      if (target.current) return;
       const y = el.scrollTop;
+      // The instant leg emits its own scrollend. Only the actual destination
+      // or user input may release the anchor and its extra scroll room.
+      if (target.current !== null) {
+        if (Math.abs(y - target.current) <= 1) release();
+        return;
+      }
       trimSpace(el);
       let key: SettingsSection = 'general';
       if (!el.hasAttribute('data-end-jump') && el.scrollHeight - y - el.clientHeight < endSlack) key = 'updates';
@@ -181,17 +205,15 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     const controller = new AbortController();
     const options = { passive: true, signal: controller.signal };
     el.addEventListener('scroll', update, options);
-    for (const event of ['scrollend', 'wheel', 'touchstart', 'pointerdown', 'keydown']) el.addEventListener(event, release, options);
-    return () => { ro.disconnect(); controller.abort(); };
-  }, [scrollRef]);
-  useEffect(() => {
-    if (section && localJump.current !== section.key) jump(section.key, false);
-    localJump.current = null;
-  }, [section]);
+    for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) el.addEventListener(event, release, options);
+    const nav = navigation.current;
+    nav.open = key => jump(key, false);
+    nav.open(nav.key);
+    return () => { delete nav.open; ro.disconnect(); controller.abort(); };
+  }, [scrollRef, navigation]);
   return <PageBar tabs={<Segmented value={active} options={SETTINGS_SECTIONS} onChange={(key) => {
-    localJump.current = key;
-    onSection?.(key);
-    jump(key, !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    navigation.current.key = key;
+    jump(key, !reducedMotion());
   }} />} />;
 }
 
@@ -204,8 +226,7 @@ export function Settings({
   locate,
   onLocate,
   updates,
-  section,
-  onSection,
+  navigation,
 }: {
   c: Client;
   updates: SoftwareUpdateController;
@@ -215,9 +236,7 @@ export function Settings({
   onMotion: (on: boolean) => void;
   locate: boolean;
   onLocate: (on: boolean) => void;
-  /** A new object is a new request, also for the section shown last. */
-  section?: { key: SettingsSection };
-  onSection?: (s: SettingsSection) => void;
+  navigation: RefObject<SettingsNavigation>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // Re-read desktop preferences (autostart etc. can change outside Kat) whenever Settings opens.
@@ -248,7 +267,7 @@ export function Settings({
   return (
     <div className="settings-page-v2">
       {/* Top Horizontal Quick-Jump Bar */}
-      <SettingsTabs scrollRef={scrollRef} section={section} onSection={onSection} />
+      <SettingsTabs scrollRef={scrollRef} navigation={navigation} />
 
       {/* Single-Column Full-Width Card Stream */}
       <div className="settings-scroll" ref={scrollRef}>

@@ -5,10 +5,31 @@ import { clockStr, dateStr, hmStr, showBytes, trafficClock, trafficSlices } from
 import { domainRanking, policyDistribution, todayTraffic, usageStats } from '../src/charts/traffic.ts';
 import { normalizeConnections, normalizeSpeedHistory, normalizeStatus, captureCloseTargets } from '../src/client/normalize.ts';
 import { connectionRates, confirmedClosures } from '../src/client/presentation.ts';
-import { ReadLane, closedLimit, expired, mergeFine, rateTime, windowSamples } from '../src/client/realtime.ts';
+import { ReadLane, closedLimit, expired, memoryPlot, mergeFine, rateTime, windowSamples } from '../src/client/realtime.ts';
 import { columnAt, speedColumnsInWindow } from '../src/charts/speedColumns.ts';
 
 const trafficOf = (traffic: object) => normalizeStatus({ runtime: { state: 'running' }, traffic }).traffic;
+
+test('memory history survives suspend, splits at gaps and does not backfill missing readings', () => {
+  const readings = (memory_recent: unknown) => normalizeStatus({ runtime: { state: 'running' }, memory_recent }).memory_recent;
+  const points = Array.from({ length: 35 }, (_, i) => ({ at: 2000 * (i + 1), bytes: 100 + i }));
+  const wake = 3_670_000;
+  const old = memoryPlot(readings(points), [], wake);
+  assert.equal(old.length, 31);
+  assert.equal(old[0].x, 3);
+  assert.equal(old.at(-1)?.live, false);
+  const current = memoryPlot(readings([...points, { at: wake, bytes: 105 }]), [], wake);
+  assert.equal(current.length, 31);
+  assert.deepEqual(current.at(-1), { x: 151, bytes: 105, gap: true, live: true });
+  const missed = readings([{ at: 1000, bytes: 6 }, { at: 2000, bytes: null }, { at: 3000, bytes: 0 }]);
+  assert.deepEqual(memoryPlot(missed, [], 3000).map(p => [p.bytes, p.gap]), [[6, false], [0, true]]);
+  const broken = readings([{ at: 1000, bytes: 6 }, null, { at: 900, bytes: 9 }, { at: 3000, bytes: 5 }]);
+  assert.equal(memoryPlot(broken, [], 3000)[1].gap, true);
+  assert.deepEqual(readings(null), []);
+  assert.deepEqual(readings([null, {}, { at: -1, bytes: 2 }]), []);
+  assert.equal(memoryPlot(undefined, points, wake).length, 0);
+  assert.equal(memoryPlot(undefined, points, 70000).length, 31);
+});
 
 test('UTC+8 midnight rolls the date, hourly highlight and speed labels together', () => {
   const midnight = Date.parse('2026-12-31T16:00:00Z');

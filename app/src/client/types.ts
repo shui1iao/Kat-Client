@@ -54,7 +54,9 @@ export interface ResourceReadReply {
 interface ProbeProgress {id?:string;done:number;total:number;names:string[]}
 interface GroupProbeProgress extends ProbeProgress {id:string}
 interface ProbeOutcome {id:string;failed:number;error?:string}
+export interface MemoryReading { at: number; bytes: number | null; gap?: boolean }
 export interface CoreStatus {
+  memory_recent?: MemoryReading[];
  // Legacy projection is exclusively probe.all; groups never populate it.
  probe_round?:ProbeProgress|null;
  probe_group_rounds?:Record<string,GroupProbeProgress>;

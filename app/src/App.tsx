@@ -2,7 +2,7 @@ import { useSoftwareUpdates, SoftwareUpdateLayer, UpdateNotices } from './compon
 import { ToastHost } from './components/Toast';
 import { OperationError } from './components/OperationError';
 import { Modal } from './components/Editors';
-import { startTransition, useCallback, useEffect, useState } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import { TitleBar, useWindowDrag } from './components/TitleBar';
 import { Sidebar, PAGE_IDS, PAGE_LABEL, type PageId } from './components/Sidebar';
 import { ModeControl, NetToggles } from './components/SideControls';
@@ -17,7 +17,7 @@ import { Policies } from './pages/Policies';
 import { Rules } from './pages/Rules';
 import { Config } from './pages/Config';
 import { Nodes } from './pages/Nodes';
-import { Settings, SETTINGS_SECTIONS, type SettingsSection } from './pages/Others';
+import { Settings, SETTINGS_SECTIONS, type SettingsNavigation, type SettingsSection } from './pages/Others';
 import { Connections, type ConnTab } from './pages/Connections';
 import { Logs, type LogTab } from './pages/Logs';
 import { Dns, type DnsTab } from './pages/Dns';
@@ -70,7 +70,13 @@ export default function App() {
     else selectPage(next);
   }, []);
   const [rulesTab, setRulesTab] = useState<'rules' | 'resources'>(initial.rulesTab ?? 'rules');
-  const [settingsSection, setSettingsSection] = useState({ key: initial.settingsSection ?? 'general' as SettingsSection });
+  // Remember the selected section across pages. A local tab click must not
+  // invalidate the app and every control in the long settings form.
+  const settingsNav = useRef<SettingsNavigation>({ key: initial.settingsSection ?? 'general' });
+  const requestSettings = useCallback((key: SettingsSection) => {
+    settingsNav.current.key = key;
+    settingsNav.current.open?.(key);
+  }, []);
   const [logTab, setLogTab] = useState<LogTab>(initial.logTab ?? 'conn');
   const [dnsTab, setDnsTab] = useState<DnsTab>(initial.dnsTab ?? 'recent');
   const [connTab, setConnTab] = useState<ConnTab>('active');
@@ -89,13 +95,13 @@ export default function App() {
       const next = parseRouteHash();
       setPage(next.page);
       if (next.rulesTab) setRulesTab(next.rulesTab);
-      if (next.settingsSection) setSettingsSection({ key: next.settingsSection });
+      if (next.settingsSection) requestSettings(next.settingsSection);
       if (next.logTab) setLogTab(next.logTab);
       if (next.dnsTab) setDnsTab(next.dnsTab);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, []);
+  }, [setPage, requestSettings]);
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
@@ -172,7 +178,7 @@ export default function App() {
                 c={c}
                 ratesShown={!sidebar.collapsed}
                 onSettings={() => {
-                  setSettingsSection({ key: 'kernel' });
+                  requestSettings('kernel');
                   go('settings');
                 }}
               />
@@ -222,8 +228,7 @@ export default function App() {
                     onMotion={setMotion}
                     locate={orbitOrigin.enabled}
                     onLocate={orbitOrigin.toggle}
-                    section={settingsSection}
-                    onSection={(key) => setSettingsSection({ key })}
+                    navigation={settingsNav}
                   />
                 )}
                 </ErrorBoundary>
@@ -238,9 +243,8 @@ export default function App() {
         <UpdateNotices
           u={updates}
           onOpen={() => {
-            setSettingsSection({ key: 'updates' });
+            requestSettings('updates');
             go('settings');
-            requestAnimationFrame(() => document.querySelector('.software-update-card')?.scrollIntoView({ block: 'nearest' }));
           }}
         />
       </ToastHost>

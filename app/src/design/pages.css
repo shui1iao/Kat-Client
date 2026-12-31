@@ -2182,9 +2182,6 @@
   scrollbar-width: thin;
 }
 
-.cfg-outline .seg {
-  max-width: none;
-}
 .cfg-outline .seg > button { padding-inline: 11px; }
 .cfg-outline .seg-ink .ic { color: inherit; }
 .cfg-outline .num { font-size: var(--fs-meta); }

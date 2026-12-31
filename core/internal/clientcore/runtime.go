@@ -104,6 +104,7 @@ type Host struct {
 	probes                   map[string]kernel.ProbeResult
 	history                  history
 	speed                    speedHistory
+	recentMemory             recentMemory
 	speedTicker              *time.Ticker
 	cancel                   context.CancelFunc
 	done                     chan struct{}
@@ -863,7 +864,9 @@ func (h *Host) startLocked() *Error {
 	h.resetManualLocked()
 	h.history.resetBaseline()
 	h.speed.resetBaseline()
-	h.sampleSpeedLocked(time.Now())
+	now := time.Now()
+	h.sampleSpeedLocked(now)
+	h.recentMemory.sample(now)
 	h.speedTicker.Reset(speedInterval)
 	h.sampleMemoryLocked(time.Now())
 	h.state = "running"
@@ -926,6 +929,7 @@ func (h *Host) stopWithDrainLocked(drain time.Duration, allowTimeout bool) *Erro
 	h.sampleLocked(now)
 	_ = h.saveHistory()
 	h.server = nil
+	h.recentMemory = recentMemory{}
 	h.speed.resetBaseline()
 	if h.speed.dirty {
 		_ = h.saveSpeedHistory(false)

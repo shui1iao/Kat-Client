@@ -84,6 +84,13 @@ bytes/second. Coarse samples cover only measured parts of 30-second buckets;
 a partial bucket can change on the next read. Never infer an interval for a
 legacy sample without `from`, or interpolate across offline gaps.
 
+`status.memory_recent` optionally contains the last 31 working-set samples from
+this running instance, oldest first, on the same two-second timer. Each entry
+has `at` (Unix milliseconds) and `bytes` (null on measurement failure). The
+in-memory buffer is not persisted. Sleep gaps are not filled; the graph breaks
+at missing samples and time gaps. Stopped cores return an empty array. The
+field may be absent on older cores or when a response exceeds the frame budget.
+
 ## Trusted native host / Windows egress
 
 The public WebView bridge rejects private `network.egress.*`, `network.tun.*`

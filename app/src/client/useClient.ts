@@ -4,7 +4,7 @@ import {handleTrayAction,selectGroupMember,traySnapshot,tunControl,type TrayAPI}
 import {probeInterruption} from './policyProbe';
 import { PolicyIndex } from './policyIndex';
 import {connectionRates,withConnectionSnapshot} from './presentation';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { watchNetworkEvents } from './networkEvents';
@@ -18,7 +18,7 @@ import { updatePreferences } from './daily';
 import { DocumentSession, sameVersion, type Commit } from './session';
 import { createSniffWrites, patchSniff } from './sniff';
 import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
-import { ReadLane, RATE_BEAT_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
+import { ReadLane, RATE_BEAT_MS, MEMORY_WINDOW_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
 export { RATE_BEAT_MS };
 type Sample = SpeedSample;
 const MAIN_WINDOW_HIDDEN_EVENT = 'main-window-hidden';
@@ -42,8 +42,7 @@ function mainWindowHidden(): boolean {
 export const HIDDEN_POLL_MS = 10000;
 /** Independent ~2 s cadence for runtime.memory_bytes display (with 200 ms jitter tolerance for the 2 s poll). */
 export const MEMORY_DISPLAY_INTERVAL_MS = 1800;
-export const MEMORY_WINDOW_MS = 60_000;
-export interface MemorySample { at: number; bytes: number }
+interface MemorySample { at: number; bytes: number }
 /** A pending traffic read may outlive the visible beat that requested it. */
 export function currentMemoryRead(read: { at: number; epoch: number }, now: number, epoch: number) {
   return read.epoch === epoch && read.at <= now && now - read.at <= RATE_BEAT_MS;
@@ -165,8 +164,8 @@ export function useClient(connectionsVisible = false) {
   const [connectionError, setConnectionError] = useState('');
   const lastConnections = useRef<Parameters<typeof connectionRates>[0]>(null);
   const showConnections = useRef(connectionsVisible);
-  showConnections.current = connectionsVisible;
   const [closedReady, setClosedReady] = useState(false);
+  const awaitingClosed = useRef(connectionsVisible);
   const [checkingConnections, setCheckingConnections] = useState(false);
   const [networkStale, setNetworkStale] = useState(false);
   const [rateStale, setRateStale] = useState(false);
@@ -233,7 +232,10 @@ export function useClient(connectionsVisible = false) {
   const statusAt = useRef<number | null>(Date.now()), networkAt = useRef<number | null>(Date.now());
   const memoryEpoch = useRef(0);
   const [memoryAt, setMemoryAt] = useState(Date.now);
-  const [memorySamples, setMemorySamples] = useState<MemorySample[]>([]);
+  // The core owns history across visibility changes. Keep its last graph while
+  // waiting for a wake read, independently of the live status/traffic fences.
+  const [recentMemory, setRecentMemory] = useState<CoreStatus['memory_recent']>();
+  const [memorySamples, setMemorySamples] = useState<MemorySample[]>([]); // legacy cores
   const memoryDisplay = useRef<MemoryDisplayState>({ value: null, at: 0, pid: null });
   const reconciliation = useRef<Promise<void> | null>(null);
   const active = (life: number) => mounted.current && lifetime.current === life;
@@ -325,7 +327,9 @@ export function useClient(connectionsVisible = false) {
     connectionsRef.current = list;
     canClose.current = true;
     setConnectionSnapshot(list);
-    setClosedReady(full);
+    const complete = full && showConnections.current;
+    if (complete) awaitingClosed.current = false;
+    setClosedReady(complete);
     setConnectionError('');
     setCheckingConnections(false);
     return withConnectionSnapshot(status, list);
@@ -344,13 +348,29 @@ export function useClient(connectionsVisible = false) {
         const now = Date.now();
         if (expired(at, now)) throw Error('CORE_TIMEOUT');
         if (!active(life) || !listReads.current.accept(request)) return;
+        // The IPC handler samples under a lock but aggregates outside it.
+        // Later request IDs can therefore carry an earlier source timestamp.
+        const latest = pendingList.current?.list.sampled_at ?? connectionsRef.current?.sampled_at;
+        if (list.sampled_at != null && latest != null && !expired(latest, now) &&
+            lastConnections.current && list.sampled_at < latest) return;
         const snapshot = { at, list, full: limit > 1 };
         const current = statusRef.current;
-        if (!lastConnections.current && current?.runtime.state === 'running' && !mainWindowHidden() &&
+        const firstFull = snapshot.full && showConnections.current && awaitingClosed.current;
+        if (current?.runtime.state === 'running' && !mainWindowHidden() &&
             statusAt.current !== null && !expired(statusAt.current, now)) {
-          pendingList.current = null;
-          commitStatus(applyList(current, snapshot));
-          return;
+          const live = connectionsRef.current;
+          if (!lastConnections.current || (firstFull && (!live || live.connection_instance !== list.connection_instance))) {
+            pendingList.current = null;
+            commitStatus(applyList(current, snapshot));
+            return;
+          }
+          // On page entry publish the complete closed tab immediately, without
+          // changing the active rate baseline, close permission or its expiry.
+          if (firstFull && live && live.connection_instance === list.connection_instance) {
+            awaitingClosed.current = false;
+            setConnectionSnapshot({ ...live, closed: list.closed });
+            setClosedReady(true);
+          }
         }
         pendingList.current = snapshot;
         // Do not use the previous instance's capability before publication.
@@ -365,8 +385,8 @@ export function useClient(connectionsVisible = false) {
         const current = statusRef.current;
         if (current) commitStatus({ ...current, connections: { active: null, items: [] } });
       }
-    }, refreshingSince.current === null ? undefined : () => {
-      if (active(owner) && refreshingSince.current !== null) readConnections();
+    }, refreshingSince.current === null && !awaitingClosed.current ? undefined : () => {
+      if (active(owner) && (refreshingSince.current !== null || awaitingClosed.current)) readConnections();
     });
   }
   async function closeConnections(target: { connection_instance: string; ids: number[] }) {
@@ -383,6 +403,7 @@ export function useClient(connectionsVisible = false) {
     listReads.current.invalidate();
     pendingList.current = null;
     canClose.current = false;
+    refreshingSince.current = Date.now();
     setCheckingConnections(true);
     readConnections();
   }
@@ -418,7 +439,14 @@ export function useClient(connectionsVisible = false) {
         resetRates(request, reconnected && running && !!connectionsRef.current);
         if (running) beginListRefresh(at);
       }
+      // Optional history may be omitted by the frame budget. Carry it only
+      // within the same running instance, never across a restart or downgrade.
       const held = fresh ? null : previous;
+      if (running && !s.memory_recent && held?.memory_recent) {
+        s = { ...s, memory_recent: held.memory_recent };
+      }
+      setRecentMemory(running ? s.memory_recent : undefined);
+      if (running && s.memory_recent !== undefined) setMemoryAt(Date.now());
       if (fresh) memoryDisplay.current = { value: null, at: 0, pid: null };
       commitStatus(running ? {
         ...s, connections: held?.connections ?? s.connections,
@@ -502,7 +530,7 @@ export function useClient(connectionsVisible = false) {
       });
       // Sample only a newly accepted reading, never the held display value or a traffic sample.
       const { value } = memoryDisplay.current;
-      if (freshMemory && value !== null && previousMemory !== memoryDisplay.current) {
+      if (next.memory_recent === undefined && freshMemory && value !== null && previousMemory !== memoryDisplay.current) {
         setMemorySamples(old => {
           const history = old.length && old[old.length - 1].at >= now ? [] : old.filter(p => now - p.at <= MEMORY_WINDOW_MS);
           return [...history, { at: now, bytes: value }];
@@ -630,6 +658,17 @@ export function useClient(connectionsVisible = false) {
     scheduleBurst();
     let lastPoll = 0;
     let resumePending = true;
+    const pollStatus = (hidden: boolean, force: boolean) => {
+      const epoch = memoryEpoch.current;
+      void statusReads.current.poll(async () => {
+        await readStatus(!hidden);
+        if (!live || !coreReachable.current) return;
+        if (doc.uncertain) void reconcileAccepted().catch(() => { /* retry on next poll */ });
+        else if (doc.saved === null && !jobs.current.has('connect')) void connect();
+      }, force ? () => {
+        if (live && !mainWindowHidden() && epoch === memoryEpoch.current) pollStatus(false, true);
+      } : undefined).catch(() => { /* status owns failure projection */ });
+    };
     const poll = (force = false) => {
       if (!live) return;
       const hidden = mainWindowHidden();
@@ -637,14 +676,7 @@ export function useClient(connectionsVisible = false) {
       if (!force && hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
       lastPoll = Date.now();
       void networkReads.current.poll(refreshNetwork).catch(() => {});
-      void statusReads.current.poll(async () => {
-        await readStatus(!hidden);
-        if (!live || !coreReachable.current) return;
-        if (doc.uncertain) void reconcileAccepted().catch(() => { /* retry on next poll */ });
-        else if (doc.saved === null && !jobs.current.has('connect')) void connect();
-      }, force ? () => {
-        if (live && !mainWindowHidden() && statusResumeAt.current !== null) poll(true);
-      } : undefined).catch(() => { /* status owns failure projection */ });
+      pollStatus(hidden, force);
       readConnections();
       if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
     };
@@ -673,10 +705,14 @@ export function useClient(connectionsVisible = false) {
       if (!resumePending) return;
       resumePending = false;
       const now = Date.now();
+      // Fence even a short hide. In-flight reads can otherwise publish an old
+      // memory series before the forced read has a free slot.
+      const fence = statusReads.current.invalidate();
+      rateApplied.current = fence;
       if (statusAt.current !== null && expired(statusAt.current, now)) {
         // A long-hidden window has no fresh authority. Wait for the forced
         // status read before declaring an outage, with the normal expiry bound.
-        unavailable('', statusReads.current.invalidate());
+        unavailable('', fence);
         statusResumeAt.current = now;
         beginListRefresh(now);
       }
@@ -716,9 +752,16 @@ export function useClient(connectionsVisible = false) {
       document.removeEventListener('visibilitychange', shown);
     };
   }, []);
-  useEffect(() => {
-    if (connectionsVisible && hasHost()) readConnections();
-    else setClosedReady(false);
+  useLayoutEffect(() => {
+    showConnections.current = connectionsVisible;
+    awaitingClosed.current = connectionsVisible;
+    setClosedReady(false);
+    if (!connectionsVisible || !hasHost()) return;
+    // A prior visit's delayed or staged full reply cannot complete this visit.
+    // Keep the published active snapshot and its original expiry/permissions.
+    listReads.current.invalidate();
+    pendingList.current = null;
+    readConnections();
   }, [connectionsVisible]);
   useEffect(()=> {
     if (!hasHost()) return;
@@ -1211,6 +1254,6 @@ export function useClient(connectionsVisible = false) {
     disabled: !hasHost() || busy.has('workspace'),
     onClick: () => void run('workspace', () => host<{ opened: boolean }>('workspace_open')),
   };
-  return { workspaceAction, memorySamples, memoryAt, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
+  return { workspaceAction, recentMemory, memorySamples, memoryAt, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

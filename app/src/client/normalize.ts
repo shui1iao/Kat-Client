@@ -1,7 +1,7 @@
 import type {
   ConnLogsReply, ConnectionsReply, CoreStatus, DesktopPreferences, DesktopSettingsReply,
   DiagnosticReply, NetworkDiagnosticReply, DNSLogsReply, DNSQueryReply, KernelLogEntry, KernelLogsReply,
-  LogEntry, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState, UpdateTask,
+  LogEntry, MemoryReading, NetworkStatus, ResourceReadReply, ResourcesReply, SpeedHistoryReply, SpeedSample, SubscriptionPreview, UpdateProposal, UpdateRow, UpdateState, UpdateTask,
 } from './types';
 
 // Go encodes an empty nil slice as JSON `null`, and a missing optional field as
@@ -41,6 +41,23 @@ function normalizeLocal(raw: unknown): CoreStatus['local'] | undefined {
   };
 }
 
+// Only the core's bounded, ordered working-set readings belong to this strip.
+// A missed read keeps its slot. An omitted field means a legacy status reply.
+function recentMemory(raw: unknown): MemoryReading[] {
+  const out: MemoryReading[] = [];
+  if (!Array.isArray(raw)) return out;
+  let gap = false;
+  for (const p of raw.slice(-31)) {
+    if (!isObj(p) || !Number.isSafeInteger(p.at) || p.at <= (out.at(-1)?.at ?? 0)) {
+      gap = out.length > 0;
+      continue;
+    }
+    out.push({ at: p.at, bytes: Number.isSafeInteger(p.bytes) && p.bytes >= 0 ? p.bytes : null, ...(gap ? { gap } : {}) });
+    gap = false;
+  }
+  return out;
+}
+
 export function normalizeStatus(raw: unknown): CoreStatus {
   if (!isObj(raw) || !isObj(raw.runtime) || typeof raw.runtime.state !== 'string') throw new InvalidReplyError('运行状态');
   const s = raw as CoreStatus;
@@ -52,6 +69,7 @@ export function normalizeStatus(raw: unknown): CoreStatus {
   const rounds = isObj(s.probe_group_rounds) ? s.probe_group_rounds : undefined;
   return {
     ...s,
+    ...(Object.hasOwn(s, 'memory_recent') ? { memory_recent: recentMemory(s.memory_recent) } : {}),
     local: normalizeLocal(s.local),
     probe_round: isObj(s.probe_round) ? { ...s.probe_round, names: strList(s.probe_round.names) } : (s.probe_round === undefined ? undefined : null),
     probe_group_rounds: rounds && Object.fromEntries(Object.entries(rounds).filter(([, r]) => isObj(r)).map(([k, r]) => [k, { ...r, names: strList(r.names) }])),

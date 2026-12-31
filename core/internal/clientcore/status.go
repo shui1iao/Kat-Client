@@ -85,6 +85,7 @@ func (h *Host) Status() any {
 	if h.starting.Load() {
 		if snap := h.fastSnap.Load(); snap != nil {
 			return map[string]any{
+				"memory_recent":       []recentMemoryPoint{},
 				"probe_round":         nil,
 				"probe_group_rounds":  map[string]any{},
 				"probe_round_result":  nil,
@@ -434,5 +435,5 @@ func (h *Host) statusLocked() any {
 		"hourly": todayHourly, "domains": runtimeDomains, "daily": view.Daily,
 		"groups": trafficGroups, "rules": trafficRules, "rule_targets": policyHits, "rules_since": rulesSince,
 	}
-	return map[string]any{"probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": maps.Clone(h.groupProbeOutcomes), "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": traffic, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": localStatusMap(h.doc.client.AllowLAN, h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.MixedPort, h.server != nil && h.localReady)}
+	return map[string]any{"memory_recent": h.recentMemory.snapshot(), "probe_round": progress, "probe_group_rounds": groupProgress, "probe_round_result": h.allProbeOutcome, "probe_group_results": maps.Clone(h.groupProbeOutcomes), "runtime": map[string]any{"state": h.state, "core_version": kernel.Version, "uptime_ms": uptime, "pid": pid, "memory_bytes": memory, "memory_breakdown": memoryBreakdown}, "mode": h.doc.client.Mode, "groups": groups, "nodes": nodes, "traffic": traffic, "connections": map[string]any{"active": active, "items": items, "total": total, "tcp": tcp, "udp": udp}, "providers": providers, "local": localStatusMap(h.doc.client.AllowLAN, h.doc.client.HTTPPort, h.doc.client.SOCKSPort, h.doc.client.MixedPort, h.server != nil && h.localReady)}
 }

@@ -4,32 +4,36 @@ import { Menu } from './Menu';
 import { IconButton, MenuItem } from './ui';
 import { tip } from './Tooltip';
 import { showBytes, showRate } from '../client/display';
-import { MEMORY_WINDOW_MS, RATE_BEAT_MS, type Client, type MemorySample } from '../client/useClient';
+import type { Client } from '../client/useClient';
+import { memoryPlot } from '../client/realtime';
 
 // Relative core memory trend. Keep time gaps visible and avoid magnifying tiny fluctuations.
-const MemoryCurve = memo(function MemoryCurve({ samples, now }: { samples: MemorySample[]; now: number }) {
-  const points = samples.filter(p => p.at <= now && now - p.at <= MEMORY_WINDOW_MS);
+const MemoryCurve = memo(function MemoryCurve({ recent, samples, now, running }: {
+  recent: Client['recentMemory']; samples: Client['memorySamples']; now: number; running: boolean;
+}) {
+  const points = memoryPlot(recent, samples, now);
   const values = points.map(p => p.bytes);
   const low = values.length ? Math.min(...values) : 0;
   const high = values.length ? Math.max(...values) : 0;
   const span = Math.max(high - low, 4 * 1024 * 1024, high * 0.08);
   const center = Math.max(span / 2, (low + high) / 2);
-  const x = (at: number) => 151 - 148 * (now - at) / MEMORY_WINDOW_MS;
   const y = (bytes: number) => 16 - 23 * (bytes - center) / span;
   const gradient = useId();
   let path = '', area = '';
   // Close each continuous run separately so missing samples leave the fill empty too.
   for (let i = 0; i < points.length;) {
-    const start = x(points[i].at).toFixed(2);
+    const start = points[i].x.toFixed(2);
     let run = `M${start} ${y(points[i].bytes).toFixed(2)}h0`;
-    for (i++; i < points.length && points[i].at - points[i - 1].at <= RATE_BEAT_MS * 1.5; i++) {
-      run += `L${x(points[i].at).toFixed(2)} ${y(points[i].bytes).toFixed(2)}`;
+    for (i++; i < points.length && !points[i].gap; i++) {
+      run += `L${points[i].x.toFixed(2)} ${y(points[i].bytes).toFixed(2)}`;
     }
     path += run;
     area += `${run}V32H${start}Z`;
   }
   const last = points.at(-1);
-  const label = '内核内存 · 最近 1 分钟' + (last ? ` · ${showBytes(low)} – ${showBytes(high)}` : ' · 暂无数据');
+  const range = recent === undefined ? '最近 1 分钟' : '最近 1 分钟运行采样';
+  const label = `内核内存 · ${range}` + (last ? ` · ${showBytes(low)} – ${showBytes(high)}` : ' · 暂无数据')
+    + (last && !running ? ' · 上次记录' : points.some(p => p.gap) ? ' · 断开处无采样' : '');
   return (
     <div className="ss-memory" {...tip(label)}>
       <svg width="100%" height="100%" viewBox="0 0 154 32" preserveAspectRatio="none" role="img" aria-label={label}>
@@ -41,7 +45,7 @@ const MemoryCurve = memo(function MemoryCurve({ samples, now }: { samples: Memor
         </defs>
         <path d={area} fill={`url(#${gradient})`} />
         <path d={path} stroke="currentColor" fill="none" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        {last?.at === now && <circle cx={x(last.at)} cy={y(last.bytes)} r="2.5" fill="currentColor" />}
+        {running && last?.live && <circle cx={last.x} cy={y(last.bytes)} r="2.5" fill="currentColor" />}
       </svg>
     </div>
   );
@@ -84,7 +88,7 @@ export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }
           <dd>{metric(running ? showRate(s?.traffic.up_rate) : '—')}</dd>
         </dl>
       )}
-      {ratesShown && <MemoryCurve now={c.memoryAt} samples={c.memorySamples ?? []} />}
+      {ratesShown && <MemoryCurve now={c.memoryAt} recent={c.recentMemory} samples={c.memorySamples ?? []} running={running} />}
       <div className="ss-line">
         <Menu
           label="内核"

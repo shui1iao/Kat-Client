@@ -483,7 +483,9 @@ func (h *Host) sampleLoop(ctx context.Context) {
 			h.mu.Lock()
 			// A tick already received before Stop may have waited behind a restart.
 			if h.server != nil && tick.After(h.speed.lastTime) {
-				h.sampleSpeedLocked(time.Now())
+				now := time.Now()
+				h.sampleSpeedLocked(now)
+				h.recentMemory.sample(now)
 			}
 			if h.speed.dirty {
 				_ = h.saveSpeedHistory(false)

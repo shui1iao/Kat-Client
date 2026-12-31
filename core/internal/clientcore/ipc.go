@@ -27,8 +27,8 @@ type Response struct {
 }
 
 // encodeReply owns its response. statusLocked builds fresh group/member maps
-// for each request, so an oversized snapshot can drop only the optional usage
-// counters without touching running state or another reader's snapshot.
+// for each request. Omit optional memory history first, then fall back to
+// the original usage-counter limit without changing any running state.
 func encodeReply(method string, r Response, limit int) ([]byte, error) {
 	b, err := json.Marshal(r)
 	if err != nil || len(b) <= limit || !r.OK {
@@ -40,6 +40,13 @@ func encodeReply(method string, r Response, limit int) ([]byte, error) {
 		return b, nil
 	}
 	status, _ := r.Result.(map[string]any)
+	if _, ok := status["memory_recent"]; ok {
+		delete(status, "memory_recent")
+		b, err = json.Marshal(r)
+		if err != nil || len(b) <= limit {
+			return b, err
+		}
+	}
 	groups, _ := status["groups"].([]any)
 	removed := false
 	for _, rawGroup := range groups {

@@ -35,6 +35,27 @@ export class ReadLane {
 }
 
 export const RATE_BEAT_MS = 2000;
+export const MEMORY_WINDOW_MS = 60_000;
+
+// The native series advances only on real sampler ticks. Keep the wall-clock
+// timestamps for breaks and freshness, never interpolate across sleep. Older
+// cores supply no series: their visible samples still use elapsed wall time.
+export function memoryPlot(recent: CoreStatus['memory_recent'], legacy: readonly { at: number; bytes: number }[], now: number) {
+  const ticks = Array.isArray(recent);
+  const rows = ticks ? recent : legacy;
+  const points: { x: number; bytes: number; gap: boolean; live: boolean }[] = [];
+  let previous = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const { at, bytes } = rows[i];
+    const age = ticks ? (rows.length - 1 - i) * RATE_BEAT_MS : now - at;
+    if (bytes === null || at > now || age > MEMORY_WINDOW_MS) continue;
+    const gap = previous >= 0 && (recent?.[i]?.gap === true || i !== previous + 1 || at - rows[previous].at > RATE_BEAT_MS * 1.5);
+    points.push({ x: 151 - 148 * age / MEMORY_WINDOW_MS, bytes, gap, live: age === 0 && now - at <= RATE_BEAT_MS * 1.5 });
+    previous = i;
+  }
+  return points;
+}
+
 export function expired(at: number, now: number) {
   return !Number.isFinite(at) || now < at || now - at >= 3 * RATE_BEAT_MS;
 }

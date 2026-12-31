@@ -152,6 +152,9 @@
 
 /* ---------- Sidebar ---------- */
 .sidebar {
+  /* Only the top controls and navigation grow; the status strip keeps its scale. */
+  --control-row: 32px;
+  --control-gap: calc(var(--side-gap) + 1px);
   position: absolute;
   left: 0;
   top: 0;
@@ -220,19 +223,19 @@
 .mode-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--side-gap);
+  gap: var(--control-gap);
   flex: none;
   margin-bottom: 14px;
 }
 
-.mode-control > .seg { height: var(--side-row); }
+.mode-control > .seg { height: var(--control-row); }
 .mode-control .seg-fill::after { inset: 0; border-radius: var(--r-ctl); }
 
 /* One row in every mode: a link to the rules, the global group, or a plain statement. */
 .mode-to,
 .mode-control > .kat-select {
   width: 100%;
-  height: var(--side-row);
+  height: var(--control-row);
   padding: 0 11px;
   border-radius: var(--r-ctl);
   display: flex;
@@ -251,7 +254,7 @@
 .net-toggles {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--side-gap);
+  gap: var(--control-gap);
   flex: none;
   margin-bottom: 16px;
 }
@@ -259,7 +262,7 @@
 .net-switch {
   position: relative;
   width: 100%;
-  height: var(--side-row);
+  height: var(--control-row);
   padding: 0 8px 0 11px;
   border-radius: var(--r-ctl);
   display: flex;
@@ -302,7 +305,7 @@
 
 .side-rail-controls {
   display: grid;
-  gap: var(--side-gap);
+  gap: var(--control-gap);
   flex: none;
   margin-bottom: 8px;
 }
@@ -312,7 +315,7 @@
 /* The dot still indicates actual capture state in the folded rail. */
 .rail-btn {
   position: relative;
-  height: var(--side-row);
+  height: var(--control-row);
   border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
@@ -373,7 +376,7 @@
   display: flex;
   align-items: center;
   gap: 11px;
-  height: var(--side-row);
+  height: var(--control-row);
   padding: 0 11px 0 10px;
   font-size: var(--fs-title);
   border-radius: var(--r-ctl);
@@ -383,7 +386,7 @@
 }
 
 /* Add space only between sibling rows, never to the heading's own 8px inset. */
-.navcard + .navcard { margin-top: var(--side-gap); }
+.navcard + .navcard { margin-top: var(--control-gap); }
 .navcard:hover { background: var(--hover); color: var(--text); }
 
 /* The selection itself is the gliding pane underneath. */
@@ -535,12 +538,18 @@
 .sidebar-collapsed .ss-core { display: none; }
 .sidebar-collapsed .ss-line { justify-content: center; }
 
-/* Use one density per window, keeping a real gap even at the minimum height. */
+/* Keep the final navigation item visible as vertical space shrinks. */
+@media (max-height: 789px) {
+  .sidebar { --control-row: 31px; }
+}
 @media (max-height: 780px) {
   .sidebar { --side-row: 29px; }
   .side-top { margin-bottom: 15px; }
   .mode-control, .net-toggles { margin-bottom: 12px; }
   .nav-list { --nav-section-gap: 9px; }
+}
+@media (max-height: 765px) {
+  .sidebar { --control-row: calc(var(--side-row) + 1px); }
 }
 @media (max-height: 750px) {
   .sidebar { --side-row: 28px; --side-gap: 3px; }
@@ -549,6 +558,9 @@
 @media (max-height: 720px) {
   .sidebar { --side-row: 27px; }
   .nav-list { --nav-section-gap: 7px; }
+}
+@media (max-height: 704px) {
+  .sidebar { --control-row: var(--side-row); }
 }
 @media (max-height: 698px) {
   .sidebar { --side-row: 26px; --side-gap: 2px; }
@@ -668,7 +680,8 @@
   white-space: nowrap;
 }
 .page-bar > :empty { display: none; }
-.pb-tabs > .seg { height: 32px; max-width: none; }
+.pb-tabs > .seg,
+.cfg-outline > .seg { height: 32px; max-width: none; }
 .pb-tabs > .seg > button { min-width: 72px; }
 
 /* Search takes what is left, within reason; the tools keep their size. */

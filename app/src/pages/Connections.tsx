@@ -85,7 +85,8 @@ export function Connections({
   const hoverFrozen = !paused && tab === 'active' && !!frozen;
   const data = (paused || hoverFrozen) && frozen ? frozen.data : live;
   const active = data?.active ?? [];
-  const loadingClosed = running && (c.closedReady === false || !!frozen?.awaitingClosed);
+  const loadingClosed = (running || !!live || c.checkingConnections || c.coreUnreachable) &&
+    (c.closedReady === false || !!frozen?.awaitingClosed);
   const closed = loadingClosed ? [] : data?.closed ?? [];
   const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
   const closeReply = readOnly ? null : data;
