@@ -124,8 +124,9 @@ func (h *Host) startProbeBatch(ctx context.Context, groupName, overrideURL strin
 		url = overrideURL
 	} else if groupName != "" {
 		for _, g := range s.CurrentConfig().Groups {
-			if g.Name == groupName && g.Probe != nil && g.Probe.URL != "" {
-				url = g.Probe.URL
+			if g.Name == groupName {
+				url = groupProbeScope(g, url).URL
+				break
 			}
 		}
 	}
@@ -163,11 +164,7 @@ func (h *Host) startProbeBatch(ctx context.Context, groupName, overrideURL strin
 		h.mu.Lock()
 		if epoch.Err() == nil && h.server == s && h.manualCtx == epoch && s.GenerationID() == round.generation {
 			if roundCtx.Err() == nil {
-				for _, r := range results {
-					if !r.At.IsZero() && !r.At.Before(h.probes[r.Name].At) {
-						h.probes[r.Name] = r
-					}
-				}
+				h.storeProbeResultsLocked(round.generation, results)
 			}
 			if groupName == "" {
 				h.allProbeOutcome = &outcome

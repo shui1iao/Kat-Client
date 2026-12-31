@@ -639,12 +639,12 @@
 :root[data-theme="dark"] .theme-key > :first-child { display: none; }
 .theme-key .ic { color: inherit; }
 
-:is(.winbtns button, .theme-key):hover:not(:disabled) {
+:is(.winbtns[data-pointer] button, .theme-key):hover:not(:disabled) {
   background: var(--press);
   color: var(--text);
 }
 
-.winbtns button.close:hover:not(:disabled) {
+.winbtns[data-pointer] button.close:hover:not(:disabled) {
   background: #E81123;
   color: #FFFFFF;
 }

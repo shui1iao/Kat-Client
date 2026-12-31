@@ -135,7 +135,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
             empty ? (
               <button type="button" className="btn primary" onClick={onSubscriptions}><Icon name="plus" size={16} />添加订阅</button>
             ) : (
-              <button type="button" className="btn primary" disabled={connecting || !s || c.coreUnreachable || !c.network} onClick={() => void c.intercept('proxy', true)}>
+              <button type="button" className="btn primary" disabled={connecting || c.checkingNetwork || !s || c.coreUnreachable || !c.network} onClick={() => void c.intercept('proxy', true)}>
                 <Icon name="power" size={16} />{connecting ? '正在连接' : '连接'}
               </button>
             )

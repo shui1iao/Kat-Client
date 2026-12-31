@@ -9,7 +9,10 @@ impl NetworkController {
  pub async fn tun_set(&self,enabled:bool)->Result<NetworkStatus>{let _lock=self.operation.lock().await;self.tun_attempt.fetch_add(1,Ordering::SeqCst);let result=self.tun_set_unlocked(enabled).await;if let Err(e)=&result{if e.code!="RECOVERY_PENDING"{self.tun_failure(if enabled{Phase::ExplicitEnable}else{Phase::ExplicitDisable},e,if enabled{Stage::EnablePrepare}else{Stage::Cleanup});}}result}
  async fn tun_set_unlocked(&self,enabled:bool)->Result<NetworkStatus>{
   self.ensure_core_mutation_settled().await?;
-  if !enabled&&!self.desired_tun.load(Ordering::SeqCst)&&!self.tun_engaged.load(Ordering::SeqCst)&&!self.core.as_ref().is_some_and(|c|c.elevated()){return self.status_unlocked().await;}
+  if !enabled&&!self.desired_tun.load(Ordering::SeqCst)&&!self.tun_engaged.load(Ordering::SeqCst)&&!self.core.as_ref().is_some_and(|c|c.elevated()){
+   self.clear_withdrawn_authorization();
+   return self.status_unlocked().await;
+  }
   if enabled && !self.before_tun_enable_unlocked().await? {return self.status_unlocked().await;}
   self.tun_fallback_ready.store(false,Ordering::SeqCst);
   // Repeating OFF during its own cleanup keeps the later proxy choice.
@@ -76,7 +79,8 @@ impl NetworkController {
   }
  }
  fn arm_failure_guard(&self,guard:Result<super::proxy::FallbackGuard>){
-  if !self.proxy_declined.load(Ordering::SeqCst){
+  // A failed handoff must never turn a TUN-only session into a new proxy takeover.
+  if !self.proxy_declined.load(Ordering::SeqCst)&&!self.restoring_tun_only_update(){
    self.base_recovery.lock().unwrap().get_or_insert(BaseRecovery{guard,remaining:1,error:None});
   }
  }

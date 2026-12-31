@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { editDocument, formatDocument, parseDocument } from '../src/client/document.ts';
-import { readDocument } from '../src/client/document.ts';
+import { DocumentFieldError, editDocument, formatDocument, parseDocument, readDocument } from '../src/client/document.ts';
 import { DocumentSession } from '../src/client/session.ts';
 const text = '  {"schema_version":1,"client":{"mode":"rule"},"kernel":{"outbounds":[{"name":"A","type":"socks5","server":"127.0.0.1","port":1234,"extra":9007199254740993}],"providers":[{"name":"provider","type":"file","path":"/loopback"}],"routing":{"rules":[{"and":[{"domain":"test.invalid"}],"action":"direct"}]},"limits": { "connections": 12 }}}\n';
 test('mode patch preserves all other text byte for byte', () => {
@@ -45,7 +44,7 @@ test('streaming readDocument enforces 64-depth and duplicate key line numbers in
   assert.throws(() => readDocument('{\n  "\\u0061": 1,\n  "a": 2\n}'), /JSON 重复键: a \(line 3\)/);
 });
 
-import { extractCoreJSON, formatCoreJSON } from '../src/client/configProjection.ts';
+import { extractCoreJSON, formatCoreJSON, parseCoreJSON } from '../src/client/configProjection.ts';
 import { errorText, subscriptionFailureText } from '../src/lib/errors.ts';
 const reply = (text: string) => ({text,path:'client.json'});
 const makeEditor = (base = text) => {
@@ -53,6 +52,48 @@ const makeEditor = (base = text) => {
   s.load(reply(base));
   return s;
 };
+test('invalid projected structures remain editable and never reach validate or apply', async () => {
+  let calls = 0;
+  const s = new DocumentSession({validate: async () => { calls++; }, apply: async t => { calls++; return reply(t); }});
+  s.load(reply(text));
+  const badCount = {length: {}};
+  const badNumber = {toString: {}, valueOf: false};
+  const drafts: {kernel?: object; client?: object}[] = [
+    ...[badCount, 'invalid', null, [null], [{name:{}}]].map(rule_sets => ({kernel:{rule_sets}})),
+    {kernel:{groups:badCount}}, {kernel:{outbounds:badCount}}, {kernel:{routing:{rules:badCount}}},
+    {kernel:{routing:{rules:[{or:[{and:[null]}]}]}}}, {kernel:{routing:{rules:[{outbound:{}}]}}},
+    {kernel:{dns:{servers:badCount}}}, {kernel:{dns:{cache_entries:badNumber}}},
+    {kernel:{log:{level:{}}}}, ...['http_port','socks_port','mixed_port'].map(key => ({client:{[key]:badNumber}})),
+  ];
+  for (const patch of drafts) {
+    const raw = JSON.stringify({client:{mode:'rule', ...patch.client}, kernel:patch.kernel ?? {}});
+    assert.throws(() => parseCoreJSON(raw), e => e instanceof DocumentFieldError && /^(kernel|client)\./.test(e.field));
+    s.setCoreDraft(raw);
+    await assert.rejects(s.save(), /格式无效/);
+    assert.equal(s.coreDraft, raw);
+    assert.equal(s.saved, text);
+    s.cancel();
+    assert.equal(s.coreDraft, null);
+  }
+  assert.equal(calls, 0);
+  s.setCoreDraft(extractCoreJSON(text, 'json').replace('"rule"', '"direct"'));
+  await s.save();
+  assert.equal(calls, 2);
+  assert.match(s.saved!, /9007199254740993/);
+});
+test('a projected rule set keeps ownership, metadata and unrounded tokens', async () => {
+  const resource = '{"name":"ads","path":"ads.txt","format":"domain","extension":9007199254740997}';
+  const src = text.replace('"kernel":{', `"subscriptions":[{"id":"one","snapshot":{"rule_sets":[${resource}]}}],"kernel":{"rule_sets":[${resource}],`);
+  const s = makeEditor(src), core = extractCoreJSON(src, 'json');
+  assert.equal(parseCoreJSON(core).kernel.rule_sets.length, 1);
+  assert.doesNotMatch(core, /subscriptions|snapshot/);
+  s.setCoreDraft(core.replace('ads.txt','local.txt'));
+  await assert.rejects(s.save(), /订阅/);
+  s.setCoreDraft(core.replace('"rule"', '"global"'));
+  await s.save();
+  assert.equal(s.saved!.match(/9007199254740997/g)?.length, 2);
+  assert.equal(s.source!.subscriptions![0].snapshot.rule_sets[0].path, 'ads.txt');
+});
 test('legacy null subscriptions normalize at the document boundary and only there',()=>{
   const legacy=text.replace('"kernel":','"subscriptions":null,"kernel":');
   assert.equal(readDocument(legacy).subscriptions,null);

@@ -43,7 +43,7 @@ export function NetworkDiagnostics({ c, tools, state, groupIcon }: {
 }) {
   const { cache, busy, checks } = state;
   const running = c.status?.runtime.state === 'running';
-  const locked = !c.hasHost || !running || c.kernelRestarting || c.busy.has('core') || !!busy || c.busy.has('diagnostics.network');
+  const locked = !c.hasHost || !running || c.checkingStatus || c.kernelRestarting || c.busy.has('core') || !!busy || c.busy.has('diagnostics.network');
 
   useEffect(() => {
     if (!c.hasHost) return;

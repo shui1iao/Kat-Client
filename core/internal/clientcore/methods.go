@@ -363,11 +363,7 @@ func (h *Host) probe(ctx context.Context, isGroup bool, name, url string) (any, 
 	}
 	h.mu.Lock()
 	if complete && h.server == s && h.manualCtx == epoch && s.GenerationID() == generation {
-		for _, r := range results {
-			if !r.At.IsZero() && !r.At.Before(h.probes[r.Name].At) {
-				h.probes[r.Name] = r
-			}
-		}
+		h.storeProbeResultsLocked(generation, results)
 	}
 	h.mu.Unlock()
 	return result, nil

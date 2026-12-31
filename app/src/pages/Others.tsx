@@ -45,7 +45,7 @@ function KernelCard({ c }: { c: Client }) {
         <button
           type="button"
           className={'btn sm' + (restarting ? ' spin' : '')}
-          disabled={!c.hasHost || restarting || c.busy.has('network')}
+          disabled={!c.hasHost || c.checkingStatus || restarting || c.busy.has('network')}
           onClick={() => void c.restartCore()}
         >
           <Icon name="refresh" size={13} />
@@ -241,21 +241,24 @@ export function Settings({
   const scrollRef = useRef<HTMLDivElement>(null);
   // Re-read desktop preferences (autostart etc. can change outside Kat) whenever Settings opens.
   useEffect(() => {
-    if (c.hasHost) void c.refreshDesktop().catch(() => {});
+    if (c.hasHost && !c.busy.has('preferences')) void c.refreshDesktop().catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const [confirm, setConfirm] = useState<'install' | 'update' | 'uninstall' | 'quit' | null>(null);
   const service = c.network?.service;
+  const serviceLocked = !c.hasHost || !service || c.checkingNetwork || c.busy.has('network') || c.busy.has('core');
   const prefs = c.desktop?.preferences;
   const extraPrefs = prefs ? desktopExtras(prefs) : null;
+  const prefsLocked = !prefs || c.busy.has('preferences');
+  const setupInfo = confirm === 'install' || confirm === 'update';
 
   const action = async () => {
-    if (!confirm) return;
+    if (confirm !== 'quit' && confirm !== 'uninstall') return;
     const ok =
       confirm === 'quit'
         ? await c.run('window', () => host('window_action', { action: 'quit' }))
-        : await c.os(confirm === 'install' || confirm === 'update' ? 'network_service_install' : 'network_service_uninstall');
+        : await c.os('network_service_uninstall');
     if (ok) setConfirm(null);
   };
 
@@ -300,17 +303,25 @@ export function Settings({
                 <SettingSwitch
                   ariaLabel="开机自启"
                   on={prefs?.launch_at_login ?? false}
-                  locked={!prefs}
+                  locked={prefsLocked}
                   onToggle={(next) => c.setPreferences({ launch_at_login: next })}
                 />
               </SettingRow>
               {c.desktop?.autostart.error && <LocalError text={c.desktop.autostart.error} />}
+              {!prefs && (['hotkeys', 'proxy-bypass'] as const).map(key => c.doc.formDrafts.has(key) && (
+                <SettingRow key={key} title={key === 'hotkeys' ? '快捷键有未保存的更改' : '代理例外有未保存的更改'} hint="暂时无法读取桌面设置。">
+                  <div className="row-actions">
+                    <button type="button" className="btn sm" disabled={c.busy.has('preferences')} onClick={() => void c.refreshDesktop().catch(c.reportOperationError)}>重新读取</button>
+                    <button type="button" className="btn sm" disabled={c.busy.has('preferences')} onClick={() => c.doc.discardUnavailableForm(key)}>取消更改</button>
+                  </div>
+                </SettingRow>
+              ))}
 
               <SettingRow title="静默启动" hint="开机自启时只显示托盘图标。">
                 <SettingSwitch
                   ariaLabel="静默启动"
                   on={prefs?.start_hidden ?? false}
-                  locked={!prefs}
+                  locked={prefsLocked}
                   onToggle={(next) => c.setPreferences({ start_hidden: next })}
                 />
               </SettingRow>
@@ -319,7 +330,7 @@ export function Settings({
                 <Select
                   className="inp set-inp-md"
                   ariaLabel="关闭窗口时"
-                  disabled={!prefs}
+                  disabled={prefsLocked}
                   value={prefs?.close_action ?? 'tray'}
                   onChange={(v) => void c.setPreferences({ close_action: v as 'tray' | 'quit' })}
                   options={[
@@ -333,7 +344,7 @@ export function Settings({
                 <SettingSwitch
                   ariaLabel="记住窗口位置和大小"
                   on={extraPrefs?.remember_window ?? false}
-                  locked={!prefs}
+                  locked={prefsLocked}
                   onToggle={(next) => c.setPreferences({ remember_window: next })}
                 />
               </SettingRow>
@@ -342,7 +353,7 @@ export function Settings({
                 <Select
                   className="inp set-inp-md"
                   ariaLabel="单击托盘图标时"
-                  disabled={!prefs}
+                  disabled={prefsLocked}
                   value={extraPrefs?.tray_click ?? 'show'}
                   onChange={(v) => void c.setPreferences({ tray_click: v as 'show' | 'toggle' })}
                   options={[
@@ -410,7 +421,7 @@ export function Settings({
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={!c.hasHost || !service || c.busy.has('network') || c.busy.has('core')}
+                    disabled={serviceLocked}
                     onClick={() => setConfirm(service?.installed ? 'update' : 'install')}
                   >
                     <StableText current={service?.installed ? '更新服务' : '安装服务'} items={['安装服务', '更新服务']} />
@@ -418,7 +429,7 @@ export function Settings({
                   <button
                     type="button"
                     className="btn sm danger"
-                    disabled={!c.hasHost || !service?.installed || c.busy.has('network') || c.busy.has('core')}
+                    disabled={serviceLocked || !service?.installed}
                     onClick={() => setConfirm('uninstall')}
                   >
                     卸载服务
@@ -451,17 +462,11 @@ export function Settings({
                   : '退出 Kat'
           }
           close={() => setConfirm(null)}
-          busy={c.busy.has('network') || c.busy.has('window')}
-          save={() => void action()}
-          saveLabel={
-            confirm === 'update'
-              ? '查看安装说明'
-              : confirm === 'install'
-                ? '查看安装说明'
-                : confirm === 'uninstall'
-                  ? '确认卸载'
-                  : '确认退出'
-          }
+          busy={!setupInfo && (c.busy.has('network') || c.busy.has('window'))}
+          closeLabel={setupInfo ? '知道了' : '取消'}
+          save={setupInfo ? undefined : () => void action()}
+          saveDisabled={confirm === 'uninstall' && (serviceLocked || !service?.installed)}
+          saveLabel={confirm === 'uninstall' ? '确认卸载' : '确认退出'}
         >
           <span>
             {confirm === 'quit'
@@ -472,7 +477,7 @@ export function Settings({
                   ? '请运行 Kat Setup，选择专用安装目录，并按 Windows 提示授权。如果 Kat 正在运行，请按提示退出；旧版请先手动退出。'
                   : '仅卸载网络服务，保留 Kat 和配置。请按 Windows 提示授权。如需卸载 Kat，请先退出，再到 Windows 设置的“已安装的应用”中卸载。'}
           </span>
-          <LocalError text={c.error} />
+          {!setupInfo && <LocalError text={c.error} />}
         </Modal>
       )}
     </div>

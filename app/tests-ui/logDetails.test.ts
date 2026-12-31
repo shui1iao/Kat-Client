@@ -1,8 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flowLog, mergeConnectionLogs } from '../src/client/logDetails.ts';
-import { normalizeConnections, normalizeConnLogs } from '../src/client/normalize.ts';
+import { normalizeConnections, normalizeConnLogs, normalizeDiagnostics } from '../src/client/normalize.ts';
+import { diagnosticEvents } from '../src/client/daily.ts';
 import type { ConnLogEntry } from '../src/client/types.ts';
+
+const diagnostic = (seq: number, time: string) => ({ seq, time, event: 'failure', level: 'warn' });
+
+test('diagnostics sort mixed RFC3339Nano precisions and offsets by instant, then descending sequence', () => {
+  const reply = normalizeDiagnostics({
+    host_events: [
+      diagnostic(99, '2026-12-30T00:00:00Z'),
+      diagnostic(24, '2026-12-30T00:00:00.12Z'),
+      diagnostic(20, '2026-12-30T00:00:00.123000001Z'),
+    ],
+    core_events: [
+      diagnostic(1, '2026-12-30T00:00:00.99Z'),
+      diagnostic(2, '2026-12-29T19:00:00.123000002-05:00'),
+      diagnostic(3, '2026-12-30T08:00:00.123+08:00'),
+      diagnostic(25, '2026-12-30T00:00:00.120000000Z'),
+      diagnostic(26, '2026-12-30T08:00:00.1+08:00'),
+    ],
+  });
+  assert.deepEqual(diagnosticEvents(reply, 'all', '').map(e => e.seq), [1, 2, 20, 3, 25, 24, 26, 99]);
+});
+
+test('diagnostics keep legacy text and empty times without disturbing chronological order or deduplication', () => {
+  const reply = normalizeDiagnostics({ core_events: [
+    diagnostic(1, 't1'), diagnostic(3, ''), diagnostic(2, 't2'), diagnostic(4, 't2'),
+    diagnostic(5, '2026-02-30T00:00:00Z'), diagnostic(6, '2026-01-01T00:00:00Z'),
+    diagnostic(7, '2025-01-01T00:00:00Z'), diagnostic(7, '2026-01-01T00:00:00.001Z'),
+  ] });
+  assert.deepEqual(diagnosticEvents(reply, 'all', '').map(e => e.seq), [7, 6, 4, 2, 1, 5, 3]);
+});
 
 const fid = (id: number) => `1723426159130141123:${id}`;
 const event = (seq: number, id: number, up: number, extra: Partial<ConnLogEntry> = {}): ConnLogEntry => ({

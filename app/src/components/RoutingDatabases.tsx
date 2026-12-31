@@ -39,6 +39,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
   const [loading, setLoading] = useState(false);
   const [busyKind, setBusyKind] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [readError, setReadError] = useState('');
   const days = c.desktop?.preferences?.routing_db_update_days ?? 7;
   const [cycleError, setCycleError] = useState('');
   const gen = useRef(0);
@@ -62,14 +63,15 @@ export function RoutingDatabases({ c }: { c: Client }) {
       return;
     }
     setLoading(true);
-    void core<unknown>('resources.list')
+    return core<unknown>('resources.list')
       .then(normalizeResources)
       .then((r) => {
         if (gen.current !== epoch) return;
+        setReadError('');
         setItems(r.items.filter((x) => x.kind === 'geoip' || x.kind === 'asn'));
       })
       .catch((e) => {
-        if (gen.current === epoch) setError(errorText(e));
+        if (gen.current === epoch) setReadError(errorText(e));
       })
       .finally(() => {
         if (gen.current === epoch) setLoading(false);
@@ -77,14 +79,14 @@ export function RoutingDatabases({ c }: { c: Client }) {
   }, [c.hasHost, c.connected]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load, c.doc.revision, c.status?.runtime.state]);
 
   const byKind = new Map((items ?? []).map((x) => [x.kind, x]));
   const rows: ('geoip' | 'asn')[] = ['geoip', 'asn'];
 
   const refresh = async (kinds: ('geoip' | 'asn')[]) => {
-    if (!c.hasHost || !c.connected || busyKind) return;
+    if (!c.hasHost || !c.connected || busyKind || c.awaitingRefresh('resources.update')) return;
     setError('');
     setBusyKind(kinds.length > 1 ? 'all' : kinds[0]);
     const errors: string[] = [];
@@ -123,7 +125,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
         <button
           type="button"
           className={'btn sm db-head-btn' + (busyKind === 'all' ? ' spin' : '')}
-          disabled={!c.hasHost || !c.connected || busyKind !== null || loading}
+          disabled={!c.hasHost || !c.connected || c.checkingStatus || busyKind !== null || loading}
           onClick={() => void refresh(rows)}
         >
           <Icon name="refresh" size={13} />
@@ -143,6 +145,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
         />
       </SettingRow>
       <LocalError text={cycleError} />
+      <LocalError text={readError} />
       <LocalError text={error} />
       <div className="db-list">
         {rows.map((kind) => {
@@ -171,7 +174,7 @@ export function RoutingDatabases({ c }: { c: Client }) {
                 type="button"
                 className={'btn sm db-action-btn' + (isBusy ? ' spin' : '')}
                 {...tip(state === 'ok' ? `更新 ${meta.title}` : `下载 ${meta.title}`)}
-                disabled={!c.hasHost || !c.connected || busyKind !== null}
+                disabled={!c.hasHost || !c.connected || c.checkingStatus || busyKind !== null}
                 onClick={() => void refresh([kind])}
               >
                 <Icon name={isBusy ? 'refresh' : state === 'ok' ? 'refresh' : 'download'} size={13} />

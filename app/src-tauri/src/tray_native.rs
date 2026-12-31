@@ -761,7 +761,10 @@ impl Layout {
                 rect: RectF::new(x, y, w, ROW_H),
                 label,
                 icon: if panel.is_none() { icon_for_id(&n.id) } else { None },
-                enabled: !busy && n.enabled && !(panel.is_none() && n.id == "groups"),
+                // Retain the model's explicit busy-time exceptions. The host
+                // rechecks lifecycle admission and the copy revision on use.
+                enabled: n.enabled && !(panel.is_none() && n.id == "groups") &&
+                    (!busy || matches!(n.id.as_str(), "show" | "quit" | "copy-proxy" | "k3-copy-ps" | "k3-copy-cmd" | "k3-copy-bash")),
                 choice: choice.then_some(checked),
                 trailing,
                 target,
@@ -3215,6 +3218,29 @@ mod tests {
             assert_eq!(kept.chars().filter(|c| *c != '\u{2026}').count() % 2, 0);
             assert!(width(&kept) <= room.max(8));
         }
+    }
+
+    #[test]
+    fn busy_layout_retains_only_available_non_mutating_commands_and_guarded_quit() {
+        let mut snap = sample_snapshot();
+        snap.busy = true;
+        let layout = |snap: &Snapshot, path: &[String]| {
+            Layout::compute(&snap.menu(), path, Theme::Dark, true, None, None, 0.0, 0.0, 560.0)
+        };
+        let root = layout(&snap, &[]);
+        let copy = vec!["copy-proxy".to_owned()];
+        for wanted in ["show", "quit"] {
+            assert!(root.items.iter().any(|item| item.enabled && matches!(
+                &item.target, HitTarget::SelectItem { id, .. } if id == wanted)));
+        }
+        assert!(root.items.iter().any(|item| item.enabled && item.target == HitTarget::OpenSubmenu(copy.clone())));
+        assert!(!root.items.iter().any(|item| item.enabled && matches!(
+            &item.target, HitTarget::SelectItem { id, .. } if id != "show" && id != "quit")));
+        let copies = |snap: &Snapshot| layout(snap, &copy).items.iter().filter(|item| item.enabled && matches!(
+            &item.target, HitTarget::SelectItem { id, .. } if id.starts_with("k3-copy-"))).count();
+        assert_eq!(copies(&snap), 3);
+        snap.http_port = None;
+        assert_eq!(copies(&snap), 0);
     }
 
     #[test]

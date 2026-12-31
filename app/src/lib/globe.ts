@@ -285,7 +285,7 @@ export class Globe {
   /** Turned by hand: ignore the resting view until left alone. */
   private free = false;
   private idle = 0;
-  private drag: { x: number; y: number; t: number; travel: number } | null = null;
+  private drag: { id: number; x: number; y: number; t: number; travel: number } | null = null;
   /** Only pending and growing routes; a finished route keeps its cached geometry. */
   private born = new Map<string, number>();
   /** Regions whose route has been laid once; coming back to one simply shows it. */
@@ -337,15 +337,15 @@ export class Globe {
     this.reduced.addEventListener('change', this.syncMotion, { signal });
     this.syncMotion();
     fx.addEventListener('pointerdown', (e) => {
-      if (!this.interactive || e.button !== 0) return;
-      this.drag = { x: e.clientX, y: e.clientY, t: e.timeStamp, travel: 0 };
+      if (!this.interactive || this.drag || e.button !== 0) return;
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp, travel: 0 };
       this.vLon = this.vLat = 0;
       this.hold();
       fx.setPointerCapture(e.pointerId);
     }, { signal });
     fx.addEventListener('pointermove', (e) => {
       const d = this.drag;
-      if (!d || !this.cam) return;
+      if (!d || d.id !== e.pointerId || !this.cam) return;
       const dx = e.clientX - d.x;
       const dy = e.clientY - d.y;
       const dt = Math.max(4, e.timeStamp - d.t) / 1000;
@@ -357,14 +357,14 @@ export class Globe {
       this.lat = Math.max(-80, Math.min(75, this.lat + lat));
       this.vLon = this.vLon * 0.6 + (lon / dt) * 0.4;
       this.vLat = this.vLat * 0.6 + (lat / dt) * 0.4;
-      this.drag = { x: e.clientX, y: e.clientY, t: e.timeStamp, travel: d.travel + Math.hypot(dx, dy) };
+      this.drag = { id: d.id, x: e.clientX, y: e.clientY, t: e.timeStamp, travel: d.travel + Math.hypot(dx, dy) };
       this.hold();
     }, { signal });
     const release = (e: PointerEvent) => {
       const d = this.drag;
+      if (!d || d.id !== e.pointerId) return;
       this.drag = null;
-      if (!d) return;
-      if (e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
+      if (e.type !== 'pointerup' || e.timeStamp - d.t > 90) this.vLon = this.vLat = 0;
       this.hold();
       if (e.type === 'pointerup' && d.travel < 4) {
         this.vLon = this.vLat = 0;
@@ -373,6 +373,8 @@ export class Globe {
     };
     fx.addEventListener('pointerup', release, { signal });
     fx.addEventListener('pointercancel', release, { signal });
+    fx.addEventListener('lostpointercapture', release, { signal });
+    window.addEventListener('blur', () => this.cancelDrag(), { signal });
     fx.addEventListener('wheel', (e) => {
       if (!this.interactive) return;
       e.preventDefault();
@@ -464,9 +466,20 @@ export class Globe {
     ({ lon: this.lon, lat: this.lat, zoom: this.zoom } = this.aim());
   }
 
+  // A hidden HWND need not receive the release that ends the gesture.
+  private cancelDrag() {
+    if (!this.drag) return;
+    const { id } = this.drag;
+    this.drag = null;
+    this.vLon = this.vLat = 0;
+    if (this.fx.hasPointerCapture(id)) this.fx.releasePointerCapture(id);
+    this.rest();
+  }
+
   setVisible(visible: boolean) {
     if (visible && !this.visible && !this.interactive) this.planet.retry();
     this.visible = visible;
+    if (!visible) this.cancelDrag();
     if (visible) {
       this.invalidate();
     } else {

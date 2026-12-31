@@ -10,6 +10,9 @@ pub(super) struct FallbackGuard {
     // infer this from the server name, a saved preference or a later query.
     owned_original: Option<Snapshot>,
 }
+impl FallbackGuard {
+    pub(super) fn was_owned(&self) -> bool { self.owned_original.is_some() }
+}
 fn snapshot_locked() -> Result<Snapshot> {
     connections()?.into_iter().map(|c| Ok((c.clone(), query(&c)?))).collect()
 }

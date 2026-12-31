@@ -51,7 +51,7 @@ export function NetworkSettings({
             <button
               type="button"
               className="btn sm"
-              disabled={!canClearDnsCache(running, c.busy)}
+              disabled={c.checkingStatus || !canClearDnsCache(running, c.busy)}
               onClick={() => void clearCache()}
             >
               <StableText
@@ -74,7 +74,8 @@ export function NetworkSettings({
 
 function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
   const accepted = useMemo(() => networkDraft(c.source!), [c.source]);
-  const draft = useFormDraft(accepted);
+  const draft = useFormDraft(accepted, c.doc.formDrafts, section);
+  const saving = c.doc.saving || c.busy.has('save');
   const { value, changed, set } = draft;
   const [error, setError] = useState('');
   const [lanIps, setLanIps] = useState<string[]>([]);
@@ -116,8 +117,9 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
     set('servers', moveItem(value.servers, i, dir));
   };
 
-  const effHttpPort = Number(value.http_port) || c.status?.local?.http.port || 7890;
-  const effSocksPort = Number(value.socks_port) || c.status?.local?.socks.port || 7891;
+  const lanPending = changed.has('allow_lan') || changed.has('http_port') || changed.has('socks_port') || changed.has('mixed_port');
+  const effHttpPort = value.http_port ? Number(value.http_port) : (!changed.has('http_port') && c.status?.local?.http.port) || 7890;
+  const effSocksPort = value.socks_port ? Number(value.socks_port) : (!changed.has('socks_port') && c.status?.local?.socks.port) || 7891;
   const effMixedPort = Number(value.mixed_port) || 0;
 
   return (
@@ -184,9 +186,9 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
             <div className="set-block lan-entries">
               <div className="set-block-head">
                 <span>局域网接入地址</span>
-                {(lanLoading || changed.has('allow_lan')) && (
+                {(lanLoading || lanPending) && (
                   <span className="muted">
-                    {lanLoading && changed.has('allow_lan')
+                    {lanLoading && lanPending
                       ? '检测中… · 保存后生效'
                       : lanLoading
                         ? '检测中…'
@@ -303,7 +305,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
         <button
           className="btn sm"
           type="button"
-          disabled={!changed.size || c.doc.saving}
+          disabled={!changed.size || saving}
           onClick={() => {
             draft.reset();
             setError('');
@@ -311,9 +313,9 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
         >
           取消更改
         </button>
-        <button className="btn sm primary" type="submit" disabled={!changed.size || c.doc.saving || c.doc.dirty}>
+        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty}>
           <StableText
-            current={changed.size && c.doc.saving ? '保存中…' : section === 'dns' ? '保存 DNS' : '保存网络参数'}
+            current={changed.size && saving ? '保存中…' : section === 'dns' ? '保存 DNS' : '保存网络参数'}
             items={section === 'dns' ? ['保存 DNS', '保存中…'] : ['保存网络参数', '保存中…']}
           />
         </button>
@@ -335,11 +337,14 @@ export function TunExcludeSettings({ c }: { c: Client }) {
 
 function TunExcludeForm({ c }: { c: Client }) {
   const accepted = useMemo(() => ({ text: tunExcludeText(c.source!) }), [c.source]);
-  const draft = useFormDraft(accepted);
+  const draft = useFormDraft(accepted, c.doc.formDrafts, 'tun-exclude');
+  const saving = c.doc.saving || c.busy.has('save');
   const { value, changed, set } = draft;
   const dirty = changed.size > 0;
   const [error, setError] = useState('');
   const parsed = useMemo(() => parseTunExcludeCidrs(value.text), [value.text]);
+  // Only the fixed local validation message can bypass host error filtering.
+  const validation = parsed.error.split('：', 1)[0];
 
   return (
     <form
@@ -347,10 +352,7 @@ function TunExcludeForm({ c }: { c: Client }) {
       onSubmit={async (e) => {
         e.preventDefault();
         setError('');
-        if (parsed.error) {
-          setError(parsed.error);
-          return;
-        }
+        if (parsed.error) return;
         try {
           await draft.save((val) => c.edit((d) => patchTunExcludeCidrs(d, val.text), (err) => setError(errorText(err))));
         } catch (err) {
@@ -368,6 +370,7 @@ function TunExcludeForm({ c }: { c: Client }) {
         <textarea
           className="inp mono"
           aria-label="TUN 排除网段"
+          aria-invalid={!!validation}
           spellCheck={false}
           placeholder={'10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16'}
           value={value.text}
@@ -378,14 +381,14 @@ function TunExcludeForm({ c }: { c: Client }) {
         />
       </div>
 
-      <LocalError text={parsed.error || error} />
+      {validation ? <LocalError text={validation} raw /> : <LocalError text={error} />}
       {c.doc.dirty && <LocalError text="配置草稿尚未保存" raw />}
 
       <div className="set-form-foot">
         <button
           className="btn sm"
           type="button"
-          disabled={!dirty || c.doc.saving}
+          disabled={!dirty || saving}
           onClick={() => {
             draft.reset();
             setError('');
@@ -396,9 +399,9 @@ function TunExcludeForm({ c }: { c: Client }) {
         <button
           className="btn sm primary"
           type="submit"
-          disabled={!dirty || c.doc.saving || c.doc.dirty || !!parsed.error}
+          disabled={!dirty || saving || c.doc.dirty || !!parsed.error}
         >
-          <StableText current={dirty && c.doc.saving ? '保存中…' : '保存排除网段'} items={['保存排除网段', '保存中…']} />
+          <StableText current={dirty && saving ? '保存中…' : '保存排除网段'} items={['保存排除网段', '保存中…']} />
         </button>
       </div>
     </form>

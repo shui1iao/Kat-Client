@@ -1,5 +1,6 @@
 import { useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { RateCurve } from '../charts/RateCurve';
+import { useResetHover } from '../lib/useResetHover';
 import { columnAt } from '../charts/speedColumns';
 import { clockStr, hmStr, showRate } from '../client/display';
 import { RATE_BEAT_MS, windowSamples } from '../client/realtime';
@@ -27,7 +28,10 @@ export function RatePanel({ c, status, action, children }: {
 }) {
   const [range, setRange] = useState<Range>('5m');
   const [columns, setColumns] = useState<Columns>([]);
-  const [mark, setMark] = useState<number | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const [keyMark, setKeyMark] = useState<number | null>(null);
+  useResetHover(() => setHover(null));
+  const mark = hover ?? keyMark;
   const now = c.rateAt;
   const windowMs = RANGES[range];
   const fine = c.speedHistory?.fine;
@@ -55,13 +59,14 @@ export function RatePanel({ c, status, action, children }: {
   }, [c.samples, coarse, range, now, windowMs]);
   const { down, up } = at ?? top;
 
-  const onMove = (e: MouseEvent<HTMLDivElement>) => setMark(columnAt(columns, e.clientX - e.currentTarget.getBoundingClientRect().left));
+  const onMove = (e: MouseEvent<HTMLDivElement>) => setHover(columnAt(columns, e.clientX - e.currentTarget.getBoundingClientRect().left));
   const onKeyDown = (e: KeyboardEvent) => {
     const last = columns.length - 1;
     const to = { ArrowLeft: Math.max(0, (mark ?? last + 1) - 1), ArrowRight: Math.min(last, (mark ?? last - 1) + 1), Home: 0, End: last }[e.key];
-    if (e.key === 'Escape') setMark(null);
+    if (e.key === 'Escape') setKeyMark(null);
     else if (to == null || last < 0) return;
-    else setMark(to);
+    else setKeyMark(to);
+    setHover(null);
     e.preventDefault();
   };
 
@@ -74,7 +79,8 @@ export function RatePanel({ c, status, action, children }: {
           value={range}
           onChange={(next) => {
             setRange(next);
-            setMark(null);
+            setHover(null);
+            setKeyMark(null);
             if (next !== '5m') void c.refreshSpeedHistory?.(!coarse?.length);
           }}
           options={[
@@ -100,10 +106,17 @@ export function RatePanel({ c, status, action, children }: {
           tabIndex={0}
           aria-label={`速率曲线，${when}${at ? '平均' : ''}下载 ${showRate(down)}，上传 ${showRate(up)}。左右方向键查看各时刻`}
           onMouseMove={onMove}
-          onMouseLeave={() => setMark(null)}
+          onMouseLeave={() => setHover(null)}
           onKeyDown={onKeyDown}
-          onFocus={(e) => e.currentTarget.matches(':focus-visible') && columns.length > 0 && setMark(columns.length - 1)}
-          onBlur={() => setMark(null)}
+          onFocus={(e) => {
+            if (e.currentTarget.matches(':focus-visible') && columns.length > 0) {
+              setHover(null);
+              setKeyMark(prev => prev ?? columns.length - 1);
+            }
+          }}
+          onBlur={(e) => {
+            if (document.activeElement !== e.currentTarget) setKeyMark(null);
+          }}
         >
           <RateCurve samples={samples} now={now} windowMs={windowMs} slotMs={range === '5m' ? RATE_BEAT_MS : 30000} mark={mark} onColumns={setColumns} />
         </div>

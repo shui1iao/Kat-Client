@@ -30,9 +30,14 @@ export function SubscriptionImport({
   const [review, setReview] = useState<SubscriptionReview | undefined>(id ? c.subscriptionReviews[id] : undefined);
   const request = review?.params;
   const [mode, setMode] = useState<'remote' | 'local'>(
-    typeof request?.text === 'string' ? 'local' : initialMode ?? (old ? (old.url ? 'remote' : 'local') : initialText && !/^https:\/\//i.test(initialText.trim()) ? 'local' : 'remote'),
+    typeof request?.text === 'string' ? 'local' : typeof request?.url === 'string' ? 'remote' :
+      initialMode ?? (old ? (old.url ? 'remote' : 'local') : initialText && !/^https:\/\//i.test(initialText.trim()) ? 'local' : 'remote'),
   );
-  const [text, setText] = useState(String(request?.text ?? request?.url ?? (initialText || old?.url || '')));
+  // Both inputs belong to this modal only. Never seed the raw editor with a
+  // stored URL, nor expose pasted configuration through the link field.
+  const [url, setURL] = useState(() => String(request?.url ?? (mode === 'remote' && initialText ? initialText : old?.url ?? '')));
+  const [localText, setLocalText] = useState(() => String(request?.text ?? (mode === 'local' ? initialText : '')));
+  const text = mode === 'remote' ? url : localText;
   const [name, setName] = useState(String(request?.name ?? old?.name ?? ''));
   const [interval, setInterval] = useState(
     (request?.auto_update ?? old?.auto_update) === false ? '0' : (request?.follow_interval ?? old?.follow_interval) ? 'follow' : String(request?.interval ?? old?.interval ?? defaultInterval),
@@ -75,7 +80,8 @@ export function SubscriptionImport({
   };
   const change = (value: string) => {
     invalidate();
-    setText(value);
+    if (mode === 'remote') setURL(value);
+    else setLocalText(value);
   };
   const readFile = () =>
     c.run(
@@ -87,6 +93,12 @@ export function SubscriptionImport({
       (e) => setError(errorText(e)),
     );
 
+  const remoteSettings = {
+    url: url.trim(),
+    interval: interval === '0' || interval === 'follow' ? old?.interval ?? 86400 : Number(interval),
+    follow_interval: interval === 'follow',
+    auto_update: interval !== '0',
+  };
   const saveSettingsOnly = async () => {
     if (!old || mode !== 'remote') return;
     setError('');
@@ -98,15 +110,7 @@ export function SubscriptionImport({
       {
         edit_only: true,
         name: (name.trim() || old.name),
-        url: text.trim(),
-        interval:
-          interval === '0'
-            ? old.interval ?? 86400
-            : interval === 'follow'
-              ? old.interval ?? 86400
-              : Number(interval),
-        follow_interval: interval === 'follow',
-        auto_update: interval !== '0',
+        ...remoteSettings,
         download_mode: downloadMode,
       },
       (e) => {
@@ -126,17 +130,9 @@ export function SubscriptionImport({
     }
     const result = await c.startSubscription(
       review?.params ?? {
-        ...(mode === 'remote' ? { url: text.trim() } : { text }),
+        ...(mode === 'remote' ? remoteSettings : { text: localText, interval: old?.interval ?? defaultInterval, auto_update: false }),
         ...(id ? { id } : {}),
         ...(name ? { name } : {}),
-        interval:
-          interval === '0'
-            ? old?.interval ?? 86400
-            : interval === 'follow'
-              ? old?.interval ?? 86400
-              : Number(interval),
-        follow_interval: interval === 'follow',
-        auto_update: mode === 'remote' && interval !== '0',
         full_only: true,
         download_mode: downloadMode,
       },
@@ -265,8 +261,8 @@ export function SubscriptionImport({
             ]}
             onChange={(v) => {
               if (v === mode) return;
+              invalidate();
               setMode(v);
-              change(v === 'remote' ? (old?.url ?? '') : '');
             }}
           />
 
@@ -274,7 +270,7 @@ export function SubscriptionImport({
             <Secret
               label="订阅链接"
               placeholder="https://…"
-              defaultVisible={!old?.url}
+              defaultVisible={!old?.url && !url}
               value={text}
               onChange={change}
               invalid={!!fields.url}

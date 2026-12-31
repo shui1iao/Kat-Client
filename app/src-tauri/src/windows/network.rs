@@ -30,10 +30,16 @@ struct LocalEntry {
     ready: bool,
 }
 
+enum UpdateResume {
+    Normal { guard: Result<proxy::FallbackGuard>, restore_tun: bool },
+    Restricted,
+}
+
 pub struct NetworkController {
     pub events: std::sync::Arc<Mutex<crate::safe_log::Ring>>,
     pub(super) tun_seen: Mutex<(u64, u64)>,
     pub(super) tun_attempt: std::sync::atomic::AtomicU64,
+    pub(crate) startup_tun_pending: std::sync::atomic::AtomicBool,
     pub(super) core: Option<Supervisor>,
     pub(super) desired_tun: std::sync::atomic::AtomicBool,
     pub(super) tun_safety_stop: std::sync::atomic::AtomicBool,
@@ -48,6 +54,9 @@ pub struct NetworkController {
     // One-shot proof used only during initial saved-intent startup. The
     // constructor must retire a previous session's journal before preflight.
     startup_proxy: Mutex<Option<Result<proxy::FallbackGuard>>>,
+    // Only a normal update that reached network withdrawal can mint this proof.
+    // An ACK failure may require another attempt at confirming exact core exit.
+    update_resume: Mutex<Option<UpdateResume>>,
     /// A newer proxy decision or shutdown supersedes delayed fallback.
     pub(super) proxy_declined: std::sync::atomic::AtomicBool,
     pub(super) operation: tokio::sync::Mutex<()>,
@@ -126,6 +135,7 @@ impl NetworkController {
             events: std::sync::Arc::new(Mutex::new(crate::safe_log::Ring::default())),
             tun_seen: Mutex::new((0, 0)),
             tun_attempt: std::sync::atomic::AtomicU64::new(0),
+            startup_tun_pending: std::sync::atomic::AtomicBool::new(false),
             core,
             desired_tun: std::sync::atomic::AtomicBool::new(false),
             tun_safety_stop: std::sync::atomic::AtomicBool::new(false),
@@ -137,6 +147,7 @@ impl NetworkController {
             base_recovery: Mutex::new(None),
             last_proxy: Mutex::new(None),
             startup_proxy: Mutex::new(startup_proxy),
+            update_resume: Mutex::new(None),
             proxy_declined: std::sync::atomic::AtomicBool::new(false),
             operation: tokio::sync::Mutex::new(()),
             proxy_error: Mutex::new(err),
@@ -467,6 +478,19 @@ impl NetworkController {
         Ok(NetworkStatus { system_proxy, tun, service })
     }
 
+    pub(super) fn begin_startup_tun_attempt(&self) -> Option<u64> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let attempt = self.tun_attempt.fetch_add(1, SeqCst).wrapping_add(1);
+        self.startup_tun_pending.load(SeqCst).then_some(attempt)
+    }
+
+    // Called under control + operation after returning from UAC. The stop
+    // fence is independent of whether a later core.start succeeded.
+    pub(super) fn current_startup_tun_attempt(&self, attempt: u64) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.startup_tun_pending.load(SeqCst) && self.tun_attempt.load(SeqCst) == attempt
+    }
+
     pub async fn core_mutation(&self, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let _entry = self.core.as_ref().map(|c| c.invalidate_update_transport());
         let _lock = self.operation.lock().await;
@@ -476,11 +500,16 @@ impl NetworkController {
             .as_ref()
             .ok_or_else(|| Error::new("CORE_MISSING", "内核不可用"))?;
         if method == "core.stop" {
+            // A startup elevation may still be outside both locks. Retire it
+            // before withdrawal; a later explicit start must not revive it.
+            self.startup_tun_pending.store(false, std::sync::atomic::Ordering::SeqCst);
+            self.tun_attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.cancel_base_recovery();
             let p = self.restore_proxy_unlocked();
             let t = self.tun_disable_unlocked().await;
             p?;
             t?;
+            self.clear_withdrawn_authorization();
             return core.request(method, params, timeout).await;
         }
         let input = if method == "document.apply" {
@@ -594,6 +623,10 @@ impl NetworkController {
 
     pub async fn cleanup(&self) -> Result<()> {
         let _lock = self.operation.lock().await;
+        self.cleanup_unlocked().await
+    }
+
+    async fn cleanup_unlocked(&self) -> Result<()> {
         self.cancel_base_recovery();
         self.ensure_core_mutation_settled().await?;
         let p = self.restore_proxy_unlocked();
@@ -636,7 +669,7 @@ impl crate::lifecycle::StartupOps for NetworkController {
         let _lock = self.operation.lock().await;
         // Restoring saved intent is not an explicit takeover.
         let initial = self.startup_proxy.lock().unwrap().take();
-        let guard = REPLACEMENT.try_with(|(guard, _)| guard.clone())
+        let guard = REPLACEMENT.try_with(|(guard, _, _)| guard.clone())
             .unwrap_or_else(|_| initial.unwrap_or_else(proxy::fallback_guard))?;
         self.proxy_set_unlocked(true, Some(&guard), true).await?;
         self.proxy_declined.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -761,7 +794,7 @@ impl crate::lifecycle::RestartOps for NetworkController {
         self.cleanup_for_restart().await?;
         self.stop_running_core().await?;
         let proxy_first = matches!(plan, crate::preferences::StartupPlan::Restore(i) if i.system_proxy);
-        REPLACEMENT.scope((guard, proxy_first), crate::lifecycle::startup(self, plan)).await
+        REPLACEMENT.scope((guard, proxy_first, Replacement::Kernel), crate::lifecycle::startup(self, plan)).await
     }
     async fn stop_running_core(&self) -> Result<()> {
         let _lock = self.operation.lock().await;
@@ -811,10 +844,63 @@ impl NetworkController {
         Ok(())
     }
 
-    pub async fn prepare_update_shutdown(&self) -> Result<()> {
-        let _entry = self.core.as_ref().map(|c| c.invalidate_update_transport());
+    pub(crate) async fn prepare_rollback_cleanup(&self) -> Result<()> {
         self.cleanup().await?;
+        *self.update_resume.lock().unwrap() = Some(UpdateResume::Restricted);
+        Ok(())
+    }
+
+    // Called after core recovery, before releasing the update lifecycle gate.
+    // Consume the proof even when the saved core must stay stopped. Rollback,
+    // uninstall and legacy Setup retain the ordinary (no exception) startup.
+    pub(crate) async fn resume_update_network(&self, plan: Result<Option<crate::preferences::StartupPlan>>) -> Result<()> {
+        let proof = self.update_resume.lock().unwrap().take();
+        let Some(mut plan) = plan? else { return Ok(()) };
+        // Startup policy is not consent to retry a cancelled UAC. Keep its
+        // explicit retry prompt; only restore the other half of a combined plan.
+        if let crate::preferences::StartupPlan::Restore(mut intent) = plan {
+            if self.startup_tun_pending.load(std::sync::atomic::Ordering::SeqCst)
+                || matches!(&proof, Some(UpdateResume::Normal { restore_tun: false, .. }))
+            {
+                intent.tun = false;
+                plan = crate::preferences::startup_plan(intent);
+            }
+        }
+        let guard = match proof {
+            Some(UpdateResume::Normal { guard, .. }) => guard,
+            Some(UpdateResume::Restricted) => return crate::lifecycle::startup(self, plan).await,
+            None => return Err(Error::new("CORE_BUSY", "更新交接已失效，未重放网络操作")),
+        };
+        let proxy_first = matches!(plan, crate::preferences::StartupPlan::Restore(i) if i.system_proxy);
+        // A saved ON alone cannot authorize a new takeover.
+        let guard = guard.and_then(|g| {
+            if proxy_first && !g.was_owned() {
+                Err(Error::new("PROXY_CONFLICT", "更新前未确认系统代理归属，未自动接管"))
+            } else { Ok(g) }
+        });
+        REPLACEMENT.scope((guard, proxy_first, Replacement::FailedUpdate), async {
+            self.ensure_fallback_allowed()?;
+            crate::lifecycle::startup(self, plan).await
+        }).await
+    }
+
+    pub(crate) async fn prepare_update_shutdown(&self, admission: crate::lifecycle::UpdateAdmission<'_>) -> Result<()> {
+        let _entry = self.core.as_ref().map(|c| c.invalidate_update_transport());
         let _lock = self.operation.lock().await;
+        if !admission.belongs_to(&self.lifecycle) {
+            return Err(Error::new("UPDATE_BUSY", "当前更新交接已失效"));
+        }
+        // Snapshot before cleanup erases the original WinINet journal. A failed
+        // read vetoes replay, never withdrawal; do not resample after the ACK.
+        *self.update_resume.lock().unwrap() = Some(if admission.permits_replay() {
+            UpdateResume::Normal {
+                guard: proxy::restored_guard(None),
+                restore_tun: self.desired_tun.load(std::sync::atomic::Ordering::SeqCst),
+            }
+        } else {
+            UpdateResume::Restricted
+        });
+        self.cleanup_unlocked().await?;
         self.ensure_core_mutation_settled().await?;
         let core = self
             .core
@@ -864,9 +950,13 @@ impl NetworkController {
         .map_err(|_| Error::new("WATCHDOG_WAIT", "恢复网络监视器尚未退出，更新未执行"))?
     }
 
-    #[cfg(feature = "desktop")]
-    pub(crate) async fn finish_recovered_epoch(&self) -> Result<()> {
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) async fn finish_recovered_epoch(&self, replaced: bool) -> Result<()> {
         if let Some(child) = self.watchdog.lock().unwrap().as_mut() {
+            // All watchers start with a piped stdin. Taking it is irreversible:
+            // a timeout retains this very child, never a reusable live monitor.
+            // A same-instance retry must still prove its exact exit.
+            if !replaced && child.stdin.is_some() { return Ok(()); }
             drop(child.stdin.take());
         }
         tokio::time::timeout(Duration::from_secs(5), async {

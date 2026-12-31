@@ -14,7 +14,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const sys = network?.system_proxy;
   const tun = network?.tun;
   const service = network?.service;
-  const busy = c.busy.has('network') || c.busy.has('core');
+  const busy = c.checkingNetwork || c.busy.has('network') || c.busy.has('core');
   const running = c.status?.runtime.state === 'running';
   // A stopped core is started first; one that is starting, failing or unreachable is not.
   const startable = c.status?.runtime.state === 'stopped' && !c.busy.has('core');
@@ -46,7 +46,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const tunError = tunState !== 'error' ? '' : tun?.error ? errorText({ code: tun.error })
     : tun?.state === 'egress_bind_unsafe' ? '物理出口校验未通过，TUN 暂停接管' : 'TUN 接管异常';
   const tunHint = cleanupHint || tunError || (tunState ? tunLabel : '');
-  const tunHelp = tunHint && tunOn && !cleaning && !netPending ? `${tunHint}，点击关闭 TUN` : tunHint;
+  const tunHelp = tunHint && tunOn && !cleaning && !netPending && !busy ? `${tunHint}，点击关闭 TUN` : tunHint;
 
   const sysDisabled = !sys || busy || !!netPending || (!sys.error && !sys.enabled && !(sysReady || startable));
   if (collapsed) {
@@ -139,7 +139,7 @@ export const ModeControl = memo(function ModeControl({ c, collapsed = false, onO
   const [pending, setPending] = useState<Mode | null>(null);
   const shown = pending ?? mode;
   const saving = !!pending || c.doc.saving || c.busy.has('save');
-  const locked = !c.connected || saving || c.doc.installing || c.doc.uncertain || c.appRestarting;
+  const locked = !c.connected || c.checkingStatus || saving || c.doc.installing || c.doc.uncertain || c.appRestarting;
   const pick = (m: Mode) => {
     if (mode === m || locked) return;
     setPending(m);

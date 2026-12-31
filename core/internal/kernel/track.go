@@ -285,12 +285,13 @@ func blockedError(e error) bool { return errors.Is(e, errBlocked) || errors.Is(e
 
 // ---- statistics wiring ----
 
-// statKeys holds the per-server lookup tables built once at Start.
+// statKeys holds the lookup tables built once before publishing each generation.
 type statKeys struct {
-	inbound []*stats.Counter     // by inbound index
-	inKeys  []string             // by inbound index
-	rules   []*stats.RuleCounter // index 0 = final, i = rule i
-	ruleKey []string
+	inbound     []*stats.Counter     // by inbound index
+	inKeys      []string             // by inbound index
+	rules       []*stats.RuleCounter // index 0 = final, i = rule i
+	ruleKey     []string
+	ruleTargets map[string]string // read-only after generation publication
 }
 
 func inboundKeyName(in Inbound) string { return in.Protocol + "/" + in.Listen }
@@ -318,8 +319,8 @@ func (s *Server) setupStats() {
 	}
 	ruleKeys, final := ruleKeysOf(s.cfg)
 	all := append([]string{final}, ruleKeys...)
+	k := &statKeys{inKeys: ins, ruleKey: all, ruleTargets: ruleTargetsOf(s.cfg.route, ruleKeys, final)}
 	s.reg.Rekey(ins, outs, groups, all)
-	k := &statKeys{inKeys: ins, ruleKey: all}
 	for _, n := range ins {
 		k.inbound = append(k.inbound, s.reg.Inbound(n))
 	}
@@ -463,9 +464,11 @@ func (f *flow) end(result string) {
 		ci := f.info(time.Now())
 		f.emitConnection(ci.Target, ci.Rule, ci.Chain, "error", result)
 	}
-	if s.connectionSink != nil || s.detailsOn.Load() {
+	record := s.connectionSink != nil || s.detailsOn.Load()
+	var ci ClosedConn
+	if record {
 		now := time.Now()
-		ci := ClosedConn{ConnInfo: f.info(now), End: now}
+		ci = ClosedConn{ConnInfo: f.info(now), End: now}
 		if s.connectionSink != nil {
 			f.mu.Lock()
 			outcome, code := f.lastOutcome, f.lastCode
@@ -482,18 +485,22 @@ func (f *flow) end(result string) {
 			}
 			s.connectionSink(ConnectionEvent{FlowDetails: ci.FlowDetails, Time: now, Network: ci.Network, Source: ci.Source, Target: ci.Target, Host: ci.Host, Rule: ci.Rule, Chain: ci.Chain, Outcome: outcome, Code: code, Start: ci.Start, End: &now, Up: ci.Up, Down: ci.Down, DurationMS: ci.DurationMS, Ended: true})
 		}
+	}
+	// Publish the transition atomically. A reload can change detailsOn
+	// between registration (f.cancel != nil) and the decision to record.
+	if record || f.cancel != nil {
 		s.flowMu.Lock()
-		s.closed[s.closedNext] = ci
-		s.closedNext = (s.closedNext + 1) % len(s.closed)
-		if s.closedSize < len(s.closed) {
-			s.closedSize++
+		if record {
+			s.closed[s.closedNext] = ci
+			s.closedNext = (s.closedNext + 1) % len(s.closed)
+			if s.closedSize < len(s.closed) {
+				s.closedSize++
+			}
 		}
+		delete(s.flows, f.id)
 		s.flowMu.Unlock()
 	}
 	if f.cancel != nil {
-		s.flowMu.Lock()
-		delete(s.flows, f.id)
-		s.flowMu.Unlock()
 		f.cancel()
 	}
 	if f.network == "tcp" {
@@ -876,13 +883,28 @@ type ConnInfo struct {
 	Down       uint64    `json:"down"`
 }
 
-func (s *core) connections() []ConnInfo {
+// snapshotFlows captures both sets under the same lock as flow.end. Ring
+// entries are replaced, never edited; clone their nested data after unlock.
+func (s *core) snapshotFlows(limit int) ([]*flow, []ClosedConn) {
 	s.flowMu.Lock()
+	defer s.flowMu.Unlock()
 	list := make([]*flow, 0, len(s.flows))
 	for _, f := range s.flows {
 		list = append(list, f)
 	}
-	s.flowMu.Unlock()
+	closed := make([]ClosedConn, min(limit, s.closedSize))
+	for i := range closed {
+		closed[i] = s.closed[(s.closedNext-1-i+len(s.closed))%len(s.closed)]
+	}
+	return list, closed
+}
+
+func (s *core) connections() []ConnInfo {
+	list, _ := s.snapshotFlows(0)
+	return connectionInfos(list)
+}
+
+func connectionInfos(list []*flow) []ConnInfo {
 	now := time.Now()
 	out := make([]ConnInfo, 0, len(list))
 	for _, f := range list {
@@ -906,12 +928,7 @@ func (s *core) closeFlow(id uint64) bool {
 }
 
 func (s *core) closeAllFlows() int {
-	s.flowMu.Lock()
-	list := make([]*flow, 0, len(s.flows))
-	for _, f := range s.flows {
-		list = append(list, f)
-	}
-	s.flowMu.Unlock()
+	list, _ := s.snapshotFlows(0)
 	for _, f := range list {
 		f.killed.Store(true)
 		f.cancel()

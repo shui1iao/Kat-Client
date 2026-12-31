@@ -37,11 +37,19 @@ pub(super) mod core_process {
             RUNNING.set(false);
             Ok(())
         }
-        pub async fn prepare_update_shutdown(&self, _: Duration) -> Result<()> { unreachable!() }
+        pub async fn prepare_update_shutdown(&self, _: Duration) -> Result<()> {
+            assert!(!proxy::enabled()?);
+            RUNNING.set(false);
+            Ok(())
+        }
         pub async fn hello(&self) -> Result<()> { Ok(()) }
         pub async fn request(&self, method: &str, _: Value, _: Duration) -> Result<Value> {
             if method == "network.tun.status" {
                 return Ok(service_client::native());
+            }
+            if method == "core.stop" {
+                RUNNING.set(false);
+                return Ok(Value::Null);
             }
             if method == "core.start" {
                 RUNNING.set(true);
@@ -101,9 +109,11 @@ mod service_client {
                "cleanup_complete": !ACTIVE.get() && !PENDING.get(), "cleanup_pending": PENDING.get()})
     }
     async fn call(_: ServiceRequest) -> Result<Value> { unreachable!() }
-    pub async fn status(_: Option<String>, _: &NetworkController) -> Result<(SwitchStatus, ServiceStatus)> {
+    pub async fn status(error: Option<String>, _: &NetworkController) -> Result<(SwitchStatus, ServiceStatus)> {
         if READ_BUSY.get() { return Err(Error::new("CORE_BUSY", "test post-write failure")); }
-        Ok((reported_tun(&native()), ServiceStatus { installed:true, running:true, state:"running".into() }))
+        let mut tun = reported_tun(&native());
+        if let Some(code) = error { tun.error = Some(code); tun.state = "error".into(); }
+        Ok((tun, ServiceStatus { installed:true, running:true, state:"running".into() }))
     }
     impl NetworkController {
         fn tun_failure(&self, _: Phase, _: &Error, _: Stage) {}
@@ -143,8 +153,45 @@ mod service_client {
     }
     include!("../../src/windows/tun_operation.rs");
 }
-#[path = "../../src/windows/network.rs"]
-mod network;
+// The update tests use an in-memory HTTP/SOCKS peer only. Existing socket-race
+// tests continue using their own real loopback listeners.
+thread_local! { static IN_MEMORY: Cell<bool> = const { Cell::new(false) }; }
+#[allow(unused_imports)] // The in-memory stream exposes read_exact/write_all directly.
+mod network {
+    mod tokio {
+        pub use ::tokio::{io, sync, task, task_local, time};
+        pub mod net {
+            use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
+            pub enum TcpStream { Memory(::tokio::io::DuplexStream), Socket(::tokio::net::TcpStream) }
+            impl TcpStream {
+                pub async fn connect(addr: (&str, u16)) -> std::io::Result<Self> {
+                    if !super::super::super::IN_MEMORY.get() {
+                        return ::tokio::net::TcpStream::connect(addr).await.map(Self::Socket);
+                    }
+                    assert_eq!(addr, ("127.0.0.1", 7890));
+                    let (client, mut peer) = ::tokio::io::duplex(256);
+                    ::tokio::spawn(async move {
+                        let mut buf = [0;128];
+                        peer.read(&mut buf).await.unwrap();
+                        let reply: &[u8] = if buf[0] == 5 { &[5,0] } else { b"HTTP/1.1" };
+                        peer.write_all(reply).await.unwrap();
+                    });
+                    Ok(Self::Memory(client))
+                }
+                pub fn set_nodelay(&self, on: bool) -> std::io::Result<()> {
+                    match self { Self::Memory(_) => Ok(()), Self::Socket(s) => s.set_nodelay(on) }
+                }
+                pub async fn write_all(&mut self, b: &[u8]) -> std::io::Result<()> {
+                    match self { Self::Memory(s) => s.write_all(b).await, Self::Socket(s) => s.write_all(b).await }
+                }
+                pub async fn read_exact(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                    match self { Self::Memory(s) => s.read_exact(b).await, Self::Socket(s) => s.read_exact(b).await }
+                }
+            }
+        }
+    }
+    include!("../../src/windows/network.rs");
+}
 
 #[tokio::test]
 async fn regression_watchdog_exit_is_not_proxy_enable_success() {
@@ -731,5 +778,274 @@ async fn hidden_tray_rejects_queued_off_before_monitor_refresh() {
     assert_eq!(proxy::fallback_guard().unwrap(), before);
     assert!(proxy::journal_path().unwrap().exists());
     assert!(c.tray_proxy_set(true).await.unwrap().system_proxy.enabled);
+    retire(&c);
+}
+
+fn update_policy() -> crate::lifecycle::ShutdownPolicy {
+    use crate::lifecycle::Handoff;
+    let Handoff::Save(policy) = Handoff::verified("core", Some(("core", "prepared"))).unwrap() else { panic!() };
+    policy
+}
+
+fn update_fixture() -> NetworkController {
+    crate::proxy_commit_test::RACE.set("single");
+    IN_MEMORY.set(true);
+    LIVE_WATCHDOG.set(true);
+    NetworkController::new(identity::workspace().unwrap(), Some(core_process::CoreProcess(7890))).unwrap()
+}
+
+fn proxy_plan(tun: bool) -> Result<Option<crate::preferences::StartupPlan>> {
+    Ok(Some(crate::preferences::startup_plan(crate::preferences::NetworkIntent { system_proxy: true, tun })))
+}
+
+async fn withdraw_for_update(c: &NetworkController) {
+    assert!(c.proxy_set(true).await.unwrap().system_proxy.enabled);
+    let admission = c.lifecycle.begin_update_shutdown(update_policy()).unwrap();
+    c.prepare_update_shutdown(admission).await.unwrap();
+    assert!(!RUNNING.get() && !proxy::enabled().unwrap());
+    assert!(!c.fallback_allowed());
+    assert!(!c.lifecycle.allow_crash_recovery());
+}
+
+#[tokio::test]
+async fn update_recovery_ack_failure_restores_owned_proxy_and_tun_then_exact_pac() {
+    let c = update_fixture();
+    external_pac();
+    c.tun_set(true).await.unwrap();
+    withdraw_for_update(&c).await;
+    assert_pac_active();
+    assert!(!c.tick().await);
+    // Simulate a missing ACK: the GUI keeps app_restarting set throughout.
+    c.resume_update_network(proxy_plan(true)).await.unwrap();
+    assert!(RUNNING.get() && proxy::enabled().unwrap());
+    assert!(c.status().await.unwrap().tun.enabled);
+    assert!(!c.fallback_allowed());
+    assert_eq!(c.lifecycle.snapshot(), (false, false, true, false));
+    assert!(matches!(c.lifecycle.begin_quit(), crate::lifecycle::QuitAdmission::ShowMainBlocked));
+    c.lifecycle.app_restarting.store(false, SeqCst);
+    c.cleanup().await.unwrap();
+    retire(&c);
+    assert_pac_active();
+}
+
+#[tokio::test]
+async fn update_recovery_rejects_external_change_even_while_proxy_is_off() {
+    let c = update_fixture();
+    withdraw_for_update(&c).await;
+    crate::proxy_commit_test::STATE.with_borrow_mut(|s| s[0].bypass = "*.edited".into());
+    let e = c.resume_update_network(proxy_plan(false)).await.unwrap_err();
+    retire(&c);
+    assert_eq!(e.code, "PROXY_CONFLICT");
+    assert!(!proxy::enabled().unwrap());
+    crate::proxy_commit_test::STATE.with_borrow(|s| assert_eq!(s[0].bypass, "*.edited"));
+}
+
+#[tokio::test]
+async fn update_recovery_stopped_core_consumes_proof_without_restarting() {
+    let c = update_fixture();
+    withdraw_for_update(&c).await;
+    c.resume_update_network(Ok(None)).await.unwrap();
+    assert_eq!(STARTS.get(), 0);
+    assert!(!RUNNING.get() && !proxy::enabled().unwrap());
+    assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "CORE_BUSY");
+    assert!(!RUNNING.get() && !proxy::enabled().unwrap());
+}
+
+#[tokio::test]
+async fn update_recovery_no_takeover_from_preexisting_external_off() {
+    let c = update_fixture();
+    c.proxy_set(true).await.unwrap();
+    crate::proxy_commit_test::STATE.with_borrow_mut(|s| { s[0].flags = 1; s[0].flags_ui = 1; });
+    let admission = c.lifecycle.begin_update_shutdown(update_policy()).unwrap();
+    c.prepare_update_shutdown(admission).await.unwrap();
+    assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "PROXY_CONFLICT");
+    assert!(!proxy::enabled().unwrap());
+}
+
+#[tokio::test]
+async fn update_recovery_concurrent_quit_or_install_vetoes_replay() {
+    let c = update_fixture();
+    for flag in [&c.lifecycle.quitting, &c.lifecycle.installing, &c.lifecycle.restarting, &c.quit_waiting] {
+        RUNNING.set(true);
+        withdraw_for_update(&c).await;
+        flag.store(true, SeqCst);
+        assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "CORE_BUSY");
+        assert!(!RUNNING.get() && !proxy::enabled().unwrap());
+        flag.store(false, SeqCst);
+        c.lifecycle.app_restarting.store(false, SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn update_recovery_ordinary_restart_has_no_update_permission() {
+    let c = update_fixture();
+    c.lifecycle.begin_restart_app().unwrap();
+    assert!(c.lifecycle.begin_update_shutdown(update_policy()).is_err());
+    let foreign = crate::lifecycle::LifecycleFlags::new();
+    let receipt = foreign.begin_update_shutdown(update_policy()).unwrap();
+    assert_eq!(c.prepare_update_shutdown(receipt).await.unwrap_err().code, "UPDATE_BUSY");
+    assert!(!c.fallback_allowed());
+    assert_eq!(crate::lifecycle::StartupOps::proxy(&c).await.unwrap_err().code, "CORE_BUSY");
+    assert!(!proxy::enabled().unwrap());
+}
+
+#[tokio::test]
+async fn update_recovery_confirmed_off_drops_only_obsolete_tun_authorization() {
+    let c = update_fixture();
+    FAILURE.set("cancel");
+    assert_eq!(c.tun_set(true).await.unwrap_err().code, "TUN_WAITING_AUTHORIZATION");
+    assert_eq!(c.tun_snapshot().state, "error");
+    assert_eq!(c.status().await.unwrap().tun.state, "error");
+    let off = c.tun_set(false).await.unwrap().tun;
+    assert_eq!(off.state, "off");
+    assert!(!off.intent && !off.enabled && off.error.is_none());
+    assert_eq!(c.tun_snapshot().state, "off");
+    assert!(proxy::enabled().unwrap());
+    for fault in ["RECOVERY_PENDING", "TUN_OPERATION_FAILED", "HANDOVER_PROXY_RECOVERY_PENDING"] {
+        *c.tun_error.lock().unwrap() = Some(fault.into());
+        assert_eq!(c.tun_set(false).await.unwrap().tun.error.as_deref(), Some(fault));
+        assert_eq!(c.tun_snapshot().error.as_deref(), Some(fault));
+    }
+    retire(&c);
+}
+
+#[tokio::test]
+async fn update_recovery_core_stop_fences_pending_and_inflight_startup_authorization() {
+    let c = update_fixture();
+    let store = crate::user_store::Store::new(identity::workspace().unwrap()).unwrap();
+    crate::preferences::set_intent(&store, None, Some(true)).unwrap();
+    c.startup_tun_pending.store(true, SeqCst);
+    // A cancelled first prompt is still visible while the user retries.
+    *c.tun_error.lock().unwrap() = Some("TUN_WAITING_AUTHORIZATION".into());
+    assert_eq!(c.status().await.unwrap().tun.state, "error");
+    let attempt = c.begin_startup_tun_attempt().unwrap();
+    assert!(c.current_startup_tun_attempt(attempt));
+    c.core_mutation("core.stop", Value::Null, Duration::from_secs(1)).await.unwrap();
+    assert!(!RUNNING.get());
+    assert!(c.begin_startup_tun_attempt().is_none());
+    assert_eq!(c.tun_snapshot().state, "off");
+    assert!(crate::preferences::intent(&store).unwrap().tun, "stop is not a change to startup policy");
+    crate::lifecycle::StartupOps::start_core(&c).await.unwrap();
+    assert!(!c.current_startup_tun_attempt(attempt));
+    assert!(!c.status().await.unwrap().tun.intent && !proxy::enabled().unwrap());
+    // A later failed update must not use the saved startup policy to undo
+    // the session stop, even though the pending prompt has been dismissed.
+    let previous = c.tun_attempt.load(SeqCst);
+    let admission = c.lifecycle.begin_update_shutdown(update_policy()).unwrap();
+    c.prepare_update_shutdown(admission).await.unwrap();
+    let intent = crate::preferences::intent(&store).unwrap();
+    c.resume_update_network(Ok(Some(crate::preferences::startup_plan(intent)))).await.unwrap();
+    assert_eq!(c.tun_attempt.load(SeqCst), previous);
+    assert!(RUNNING.get() && !c.tun_snapshot().intent);
+}
+
+#[tokio::test]
+async fn update_recovery_tun_only_failure_never_takes_over_disabled_proxy() {
+    let c = update_fixture();
+    c.tun_set(true).await.unwrap();
+    let admission = c.lifecycle.begin_update_shutdown(update_policy()).unwrap();
+    c.prepare_update_shutdown(admission).await.unwrap();
+    FAILURE.set("cancel");
+    let intent = crate::preferences::NetworkIntent { system_proxy: false, tun: true };
+    let error = c.resume_update_network(Ok(Some(crate::preferences::startup_plan(intent)))).await.unwrap_err();
+    assert_eq!(error.code, "TUN_WAITING_AUTHORIZATION");
+    assert!(c.base_error().is_none());
+    assert!(!proxy::enabled().unwrap());
+    assert!(!crate::proxy_commit_test::journal_path().unwrap().exists());
+}
+
+#[tokio::test]
+async fn update_recovery_proxy_only_success_does_not_lift_the_monitor_gate() {
+    let c = update_fixture();
+    withdraw_for_update(&c).await;
+    let restore = c.resume_update_network(proxy_plan(false));
+    let outside = async {
+        assert!(!c.fallback_allowed());
+        assert!(!c.lifecycle.allow_crash_recovery());
+        assert_eq!(c.ensure_fallback_allowed().unwrap_err().code, "CORE_BUSY");
+    };
+    let (restored, ()) = tokio::join!(restore, outside);
+    restored.unwrap();
+    assert!(proxy::enabled().unwrap());
+    assert!(!c.fallback_allowed());
+    retire(&c);
+}
+
+#[tokio::test]
+async fn update_recovery_same_instance_must_finish_previous_watchdog_retirement() {
+    use std::os::fd::AsFd;
+    let c = update_fixture();
+    withdraw_for_update(&c).await;
+    // Inject the retained child from an interrupted shutdown. Hold a second
+    // writer so that the fixture's cat cannot exit on the first close.
+    let old = watchdog::spawn(1).unwrap();
+    let hold = old.stdin.as_ref().unwrap().as_fd().try_clone_to_owned().unwrap();
+    *c.watchdog.lock().unwrap() = Some(old);
+    c.finish_recovered_epoch(false).await.unwrap(); // original, usable watcher
+    assert!(c.watchdog.lock().unwrap().as_ref().unwrap().stdin.is_some());
+    let err = c.finish_recovered_epoch(true).await.unwrap_err();
+    assert_eq!(err.code, "WATCHDOG_WAIT");
+    assert!(c.watchdog.lock().unwrap().as_ref().unwrap().stdin.is_none());
+    let retry = async {
+        c.finish_recovered_epoch(false).await?;
+        c.resume_update_network(proxy_plan(false)).await
+    };
+    tokio::pin!(retry);
+    assert!(tokio::time::timeout(Duration::from_millis(60), &mut retry).await.is_err());
+    assert_eq!(STARTS.get(), 0);
+    assert!(!proxy::enabled().unwrap());
+    drop(hold);
+    retry.await.unwrap();
+    assert!(proxy::enabled().unwrap());
+    assert!(c.watchdog.lock().unwrap().as_ref().unwrap().stdin.is_some());
+    assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "CORE_BUSY");
+    retire(&c);
+}
+
+#[tokio::test]
+async fn update_recovery_uninstall_and_legacy_setup_save_without_replay() {
+    use crate::lifecycle::Handoff;
+    for kind in ["uninstall", "client"] {
+        let c = update_fixture();
+        c.proxy_set(true).await.unwrap();
+        let Handoff::Save(policy) = Handoff::verified(kind, None).unwrap() else { panic!() };
+        let admission = c.lifecycle.begin_update_shutdown(policy).unwrap();
+        c.prepare_update_shutdown(admission).await.unwrap();
+        assert!(!RUNNING.get() && !proxy::enabled().unwrap());
+        assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "CORE_BUSY");
+        assert!(RUNNING.get() && !proxy::enabled().unwrap());
+        retire(&c);
+    }
+}
+
+#[tokio::test]
+async fn update_recovery_cancelled_startup_tun_stays_pending_without_a_new_attempt() {
+    for system_proxy in [false, true] {
+        let c = update_fixture();
+        if system_proxy { c.proxy_set(true).await.unwrap(); }
+        c.startup_tun_pending.store(true, SeqCst);
+        *c.tun_error.lock().unwrap() = Some("TUN_WAITING_AUTHORIZATION".into());
+        let attempt = c.tun_attempt.load(SeqCst);
+        let admission = c.lifecycle.begin_update_shutdown(update_policy()).unwrap();
+        c.prepare_update_shutdown(admission).await.unwrap();
+        let intent = crate::preferences::NetworkIntent { system_proxy, tun: true };
+        c.resume_update_network(Ok(Some(crate::preferences::startup_plan(intent)))).await.unwrap();
+        assert_eq!(c.tun_attempt.load(SeqCst), attempt);
+        assert!(c.startup_tun_pending.load(SeqCst));
+        assert_eq!(c.tun_snapshot().error.as_deref(), Some("TUN_WAITING_AUTHORIZATION"));
+        assert!(RUNNING.get() && !c.tun_snapshot().enabled);
+        assert_eq!(proxy::enabled().unwrap(), system_proxy);
+        retire(&c);
+    }
+}
+
+#[tokio::test]
+async fn update_recovery_rollback_does_not_get_normal_update_permission() {
+    let c = update_fixture();
+    c.proxy_set(true).await.unwrap();
+    c.lifecycle.begin_rollback_shutdown().unwrap();
+    c.prepare_rollback_cleanup().await.unwrap();
+    assert_eq!(c.resume_update_network(proxy_plan(false)).await.unwrap_err().code, "CORE_BUSY");
+    assert!(!proxy::enabled().unwrap());
     retire(&c);
 }

@@ -12,7 +12,8 @@ export function ProbeSettings({ c }: { c: Client }) {
 
 function ProbeForm({ c }: { c: Client }) {
   const accepted = useMemo(() => probeDraft(c.source!), [c.source]);
-  const draft = useFormDraft(accepted);
+  const draft = useFormDraft(accepted, c.doc.formDrafts, 'probe');
+  const saving = c.doc.saving || c.busy.has('save');
   const { value, changed, set } = draft;
   const detected = Object.entries(PROBE_URLS).find(([, url]) => url === value.probe_url)?.[0] ?? 'custom';
   const [error, setError] = useState('');
@@ -117,7 +118,7 @@ function ProbeForm({ c }: { c: Client }) {
         <button
           type="button"
           className="btn sm"
-          disabled={!changed.size || c.doc.saving}
+          disabled={!changed.size || saving}
           onClick={() => {
             draft.reset();
             setCustom(false);
@@ -126,8 +127,8 @@ function ProbeForm({ c }: { c: Client }) {
         >
           取消更改
         </button>
-        <button className="btn sm primary" type="submit" disabled={!changed.size || c.doc.saving || c.doc.dirty}>
-          <StableText current={changed.size && c.doc.saving ? '保存中…' : '保存测速设置'} items={['保存测速设置', '保存中…']} />
+        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty}>
+          <StableText current={changed.size && saving ? '保存中…' : '保存测速设置'} items={['保存测速设置', '保存中…']} />
         </button>
       </div>
     </form>

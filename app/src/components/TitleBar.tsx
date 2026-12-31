@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { memo, useRef } from 'react';
+import { useResetHover } from '../lib/useResetHover';
 import { Icon } from './Icon';
 import { tip } from './Tooltip';
 import type { Theme } from '../lib/theme';
@@ -29,9 +30,21 @@ export function WindowButtons({
   onMaximize: () => void;
   onClose: () => void;
 }) {
+  // WebView2 can retain :hover when the HWND disappears before pointerleave.
+  // Only a real pointer event over the caption can arm hover again. Don't blur
+  // the focused element: keyboard navigation has its own focus indicator.
+  const keys = useRef<HTMLDivElement>(null);
+  const reset = () => keys.current?.removeAttribute('data-pointer');
+  useResetHover(reset);
   return (
-    <div className="winbtns">
-      <button type="button" {...tip('最小化')} aria-label="最小化" disabled={disabled} onClick={onMinimize}>
+    <div className="winbtns" ref={keys}
+      onPointerMove={e => {
+        if (e.pointerType !== 'touch' && !e.buttons && !e.currentTarget.hasAttribute('data-pointer')) {
+          e.currentTarget.setAttribute('data-pointer', '');
+        }
+      }}
+      onPointerLeave={reset} onPointerCancel={reset}>
+      <button type="button" {...tip('最小化')} aria-label="最小化" disabled={disabled} onClick={() => { reset(); onMinimize(); }}>
         <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0 5.5h10" stroke="currentColor" />
         </svg>
@@ -41,7 +54,7 @@ export function WindowButtons({
           <rect x=".5" y=".5" width="9" height="9" rx="1" fill="none" stroke="currentColor" />
         </svg>
       </button>
-      <button type="button" className="close" {...tip(closeLabel)} aria-label="关闭窗口" disabled={disabled} onClick={onClose}>
+      <button type="button" className="close" {...tip(closeLabel)} aria-label="关闭窗口" disabled={disabled} onClick={() => { reset(); onClose(); }}>
         <svg width="13" height="13" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5.5l9 9M9.5.5l-9 9" stroke="currentColor" />
         </svg>

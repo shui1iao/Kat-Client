@@ -384,19 +384,23 @@ func (r *internalDNS) storeAnswerLocked(name string, ips []netip.Addr, server st
 	if r.capacity == 0 || !expires.After(now) {
 		return
 	}
-	var oldest string
-	var earliest time.Time
-	for k, e := range r.cache {
-		if !e.expires.After(now) {
-			delete(r.cache, k)
-			continue
-		}
-		if earliest.IsZero() || e.expires.Before(earliest) {
-			oldest, earliest = k, e.expires
-		}
-	}
+	// Reads and list snapshots already reject stale entries. As with the wire
+	// cache, only a new key at capacity needs a sweep and possibly eviction.
 	if _, ok := r.cache[name]; !ok && len(r.cache) >= r.capacity {
-		delete(r.cache, oldest)
+		var oldest string
+		var earliest time.Time
+		for k, e := range r.cache {
+			if e.epoch != epoch || !e.expires.After(now) {
+				delete(r.cache, k)
+				continue
+			}
+			if earliest.IsZero() || e.expires.Before(earliest) {
+				oldest, earliest = k, e.expires
+			}
+		}
+		if len(r.cache) >= r.capacity {
+			delete(r.cache, oldest)
+		}
 	}
 	r.cache[name] = dnsCacheEntry{ips: append([]netip.Addr(nil), ips...), expires: expires, server: server, epoch: epoch}
 }

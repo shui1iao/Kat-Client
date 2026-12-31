@@ -150,12 +150,16 @@ export const Orbit = memo(function Orbit({
 function RegionMenu({ c, region, onConnections }: { c: Client; region: string; onConnections?: () => void }) {
   const here = (name: string) => (regionOf(c.label(name)) ?? regionOf(name))?.iso === region;
   const nodes = (c.status?.nodes ?? []).filter((n) => here(n.name));
-  const ms = (name: string) => {
-    const n = nodes.find((x) => x.name === name);
-    return n && !n.probe_error && n.probe_ms != null ? n.probe_ms : Infinity;
-  };
+  // Pick the first fastest member in configuration order. Avoid a full
+  // node scan on every sort comparison when opening a large region menu.
+  const latency = new Map(nodes.map(n => [n.name, n.probe_error ? Infinity : n.probe_ms ?? Infinity]));
   const targets = (c.status?.groups ?? []).filter((g) => g.type === 'select').flatMap((g) => {
-    const best = g.members.map((m) => m.name).filter(here).sort((a, b) => ms(a) - ms(b))[0];
+    let best: string | undefined, lowest = Infinity;
+    for (const { name } of g.members) {
+      if (!here(name)) continue;
+      const ms = latency.get(name) ?? Infinity;
+      if (best === undefined || ms < lowest) { best = name; lowest = ms; }
+    }
     return best ? [{ group: g.name, best, current: !!g.current && here(g.current) }] : [];
   });
   return (
@@ -163,7 +167,7 @@ function RegionMenu({ c, region, onConnections }: { c: Client; region: string; o
       <MenuItem icon="bolt" disabled={c.probeLocked || !nodes.length || c.busy.has('probe.nodes')} onClick={() => void c.probeNodes(nodes.map((n) => n.name))}>测速</MenuItem>
       <MenuItem icon="connections" disabled={!onConnections} onClick={onConnections}>查看连接</MenuItem>
       {targets.map((t) => (
-        <MenuItem key={t.group} icon="layers" disabled={t.current} onClick={() => void c.selectMember(t.group, t.best)}>
+        <MenuItem key={t.group} icon="layers" disabled={c.checkingStatus || t.current} onClick={() => void c.selectMember(t.group, t.best)}>
           {t.current ? `${c.label(t.group)} 已在使用此地区` : `${c.label(t.group)} 切换到 ${c.label(t.best)}`}
         </MenuItem>
       ))}

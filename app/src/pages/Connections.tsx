@@ -1,5 +1,6 @@
 import { metric } from '../components/metric';
 import { useVirtualRows } from '../lib/virtualRows';
+import { useResetHover } from '../lib/useResetHover';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
 import { processCounts } from '../client/flowRule';
@@ -69,7 +70,7 @@ export function Connections({
   const sortBy = tab === 'closed' && preferredSort === 'rate' ? 'traffic' : preferredSort;
   const [groupByProc, setGroupByProc] = useState(false);
   const [openProcs, setOpenProcs] = useState<Set<string>>(() => new Set());
-  const [localSelectedId, setLocalSelectedId] = useState<number | null>(null);
+  const [localSelection, setLocalSelection] = useState<{ instance?: string; id: number } | null>(null);
   const { entryProps, editor } = useFlowEntries(c);
   const [closing, setClosing] = useState(false);
   const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
@@ -128,13 +129,15 @@ export function Connections({
     }
   };
   const handleTableMouseLeave = () => {
-    if (!paused) setFrozenSnap(null);
+    setFrozenSnap(prev => prev?.paused ? prev : null);
   };
+  useResetHover(handleTableMouseLeave);
 
-  const activeSelectedId = selectedId !== undefined ? selectedId : localSelectedId;
+  const localId = localSelection && localSelection.instance === instance ? localSelection.id : null;
+  const activeSelectedId = selectedId !== undefined ? selectedId : localId;
   const toggleConn = (id: number) => {
     const next = activeSelectedId === id ? null : id;
-    setLocalSelectedId(next);
+    if (selectedId === undefined) setLocalSelection(next === null ? null : { instance, id: next });
     onSelectId?.(next);
   };
 
@@ -327,7 +330,7 @@ export function Connections({
 
     return (
       <FlowEntry
-        key={x.id + (tab === 'closed' ? 'c' : 'a')}
+        key={`${instance ?? ''}:${tab}:${x.id}`}
         {...entryProps}
         kind={tab}
         entry={x}
@@ -462,6 +465,7 @@ export function Connections({
           aria-busy={c.checkingConnections}
           aria-label={tab === 'active' ? '活跃连接' : '已关闭连接'}
           onMouseEnter={handleTableMouseEnter}
+          onMouseMove={frozen ? undefined : handleTableMouseEnter}
           onMouseLeave={handleTableMouseLeave}
         >
           {!groupByProc ? (
@@ -573,7 +577,7 @@ export function Connections({
 
       {menu.element}
       {editor}
-      {confirmation && !readOnly && (
+      {confirmation && confirmation.connection_instance === instance && !readOnly && (
         <Modal
           readOnly
           size="sm"

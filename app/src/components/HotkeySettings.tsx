@@ -18,7 +18,7 @@ export function HotkeySettings({ c }: { c: Client }) {
 
 function HotkeyForm({ c }: { c: Client }) {
   const accepted = useMemo(() => normalizeHotkeys(c.desktop?.preferences?.hotkeys), [c.desktop]);
-  const draft = useFormDraft(accepted);
+  const draft = useFormDraft(accepted, c.doc.formDrafts, 'hotkeys');
   const { value, changed, set } = draft;
   const [recording, setRecording] = useState<keyof Hotkeys | null>(null);
   const [error, setError] = useState('');
@@ -38,7 +38,7 @@ function HotkeyForm({ c }: { c: Client }) {
           return;
         }
         try {
-          await draft.save(() => c.setPreferences({ hotkeys: validation.normalized }), true);
+          await draft.save(() => c.setPreferences({ hotkeys: validation.normalized }));
           setRecording(null);
         } catch (err) {
           setError(errorText(err));

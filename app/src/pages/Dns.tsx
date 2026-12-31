@@ -1,5 +1,5 @@
 import { metric } from '../components/metric';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ToolPopover } from '../components/ToolPopover';
 import { LocalError } from '../components/Editors';
 import { DomainIcon } from '../components/EntityIcons';
@@ -78,9 +78,6 @@ function inferRecordType(addr: string, fallback = 'A'): string {
 
 interface AddrPopState {
   key: string;
-  domain: string;
-  qtype: string;
-  addrs: string[];
   anchor: HTMLElement;
 }
 
@@ -127,6 +124,8 @@ export function Dns({
     keep: KEEP,
     normalize: normalizeDNSLogs,
     merge: mergeDNSLogs,
+    // Sequence numbers can repeat in the first batch of a new log instance.
+    onReset: () => setAddrPop(null),
   });
 
   // --- DNS Cache state ---
@@ -207,9 +206,10 @@ export function Dns({
   const vCache = useVirtualRows(cacheScrollRef, shownCache.length, 52);
   const ipv6On = !!c.source?.client?.ipv6;
 
-  const toggleAddrPop = (key: string, domain: string, qtype: string, addrs: string[], anchor: HTMLElement) => {
-    setAddrPop((cur) => (cur && cur.key === key ? null : { key, domain, qtype, addrs, anchor }));
-  };
+  // A filtered, evicted or single-address row must not reopen on a later poll.
+  useLayoutEffect(() => {
+    if (addrPop && !addrPop.anchor.isConnected) setAddrPop(null);
+  });
 
   return (
     <div className="dns-page">
@@ -248,7 +248,7 @@ export function Dns({
                 ref={queryBtnRef}
                 type="button"
                 className="btn primary"
-                disabled={!running}
+                disabled={!running || c.checkingStatus}
                 aria-pressed={queryOpen}
                 onClick={() => setQueryOpen((v) => !v)}
               >
@@ -259,7 +259,7 @@ export function Dns({
               <button
                 type="button"
                 className="btn"
-                disabled={!canClearDnsCache(running, c.busy)}
+                disabled={c.checkingStatus || !canClearDnsCache(running, c.busy)}
                 onClick={() => void clearAllCache()}
               >
                 {cleared !== null ? `已清除 ${cleared}` : '清除缓存'}
@@ -312,8 +312,8 @@ export function Dns({
                       domain={e.name || '—'}
                       qtype={qtype}
                       moreLabel={`查看全部 ${addrs.length} 条解析结果`}
-                      activePopKey={addrPop?.key}
-                      onTogglePop={toggleAddrPop}
+                      activePop={addrPop}
+                      onPopChange={setAddrPop}
                       emptyText={
                         e.outcome === 'ok'
                           ? `${qtype} 记录已应答`
@@ -388,8 +388,8 @@ export function Dns({
                       domain={it.name || '—'}
                       qtype={qtype}
                       moreLabel={`查看全部 ${addrs.length} 条缓存地址`}
-                      activePopKey={addrPop?.key}
-                      onTogglePop={toggleAddrPop}
+                      activePop={addrPop}
+                      onPopChange={setAddrPop}
                       emptyText={`${qtype} 缓存已就绪`}
                     />
                       <span className="row-s" {...tip(it.server || serverText, true)}>{serverText}</span>
@@ -430,7 +430,6 @@ export function Dns({
         close={() => setQueryOpen(false)}
         onQueried={() => void pullNow()}
       />
-      {addrPop && <DnsAddrPopover pop={addrPop} close={() => setAddrPop(null)} />}
     </div>
   );
 }
@@ -457,8 +456,8 @@ function DnsAddrCell({
   qtype,
   moreLabel,
   emptyText,
-  activePopKey,
-  onTogglePop,
+  activePop,
+  onPopChange,
 }: {
   addrs: string[];
   popKey: string;
@@ -466,13 +465,13 @@ function DnsAddrCell({
   qtype: string;
   moreLabel: string;
   emptyText: string;
-  activePopKey?: string;
-  onTogglePop: (key: string, domain: string, qtype: string, addrs: string[], anchor: HTMLElement) => void;
+  activePop: AddrPopState | null;
+  onPopChange: (pop: AddrPopState | null) => void;
 }) {
   const { copied, copy: copyClipboard } = useClipboardCopy(1400);
   const primaryIp = addrs[0] ?? '';
   const extraCount = Math.max(0, addrs.length - 1);
-  const isOpen = activePopKey === popKey;
+  const isOpen = extraCount > 0 && activePop?.key === popKey;
   const copyPrimary = () => {
     if (!primaryIp) return;
     void copyClipboard(primaryIp);
@@ -491,11 +490,14 @@ function DnsAddrCell({
               aria-haspopup="dialog"
               aria-expanded={isOpen}
               aria-label={moreLabel}
-              onClick={(ev) => onTogglePop(popKey, domain, qtype, addrs, ev.currentTarget)}
+              onClick={(ev) => onPopChange(isOpen ? null : { key: popKey, anchor: ev.currentTarget })}
               {...tip(moreLabel)}
             >
               +{extraCount}
             </button>
+          )}
+          {isOpen && (
+            <DnsAddrPopover anchor={activePop.anchor} domain={domain} qtype={qtype} addrs={addrs} close={() => onPopChange(null)} />
           )}
           <span className="dns-copied-slot" role="status" aria-live="polite">
             {copied ? '已复制' : ''}
@@ -525,26 +527,33 @@ function DnsRecordRow({ type, addr }: { type: string; addr: string }) {
   );
 }
 
-function DnsAddrPopover({ pop, close }: { pop: AddrPopState; close: () => void }) {
+function DnsAddrPopover({ anchor, domain, qtype, addrs, close }: {
+  anchor: HTMLElement;
+  domain: string;
+  qtype: string;
+  addrs: string[];
+  close: () => void;
+}) {
+  const text = addrs.join('\n');
   return (
     <ToolPopover
       open
-      anchorEl={pop.anchor}
+      anchorEl={anchor}
       width={320}
       estHeight={236}
       closeOnScroll
-      title={pop.domain}
-      ariaLabel={`${pop.domain} 全部解析结果`}
+      title={domain}
+      ariaLabel={`${domain} 全部解析结果`}
       titleMono
-      hint={`${pop.addrs.length} 条`}
-      headExtra={<CopyButton variant="link" text={pop.addrs.join('\n')} label="复制全部" />}
+      hint={`${addrs.length} 条`}
+      headExtra={<CopyButton key={text} variant="link" text={text} label="复制全部" />}
       closeLabel="关闭"
       className="dns-addr-pop"
       close={close}
     >
       <div className="dns-addr-pop-list">
-        {pop.addrs.map((addr, i) => (
-          <DnsRecordRow key={`${i}:${addr}`} type={inferRecordType(addr, pop.qtype)} addr={addr} />
+        {addrs.map((addr, i) => (
+          <DnsRecordRow key={`${i}:${addr}`} type={inferRecordType(addr, qtype)} addr={addr} />
         ))}
       </div>
     </ToolPopover>
@@ -575,6 +584,7 @@ function DnsQueryPopover({
   const querySeq = useRef(0);
   const [querying, setQuerying] = useState(false);
   const busy = querying || c.busy.has('dns-quick-query');
+  const locked = busy || c.checkingStatus || !running;
 
   useEffect(() => {
     if (!open) {
@@ -584,6 +594,7 @@ function DnsQueryPopover({
   }, [open]);
 
   const submit = () => {
+    if (locked || c.awaitingRefresh('dns-quick-query')) return;
     const parsed = parseDnsQueryInput(name);
     if (!parsed.ok) {
       querySeq.current += 1;
@@ -664,7 +675,7 @@ function DnsQueryPopover({
           autoComplete="off"
           spellCheck={false}
           value={name}
-          disabled={!running || busy}
+          disabled={locked}
           onChange={(e) => {
             querySeq.current += 1;
             setQuerying(false);
@@ -676,7 +687,7 @@ function DnsQueryPopover({
           className="inp sm dns-query-type"
           ariaLabel="解析记录类型"
           value={type}
-          disabled={!running || busy}
+          disabled={locked}
           onChange={(v) => setType(v as typeof type)}
           options={[
             { value: 'both', label: 'A + AAAA' },
@@ -684,7 +695,7 @@ function DnsQueryPopover({
             { value: 'AAAA', label: '仅 AAAA' },
           ]}
         />
-        <button className="btn sm primary rule-judge-submit" type="submit" disabled={!running || !name.trim() || busy}>
+        <button className="btn sm primary rule-judge-submit" type="submit" disabled={locked || !name.trim()}>
           <StableText current={busy ? '解析中…' : '解析'} items={['解析', '解析中…']} />
         </button>
       </form>

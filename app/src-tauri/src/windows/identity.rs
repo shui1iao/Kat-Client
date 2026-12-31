@@ -80,13 +80,15 @@ pub fn wait_wake_event(h:&Handle)->bool{unsafe{WaitForSingleObject(h.0,INFINITE)
 pub fn wake_existing(){unsafe{
  if let Ok(name)=wake_event_name(){
   let ev=Handle(OpenEventW(EVENT_MODIFY_STATE,0,name.as_ptr()));
-  if !ev.0.is_null(){SetEvent(ev.0);}
+  // The running GUI owns first paint, maximization and focus. Bypassing it
+  // with SW_RESTORE can reveal a blank WebView or unmaximize the window.
+  if !ev.0.is_null() && SetEvent(ev.0)!=0{return;}
  }
  unsafe extern "system" fn visit(hwnd:windows_sys::Win32::Foundation::HWND,_:isize)->i32{use windows_sys::Win32::UI::WindowsAndMessaging::*;
   let mut title=[0u16;16];let n=GetWindowTextW(hwnd,title.as_mut_ptr(),16);if n!=3||&title[..3]!=[75,97,116]{return 1;}
   let mut pid=0;GetWindowThreadProcessId(hwnd,&mut pid);let p=Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,0,pid));if p.0.is_null(){return 1;}
   let matches=(||{Ok::<_,Error>(process_identity(p.0)?==current()?&&super::security::same_path(&super::security::image(p.0)?,&std::env::current_exe().map_err(|e|Error::io("HOST_PATH",&e))?))})().unwrap_or(false);
-  if matches{ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);return 0;}1
+  if matches && IsWindowVisible(hwnd)!=0{if IsIconic(hwnd)!=0{ShowWindow(hwnd,SW_RESTORE);}SetForegroundWindow(hwnd);return 0;}1
  }
  windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(Some(visit),0);
 }}

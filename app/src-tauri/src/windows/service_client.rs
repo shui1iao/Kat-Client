@@ -98,14 +98,30 @@ impl NetworkController {
   tokio::task::spawn_blocking(move||elevate(uninstall)).await.map_err(|_|Error::new("INSTALL_INTERRUPTED","Installer was interrupted"))??;self.status_unlocked().await
  }
  
+ // One sender for both the immediate settings receipt and periodic retry.
+ // Re-read after acquiring the lock. A failed reply may follow a committed
+ // service write, so even returning to the prior value needs confirmation.
+ pub(crate) async fn sync_retention(&self) -> Result<()> {
+    static CONFIRMED: tokio::sync::Mutex<Option<(u32, u32)>> = tokio::sync::Mutex::const_new(None);
+    let mut confirmed = CONFIRMED.lock().await;
+    let prior = confirmed.take();
+    let (_, running, pid) = scm::query()?;
+    if !running { return Ok(()); }
+    let days = crate::safe_archive::retention_days();
+    if prior != Some((pid, days)) {
+        self.tun_service(ServiceRequest::LogRetention { days }).await?;
+    }
+    *confirmed = Some((pid, days));
+    Ok(())
+ }
+
  pub async fn monitor(self:std::sync::Arc<Self>,feedback:impl Fn(Error)+Send+Sync+'static,phase:impl Fn(bool)+Send+Sync+'static){
-  let mut retained=(0u32,0u32);loop{tokio::time::sleep(Duration::from_secs(1)).await;
-   let days=crate::safe_archive::retention_days();
-   if let Ok((_,true,pid))=scm::query(){if retained!=(pid,days){if self.tun_service(ServiceRequest::LogRetention{days}).await.is_ok(){retained=(pid,days);}}}
+  loop{tokio::time::sleep(Duration::from_secs(1)).await;
+   let _ = self.sync_retention().await;
    if let Some(e)=self.monitor_once(&phase).await{feedback(e);}}
  }
  pub async fn startup_tun(&self,control:&tokio::sync::Mutex<()>,quitting:&std::sync::atomic::AtomicBool,app_restarting:&std::sync::atomic::AtomicBool)->Result<NetworkStatus>{
-  let attempt=self.tun_attempt.fetch_add(1,Ordering::SeqCst).wrapping_add(1);
+  let Some(attempt)=self.begin_startup_tun_attempt() else{return self.status().await;};
   security::require_installed()?;
   let core=self.core.as_ref().ok_or_else(||Error::new("CORE_NOT_READY","Core unavailable"))?;
   let guard=self.enable_fallback_guard();
@@ -114,7 +130,7 @@ impl NetworkController {
   let _lock=self.operation.lock().await;
   // UAC ran outside both locks. A later explicit switch owns the intent,
   // even if this earlier launch is only now returning an error.
-  if self.tun_attempt.load(Ordering::SeqCst)!=attempt {
+  if !self.current_startup_tun_attempt(attempt) {
    if let Ok(pre)=launch{discard_startup_candidate(pre).await;}
    return self.status_unlocked().await;
   }

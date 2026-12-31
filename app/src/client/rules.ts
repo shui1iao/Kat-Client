@@ -29,12 +29,43 @@ export const MATCH_FIELDS = [
 export const NO_RESOLVE_FIELDS = new Set(['ip_cidr', 'ip_suffix', 'ip_asn', 'geoip', 'rule_set']);
 export const supportsNoResolve = (field: string) => NO_RESOLVE_FIELDS.has(field);
 
+// A draft may be valid JSON but unsafe to walk (e.g. and: [null]) or
+// display (e.g. an object as the target). Leave rule semantics to the core.
+export function isRuleObject(r: unknown): r is SourceObject {
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return false;
+  const rule = r as SourceObject;
+  return (rule.action == null || typeof rule.action === 'string') &&
+    (rule.outbound == null || typeof rule.outbound === 'string') &&
+    (rule.no_resolve == null || typeof rule.no_resolve === 'boolean') &&
+    (rule.and == null || (Array.isArray(rule.and) && rule.and.every(isRuleObject))) &&
+    (rule.or == null || (Array.isArray(rule.or) && rule.or.every(isRuleObject))) &&
+    (rule.not == null || isRuleObject(rule.not));
+}
+
 export function simpleMatch(rule: SourceObject) {
   const fields = MATCH_FIELDS.filter((k) => typeof rule[k] === 'string');
   return fields.length === 1 && !rule.and && !rule.or && !rule.not ? fields[0] : null;
 }
 
 export const targetOf = (r: SourceObject) => r.outbound ?? r.action ?? '';
+
+export function ruleSearchText(rule: SourceObject, typeLabel: string) {
+  const field = simpleMatch(rule);
+  const content = field
+    ? `${field} ${rule[field]} ${targetOf(rule)}${rule.no_resolve ? ' no_resolve' : ''}`
+    : JSON.stringify(rule);
+  return `${content} ${typeLabel}${rule.no_resolve ? ' no-resolve' : ''}`.toLowerCase();
+}
+
+export function parseRawRule(text: string): SourceObject {
+  if (!text.trim()) throw new Error('请填写规则 JSON');
+  const rule: unknown = JSON.parse(text);
+  if (!isRuleObject(rule)) throw new Error('规则须为有效的 JSON 对象');
+  const field = simpleMatch(rule);
+  const condition = field ? rule[field].trim() : rule.and?.length || rule.or?.length || rule.not;
+  if (!condition || !targetOf(rule).trim()) throw new Error('请填写匹配内容与出站');
+  return rule;
+}
 
 export function editRule(old: SourceObject, field: string, value: string, target: string, noResolve: boolean) {
   if (!MATCH_FIELDS.includes(field) || !value.trim() || !target) throw new Error('请填写匹配内容与出站');

@@ -1,4 +1,5 @@
 import { useExitFrame } from '../lib/exitGhost';
+import { SUSPEND_EVENT } from '../client/useClient';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -85,6 +86,8 @@ export function TooltipHost() {
     document.addEventListener('scroll', hide, opts);
     window.addEventListener('resize', hide);
     window.addEventListener('blur', hide);
+    window.addEventListener(SUSPEND_EVENT, hide);
+    document.addEventListener('visibilitychange', hide);
     return () => {
       window.clearTimeout(timer.current);
       document.removeEventListener('pointerover', over, true);
@@ -96,6 +99,8 @@ export function TooltipHost() {
       document.removeEventListener('scroll', hide, opts);
       window.removeEventListener('resize', hide);
       window.removeEventListener('blur', hide);
+      window.removeEventListener(SUSPEND_EVENT, hide);
+      document.removeEventListener('visibilitychange', hide);
     };
   }, []);
 

@@ -80,6 +80,9 @@ test('round2B: subscription form validation is field-local before any request',a
  assert.ok(subscriptionFieldErrors({mode:'remote',text:'http://fixture.invalid',name:'',interval:'3600'}).url);
  assert.ok(subscriptionFieldErrors({mode:'remote',text:'https://fixture.invalid',name:'x\n',interval:'follow'}).name);
  assert.deepEqual(subscriptionFieldErrors({mode:'remote',text:'https://fixture.invalid',name:'fixture',interval:'follow'}),{});
+ assert.ok(subscriptionFieldErrors({mode:'remote',text:'https://fixture.invalid',name:'',interval:'1'}).interval);
+ assert.deepEqual(subscriptionFieldErrors({mode:'local',text:'proxies: []',name:'',interval:'1'}),{});
+ assert.ok(subscriptionFieldErrors({mode:'local',text:'  ',name:'',interval:'3600'}).text);
  const remote={domain:'fixture.invalid',action:'direct'},edited={action:'reject',domain:'fixture.invalid'};
  const d:DocumentSource={...source,subscriptions:[{...source.subscriptions![0],snapshot:{rules:[remote]},overlay:{rules:[{original:remote,value:edited,position:0}]}}]};
  assert.equal(subscriptionRule(d,edited)?.remote,0);assert.equal(subscriptionRule(d,edited)?.patch,0);

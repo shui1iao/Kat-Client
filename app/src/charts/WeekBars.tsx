@@ -1,6 +1,7 @@
 import { metric } from '../components/metric';
 import { useId, useMemo, useState } from 'react';
 import { useSize } from '../components/ui';
+import { useResetHover } from '../lib/useResetHover';
 import { showBytes } from '../client/display';
 import { ChartTip, type TipAnchor } from './ChartTip';
 import { byteAxis, axisLabel, weekDateLabel, showWeekLabel } from './scale';
@@ -36,6 +37,7 @@ export function WeekBars({
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const height = fixed ?? Math.max(88, h);
   const [hover, setHover] = useState<{ index: number; anchor: TipAnchor } | null>(null);
+  useResetHover(() => setHover(null));
   const { unit, label, top, ticks, empty } = useMemo(() => byteAxis(data.map((d) => totalOf(d) ?? NaN)), [data]);
   const yMax = Math.max(1, top * unit);
   const ih = Math.max(10, height - PAD.t - PAD.b);

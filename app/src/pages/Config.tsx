@@ -22,20 +22,22 @@ import {
 import type { DocumentFormat, DocumentSource, ImportedDocument, SaveReply } from '../client/types';
 import { MenuField, PageBar } from '../components/PageBar';
 import { Icon, type IconName } from '../components/Icon';
-import { editDocument, locatePath } from '../client/document';
+import { DocumentFieldError, editDocument, locatePath } from '../client/document';
 import type { Client } from '../client/useClient';
 
 type ConfigViewMode = 'mihomo' | 'json';
 
 function parseCore(
   text: string,
-): { ok: true; doc: DocumentSource } | { ok: false; error: string; line: number; doc: null } {
+): { ok: true; doc: DocumentSource } | { ok: false; error: string; line: number; fieldError: boolean; doc: null } {
   try {
     const core = parseCoreJSON(text);
     return { ok: true, doc: { schema_version: 1, client: core.client, kernel: core.kernel } };
   } catch (e) {
-    const line = Math.max(0, (errorLocation(e, text).line ?? 1) - 1);
-    return { ok: false, error: errorText(e, text), line, doc: null };
+    const fieldError = e instanceof DocumentFieldError;
+    const offset = fieldError ? locatePath(text, 'json', e.field.split('.')) : -1;
+    const line = offset >= 0 ? text.slice(0, offset).split('\n').length - 1 : Math.max(0, (errorLocation(e, text).line ?? 1) - 1);
+    return { ok: false, error: errorText(e, text), line, fieldError, doc: null };
   }
 }
 
@@ -217,6 +219,7 @@ export function Config({ c }: { c: Client }) {
 
   const errLine = viewMode === 'json' && !parsed.ok ? parsed.line : null;
   const outlineDoc = mihomoDoc;
+  const ruleSetCount = Array.isArray(outlineDoc?.kernel.rule_sets) ? outlineDoc.kernel.rule_sets.length : 0;
   const isMihomo = viewMode === 'mihomo';
   const sections: { key: string; path: readonly string[]; label: string; count?: number; icon: IconName }[] = outlineDoc
     ? [
@@ -224,8 +227,8 @@ export function Config({ c }: { c: Client }) {
         { key: 'outbounds', path: isMihomo ? ['proxies'] : ['kernel', 'outbounds'], label: '代理节点', count: outlineDoc.kernel.outbounds?.length ?? 0, icon: 'nodes' },
         { key: 'groups', path: isMihomo ? ['proxy-groups'] : ['kernel', 'groups'], label: '策略组', count: outlineDoc.kernel.groups?.length ?? 0, icon: 'layers' },
         { key: 'rules', path: isMihomo ? ['rules'] : ['kernel', 'routing', 'rules'], label: '分流规则', count: (outlineDoc.kernel.routing?.rules?.length ?? 0) + 1, icon: 'rules' },
-        ...(outlineDoc.kernel.rule_sets?.length
-          ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: outlineDoc.kernel.rule_sets.length, icon: 'layers' as IconName }]
+        ...(ruleSetCount
+          ? [{ key: 'rule_sets', path: (isMihomo ? ['rule-providers'] : ['kernel', 'rule_sets']) as readonly string[], label: '规则集', count: ruleSetCount, icon: 'layers' as IconName }]
           : []),
         { key: 'dns', path: isMihomo ? ['dns'] : ['kernel', 'dns'], label: 'DNS 服务', count: outlineDoc.kernel.dns?.servers?.length ?? 0, icon: 'dns' },
       ]
@@ -433,7 +436,7 @@ export function Config({ c }: { c: Client }) {
               c.doc.saved === null
                 ? '未读取配置'
                 : !parsed.ok
-                  ? `第 ${parsed.line + 1} 行语法错误`
+                  ? `第 ${parsed.line + 1} 行${parsed.fieldError ? '格式错误' : '语法错误'}`
                   : legacyYAML
                     ? '保存后转为 JSON'
                     : coreDirty

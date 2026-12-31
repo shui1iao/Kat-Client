@@ -131,13 +131,14 @@ pub struct Confirmation {
     pub pending: bool,
     pub running: bool,
     pub message: String,
+    #[serde(skip)]
+    tun_prompt: bool,
 }
 
 pub struct State {
     confirmation: Mutex<Confirmation>,
     confirming: Gate,
     rolling_back: AtomicBool,
-    startup_tun_pending: AtomicBool,
     checker: UpdateChecker,
     saved: Mutex<Saved>,
     persist_lock: Mutex<()>,
@@ -264,12 +265,11 @@ impl State {
         let (confirming, startup) = Gate::reserved();
         let state = Self {
             confirmation: Mutex::new(match pending_confirmation() {
-                Some(message) => Confirmation { pending: true, running: false, message: message.into() },
+                Some(message) => Confirmation { pending: true, running: false, message: message.into(), tun_prompt: false },
                 None => Confirmation::default(),
             }),
             confirming,
             rolling_back: AtomicBool::new(false),
-            startup_tun_pending: AtomicBool::new(false),
             checker: UpdateChecker::new().map_err(err)?,
             saved: Mutex::new(saved),
             persist_lock: Mutex::new(()),
@@ -314,11 +314,12 @@ pub fn view(app: &tauri::AppHandle) -> View {
         }
     }
     let proposal = s.pending.lock().unwrap().as_ref().map(|p| p.view.clone());
-    let confirmation = s.confirmation.lock().unwrap().clone();
-    // This toast is also used for a cancelled startup TUN prompt, which by itself
-    // does not indicate an unfinished installation.
-    let tun_only = confirmation.pending && !confirmation.running
-        && s.startup_tun_pending.load(Ordering::SeqCst) && pending_confirmation().is_none();
+    let mut confirmation = s.confirmation.lock().unwrap().clone();
+    // core.stop can withdraw a pending prompt without a WebView command.
+    if confirmation.tun_prompt && !app.state::<Host>().network.startup_tun_pending.load(Ordering::SeqCst) {
+        confirmation = Confirmation::default();
+    }
+    let tun_only = confirmation.tun_prompt && !confirmation.running && pending_confirmation().is_none();
     let out = View {
         confirmation,
         tun_only,
@@ -412,9 +413,11 @@ fn ensure_idle(s: &State, items: &[Item]) -> Result<()> {
 
 fn ensure_update_allowed(app: &tauri::AppHandle) -> Result<()> {
     let s = app.state::<State>();
-    if s.confirming.busy()
-        || (s.confirmation.lock().unwrap().pending && !s.startup_tun_pending.load(Ordering::SeqCst))
-    {
+    let update_pending = {
+        let c = s.confirmation.lock().unwrap();
+        c.pending && !c.tun_prompt
+    };
+    if s.confirming.busy() || update_pending {
         return Err(Error::new("UPDATE_RECOVERY_PENDING", "请先完成上次确认或恢复"));
     }
     if let Some(message) = pending_confirmation() {
@@ -941,28 +944,27 @@ fn start_listener(app: tauri::AppHandle) {
                 let peer = crate::windows::update_handoff::verify_peer(p.0, true, &request.kind)?;
                 let state = app.state::<State>();
                 let result = (|| {
-                    // The helper publishes Prepared before requesting a core handoff.
-                    // Never replace the original intent with a failed core's status.
-                    let core = match request.kind.as_str() {
-                        "core" | "rollback-core" => {
-                            let phase = if request.kind == "core" { "prepared" } else { "awaiting_health" };
-                            let status = crate::windows::update_install::pending_update()?
-                                .filter(|p| p.kind == "core" && p.phase == phase)
-                                .ok_or_else(|| Error::new("UPDATE_TRANSACTION", "内核更新交接状态不一致"))?;
-                            Some((status.tx, (peer.peer.pid, peer.peer.stamp)))
-                        }
-                        _ => None,
+                    use crate::lifecycle::Handoff;
+                    // Read once, before preflight sets preparing. A failed rollback
+                    // lookup must abort, never fall through to ordinary shutdown.
+                    let status = match request.kind.as_str() {
+                        "uninstall" => None,
+                        "client" if crate::windows::install_location::read()?.is_none() => None,
+                        _ => crate::windows::update_install::pending_update()?,
                     };
+                    let handoff = Handoff::verified(&request.kind,
+                        status.as_ref().map(|p| (p.kind.as_str(), p.phase.as_str())))?;
+                    if request.kind == "client" && status.as_ref().is_some_and(|p| p.app_version != peer.peer.version) {
+                        return Err(Error::new("UPDATE_TRANSACTION", "安装包与交接版本不一致"));
+                    }
+                    let core = status.filter(|p| p.kind == "core")
+                        .map(|p| (p.tx, (peer.peer.pid, peer.peer.stamp)));
                     preflight_handoff(&app, &request, &peer.peer.version)?;
                     // An ACK failure can race helper rollback and status cleanup.
                     *state.recovery_bridge.lock().unwrap() = core.as_ref().map(|(_, bridge)| *bridge);
-                    let is_rollback = request.kind == "rollback-core" || (request.kind == "rollback"
-                        && crate::windows::update_install::pending_update()
-                            .ok().flatten().is_some_and(|u| u.phase == "awaiting_health"));
-                    if is_rollback {
-                        tauri::async_runtime::block_on(prepare_rollback_shutdown(&app, core))
-                    } else {
-                        tauri::async_runtime::block_on(prepare_shutdown(&app, core))
+                    match handoff {
+                        Handoff::Rollback => tauri::async_runtime::block_on(prepare_rollback_shutdown(&app, core)),
+                        Handoff::Save(policy) => tauri::async_runtime::block_on(prepare_shutdown(&app, core, policy)),
                     }
                 })();
                 if let Err(e) = result {
@@ -1007,16 +1009,15 @@ fn start_listener(app: tauri::AppHandle) {
     });
 }
 
-async fn prepare_shutdown(app: &tauri::AppHandle, core: Option<resume::CoreHandoff>) -> Result<()> {
+async fn prepare_shutdown(app: &tauri::AppHandle, core: Option<resume::CoreHandoff>, policy: crate::lifecycle::ShutdownPolicy) -> Result<()> {
     let h = app.state::<Host>();
     let Some(c) = &h.core else {
         app.state::<State>().preparing.store(false, Ordering::SeqCst);
         return Err(h.core_error.clone());
     };
-    if let Err(e) = h.lifecycle.begin_update_shutdown() {
+    let admission = h.lifecycle.begin_update_shutdown(policy).inspect_err(|_| {
         app.state::<State>().preparing.store(false, Ordering::SeqCst);
-        return Err(e);
-    }
+    })?;
     emit(app);
     let mut shutdown_started = false;
     let result = async {
@@ -1037,7 +1038,7 @@ async fn prepare_shutdown(app: &tauri::AppHandle, core: Option<resume::CoreHando
             .await?;
         resume::save(&h.store, now(), status["runtime"]["state"] == "running", core)?;
         shutdown_started = true;
-        h.network.prepare_update_shutdown().await
+        h.network.prepare_update_shutdown(admission).await
     }
     .await;
     if result.is_err() {
@@ -1058,28 +1059,19 @@ async fn recover_shutdown(app: &tauri::AppHandle) {
     let recovered = if let Some(c) = &h.core {
         let previous = c.snapshot();
         let result = c.resume_after_update_failure().await;
-        if result.is_ok() && !previous.same_instance(&c.snapshot()) {
-            h.network.finish_recovered_epoch().await
-        } else {
-            result
-        }
+        // Publication can precede a failed hello. Also revisit an unfinished
+        // retirement if a later retry is already on the replacement instance.
+        h.network.finish_recovered_epoch(!previous.same_instance(&c.snapshot())).await.and(result)
     } else {
         Err(Error::new("CORE_UPDATE_RECOVERY_PENDING", "内核恢复未确认"))
     };
     if recovered.is_ok() {
         let bridge = app.state::<State>().recovery_bridge.lock().unwrap().take();
         let keep_stopped = resume_stopped(&h.store, bridge).unwrap_or(true);
-        if !keep_stopped {
-            if let Ok(intent) = crate::preferences::intent(&h.store) {
-                if let Err(e) = crate::lifecycle::startup(
-                    h.network.as_ref(),
-                    crate::preferences::startup_plan(intent),
-                )
-                .await
-                {
-                    *app.state::<State>().error.lock().unwrap() = e.message;
-                }
-            }
+        let plan = (!keep_stopped).then(|| crate::preferences::intent(&h.store))
+            .transpose().map(|i| i.map(crate::preferences::startup_plan));
+        if let Err(e) = h.network.resume_update_network(plan).await {
+            *app.state::<State>().error.lock().unwrap() = e.message;
         }
         h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
         app.state::<State>()
@@ -1333,24 +1325,29 @@ fn confirmation(app: &tauri::AppHandle, pending: bool, running: bool, message: &
         pending,
         running,
         message: message.into(),
+        tun_prompt: false,
     };
     emit(app);
 }
 
 pub fn set_startup_tun_pending(app: &tauri::AppHandle, pending: bool) {
-    let s = app.state::<State>();
-    s.startup_tun_pending.store(pending, Ordering::SeqCst);
-    if !pending && pending_confirmation().is_none() {
-        confirmation(app, false, false, "");
+    app.state::<Host>().network.startup_tun_pending.store(pending, Ordering::SeqCst);
+    if !pending {
+        let s = app.state::<State>();
+        let mut c = s.confirmation.lock().unwrap();
+        if c.tun_prompt {
+            *c = Confirmation::default();
+            drop(c);
+            emit(app);
+        }
     }
 }
 
 async fn restore_startup_tun(app: &tauri::AppHandle) -> Result<()> {
-    let s = app.state::<State>();
-    if !s.startup_tun_pending.load(Ordering::SeqCst) {
+    let h = app.state::<Host>();
+    if !h.network.startup_tun_pending.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let h = app.state::<Host>();
     if h.lifecycle.quitting.load(Ordering::SeqCst)
         || h.lifecycle.app_restarting.load(Ordering::SeqCst)
     {
@@ -1361,12 +1358,12 @@ async fn restore_startup_tun(app: &tauri::AppHandle) -> Result<()> {
         .await
         .is_ok_and(|n| n.tun.enabled || (n.tun.intent && n.tun.state == "waiting_network"))
     {
-        s.startup_tun_pending.store(false, Ordering::SeqCst);
+        h.network.startup_tun_pending.store(false, Ordering::SeqCst);
         return Ok(());
     }
     // The status request can yield to an explicit OFF. Do not start UAC for a
     // withdrawn intent; once started, the native attempt number protects it.
-    if !s.startup_tun_pending.load(Ordering::SeqCst) {
+    if !h.network.startup_tun_pending.load(Ordering::SeqCst) {
         return Ok(());
     }
     let result = crate::lifecycle::trace(
@@ -1382,7 +1379,7 @@ async fn restore_startup_tun(app: &tauri::AppHandle) -> Result<()> {
     let _ = app.emit("network-changed", ());
     match result {
         Ok(_) => {
-            s.startup_tun_pending.store(false, Ordering::SeqCst);
+            h.network.startup_tun_pending.store(false, Ordering::SeqCst);
             Ok(())
         }
         Err(e) => {
@@ -1390,7 +1387,7 @@ async fn restore_startup_tun(app: &tauri::AppHandle) -> Result<()> {
                 e.code.as_str(),
                 "UAC_DENIED" | "TUN_WAITING_AUTHORIZATION" | "UAC_FAILED"
             ) {
-                s.startup_tun_pending.store(false, Ordering::SeqCst);
+                h.network.startup_tun_pending.store(false, Ordering::SeqCst);
                 let _ = app.emit(
                     "network-recovery-required",
                     crate::tun_diagnostics::safe_event(&e),
@@ -1442,7 +1439,7 @@ pub(super) fn confirm_install(app: tauri::AppHandle, reservation: Reservation) -
         }
         .unwrap_or_else(|_| Err(Error::new("UPDATE_HEALTH", "安装确认任务中断，恢复材料已保留")));
         let update_message = pending_confirmation();
-        let tun_pending = app.state::<State>().startup_tun_pending.load(Ordering::SeqCst);
+        let tun_pending = app.state::<Host>().network.startup_tun_pending.load(Ordering::SeqCst);
         let pending = update_message.is_some() || tun_pending;
         let prefix = update_message.unwrap_or("恢复 TUN 需要管理员授权");
         let message = match result {
@@ -1475,7 +1472,10 @@ pub(super) fn confirm_install(app: tauri::AppHandle, reservation: Reservation) -
         let s = app.state::<State>();
         let _items = s.items.lock().unwrap();
         drop(reservation);
-        confirmation(&app, pending, false, &message);
+        *s.confirmation.lock().unwrap() = Confirmation {
+            pending, running: false, message, tun_prompt: tun_pending && update_message.is_none(),
+        };
+        emit(&app);
     });
     Ok(())
 }
@@ -1539,7 +1539,7 @@ async fn prepare_rollback_shutdown(app: &tauri::AppHandle, core: Option<resume::
         }
     }
     save_window_async(app).await;
-    if let Err(e) = h.network.cleanup().await {
+    if let Err(e) = h.network.prepare_rollback_cleanup().await {
         h.lifecycle.app_restarting.store(false, Ordering::SeqCst);
         app.state::<State>()
             .preparing
@@ -1550,7 +1550,7 @@ async fn prepare_rollback_shutdown(app: &tauri::AppHandle, core: Option<resume::
     if let Some(c) = &h.core {
         c.shutdown().await;
     }
-    if let Err(e) = h.network.finish_recovered_epoch().await {
+    if let Err(e) = h.network.finish_recovered_epoch(true).await {
         drop(_control);
         recover_shutdown(app).await;
         return Err(e);

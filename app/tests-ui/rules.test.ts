@@ -1,8 +1,39 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {editRule,NO_RESOLVE_FIELDS,simpleMatch,supportsNoResolve,validateRuleValue} from '../src/client/rules.ts';
+import {editRule, MATCH_FIELDS, NO_RESOLVE_FIELDS, parseRawRule, ruleSearchText, simpleMatch, supportsNoResolve, validateRuleValue} from '../src/client/rules.ts';
+import {ruleType} from '../src/client/presentation.ts';
 import {editDocument,parseDocument} from '../src/client/document.ts';
 test('real rule fields and action/outbound, no mock TYPE',()=>{const old={domain_suffix:'old.invalid',outbound:'G',no_resolve:true};const next=editRule(old,'ip_cidr','127.0.0.0/8','direct',true);assert.deepEqual(next,{no_resolve:true,ip_cidr:'127.0.0.0/8',action:'direct'});assert.equal(simpleMatch({and:[{domain:'test.invalid'}],action:'direct'}),null);assert.throws(()=>editRule({},'PROCESS-NAME','app','direct',false));});
 test('MATCH changes only routing.final, complex rules kept in order',()=>{const text=JSON.stringify({schema_version:1,client:{mode:'rule'},kernel:{routing:{rules:[{and:[{domain:'test.invalid'}],outbound:'G'},{geoip:'private',action:'direct'}],final:'G'}}});const next=editDocument(text,d=>{d.kernel.routing!.final='direct';});assert.equal(next,text.replace('"final":"G"','"final":"direct"'));assert.equal(parseDocument(next).kernel.routing!.rules!.length,2);});
+
+test('rule search indexes displayed labels alongside raw names without rewriting values', () => {
+  for (const key of MATCH_FIELDS) {
+    const rule = {[key]: key === 'ip_cidr' ? '2001:db8::/32' : 'A-B_C', outbound:'Group-1'};
+    const index = ruleSearchText(rule, ruleType(rule));
+    assert.ok(index.includes(key));
+    assert.ok(index.includes(ruleType(rule).toLowerCase()));
+    assert.ok(index.includes('group-1'));
+    if (key === 'ip_cidr') assert.ok(index.includes('ip-cidr6'));
+    else assert.ok(index.includes('a-b_c'));
+    assert.ok(!index.includes('no-resolve'));
+  }
+  const set = {rule_set:'ads', action:'direct', no_resolve:true};
+  const index = ruleSearchText(set, ruleType(set));
+  for (const term of ['rule_set ads direct no_resolve','rule-set','no-resolve']) assert.ok(index.includes(term));
+  const nested = {not:{domain_suffix:'X.invalid'},action:'reject'};
+  const complex = ruleSearchText(nested, ruleType(nested));
+  assert.ok(complex.includes('complex') && complex.includes('domain_suffix') && complex.includes('x.invalid'));
+});
+
+test('raw rule input cannot submit a blank or placeholder; valid advanced rules remain raw', () => {
+  for (const raw of ['', ' ', 'null', '[]', '{}', '{"action":"direct"}', '{"domain_suffix":"", "action":"direct"}',
+      '{"domain":"a.invalid"}', '{"domain":"a.invalid","outbound":{}}', '{"and":[null],"action":"direct"}']) {
+    assert.throws(() => parseRawRule(raw));
+  }
+  assert.throws(() => editRule({},'domain_suffix','','direct',false));
+  for (const r of [{domain:'a.invalid',action:'reject'}, {and:[{network:'tcp'}, {not:{domain:'b.invalid'}}], outbound:'Proxy'}]) {
+    assert.deepEqual(parseRawRule(JSON.stringify(r)), r);
+  }
+});
 
 test('supportsNoResolve and editRule only allow no_resolve on supported rule types', () => {
   for (const f of ['ip_cidr', 'ip_suffix', 'ip_asn', 'geoip', 'rule_set']) {

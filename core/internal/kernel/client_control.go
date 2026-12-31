@@ -531,21 +531,29 @@ func (s *Server) ProbeNodesWithPolicy(ctx context.Context, names []string, url s
 	return res, nil
 }
 
-// RuleTargets uses the exact normalized route table that produced stats keys.
-// It adds a projection only; existing per-rule counters and persistence stay intact.
+// RuleTargets returns the running generation's read-only stats projection.
+// Callers must not modify the shared map. Reload publishes a new map.
 func (s *Server) RuleTargets() map[string]string {
 	g := s.current()
 	if !g.tryRef() {
 		return map[string]string{}
 	}
 	defer g.unref()
-	c := g.cfg.route
-	ks, f := route.RuleKeys(c)
+	if g.keys != nil {
+		return g.keys.ruleTargets
+	}
+	// A standalone server may not have initialized its statistics.
+	ks, f := ruleKeysOf(g.cfg)
+	return ruleTargetsOf(g.cfg.route, ks, f)
+}
+
+func ruleTargetsOf(c route.Options, ks []string, f string) map[string]string {
 	dest := c.Final
 	if dest == "" {
 		dest = "direct"
 	}
-	out := map[string]string{f: dest}
+	out := make(map[string]string, len(ks)+1)
+	out[f] = dest
 	for i, k := range ks {
 		r := c.Rules[i]
 		d := r.Outbound

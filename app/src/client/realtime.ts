@@ -35,6 +35,7 @@ export class ReadLane {
 }
 
 export const RATE_BEAT_MS = 2000;
+export const FRESH_MS = 3 * RATE_BEAT_MS;
 export const MEMORY_WINDOW_MS = 60_000;
 
 // The native series advances only on real sampler ticks. Keep the wall-clock
@@ -57,7 +58,7 @@ export function memoryPlot(recent: CoreStatus['memory_recent'], legacy: readonly
 }
 
 export function expired(at: number, now: number) {
-  return !Number.isFinite(at) || now < at || now - at >= 3 * RATE_BEAT_MS;
+  return !Number.isFinite(at) || now < at || now - at >= FRESH_MS;
 }
 
 /** Only an old core without a measurement clock may use the request time.

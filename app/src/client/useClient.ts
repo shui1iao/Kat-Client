@@ -17,12 +17,12 @@ import { errorText, isMutationUncertain, subscriptionFailureText } from '../lib/
 import { updatePreferences } from './daily';
 import { DocumentSession, sameVersion, type Commit } from './session';
 import { createSniffWrites, patchSniff } from './sniff';
-import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, HostCommand, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
-import { ReadLane, RATE_BEAT_MS, MEMORY_WINDOW_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
+import type { ConnectionsReply, DesktopPreferences, DesktopSettingsReply, CoreMethod, CoreStatus, DocumentReply, DocumentSource, NetworkStatus, ProbeResult, SpeedHistoryReply, SpeedSample, SubscriptionPreview, SubscriptionStatus } from './types';
+import { ReadLane, RATE_BEAT_MS, FRESH_MS, MEMORY_WINDOW_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine, rateTime } from './realtime';
 export { RATE_BEAT_MS };
 type Sample = SpeedSample;
 const MAIN_WINDOW_HIDDEN_EVENT = 'main-window-hidden';
-const SUSPEND_EVENT = 'kat-main-window-suspended';
+export const SUSPEND_EVENT = 'kat-main-window-suspended';
 export const MAIN_WINDOW_SHOWN_EVENT = 'kat-main-window-shown';
 export function applyMainWindowHidden(hidden: unknown, root: { dataset?: DOMStringMap | Record<string, string | undefined> } | null = typeof document !== 'undefined' ? document.documentElement : null) {
   if (typeof hidden !== 'boolean' || !root?.dataset) return;
@@ -106,38 +106,37 @@ export function useWindowPoll(enabled: boolean, intervalMs: number, task: () => 
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
-    let busy = false;
+    let hidden = mainWindowHidden(), busy = false, catchUp = false;
     let timer = 0;
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (alive) timer = window.setTimeout(run, intervalMs);
-    };
     const run = async () => {
-      window.clearTimeout(timer);
-      if (!alive || busy) return;
-      if (mainWindowHidden()) {
-        schedule();
-        return;
-      }
+      if (!alive || hidden) return;
+      if (busy) { catchUp = true; return; }
       busy = true;
       try {
         await taskRef.current();
       } finally {
         busy = false;
-        schedule();
+        if (alive && !hidden) timer = window.setTimeout(run, catchUp ? 0 : intervalMs);
+        catchUp = false;
       }
     };
-    const wake = () => {
-      if (alive && !mainWindowHidden()) void run();
+    const visibility = () => {
+      const next = mainWindowHidden();
+      if (hidden === next) return;
+      hidden = next;
+      window.clearTimeout(timer);
+      if (!hidden) void run();
     };
     void run();
-    window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, wake);
-    document.addEventListener('visibilitychange', wake);
+    window.addEventListener(SUSPEND_EVENT, visibility);
+    window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
+    document.addEventListener('visibilitychange', visibility);
     return () => {
       alive = false;
       window.clearTimeout(timer);
-      window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, wake);
-      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener(SUSPEND_EVENT, visibility);
+      window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, visibility);
+      document.removeEventListener('visibilitychange', visibility);
     };
   }, [enabled, intervalMs]);
 }
@@ -269,7 +268,16 @@ export function useClient(connectionsVisible = false) {
   type ListReading = { at: number; list: ConnectionsReply; full: boolean };
   const pendingList = useRef<ListReading | null>(null);
   const refreshingSince = useRef<number | null>(null);
-  const statusResumeAt = useRef<number | null>(null);
+  // The display may wait for a wake reply. Action gates always consult the
+  // original read clocks, including between the visibility event and render.
+  const wake = useRef<{ at: number; resume?: () => void } | null>(null);
+  // The tray has its own slower heartbeat. Never apply the foreground gate
+  // to a hidden window; the ordinary tray/host checks still apply there.
+  const waiting = (at: number | null) => at !== null && expired(at, Date.now()) && !mainWindowHidden();
+  const waitingForStatus = () => waiting(statusAt.current);
+  const waitingForNetwork = () => waiting(networkAt.current);
+  const checkingStatus = waitingForStatus();
+  const checkingNetwork = checkingStatus || waitingForNetwork();
   const statusSource = useRef<DocumentSource | null>(null);
   const connectionsRef = useRef<ConnectionsReply | null>(null);
   const listAt = useRef<number | null>(null), canClose = useRef(false);
@@ -277,7 +285,7 @@ export function useClient(connectionsVisible = false) {
     statusRef.current = next;
     setStatus(next);
   }
-  function staleConnections(waiting = false) {
+  function staleConnections(waiting = false, keepDisplay = false) {
     // Keep the last snapshot for a paused/hovered table, never as live data.
     pendingList.current = null;
     lastConnections.current = null;
@@ -286,7 +294,7 @@ export function useClient(connectionsVisible = false) {
     canClose.current = false;
     setCheckingConnections(waiting);
     setConnectionError(waiting ? '' : '连接数据已过期，刷新前无法断开连接');
-    setConnectionSpeeds({});
+    if (!keepDisplay) setConnectionSpeeds({});
   }
   function resetRates(request: number, keepSnapshot = false) {
     pendingRate.current = null;
@@ -305,16 +313,16 @@ export function useClient(connectionsVisible = false) {
   }
   function unavailable(reason: string, request: number) {
     statusAt.current = null;
-    statusResumeAt.current = null;
+    if (wake.current) wake.current.resume = undefined;
     coreReachable.current = false;
     memoryDisplay.current = {value:null,at:0,pid:null};
     commitStatus(null);
     resetRates(request, true);
     setStatusError(reason);
   }
-  function beginListRefresh(now: number) {
-    // An old table may still be frozen. Keep it read-only and never use it for the flow chart.
-    staleConnections(true);
+  function beginListRefresh(now: number, keepDisplay = false) {
+    // Drop close permission and the rate baseline even when preserving the last paint.
+    staleConnections(true, keepDisplay);
     refreshingSince.current = now;
   }
   function applyList(status: CoreStatus, { at, list, full }: ListReading) {
@@ -350,13 +358,13 @@ export function useClient(connectionsVisible = false) {
         if (!active(life) || !listReads.current.accept(request)) return;
         // The IPC handler samples under a lock but aggregates outside it.
         // Later request IDs can therefore carry an earlier source timestamp.
-        const latest = pendingList.current?.list.sampled_at ?? connectionsRef.current?.sampled_at;
-        if (list.sampled_at != null && latest != null && !expired(latest, now) &&
-            lastConnections.current && list.sampled_at < latest) return;
+        const latest = pendingList.current?.list.sampled_at ?? (lastConnections.current && connectionsRef.current?.sampled_at);
+        if (list.sampled_at != null && latest != null && !expired(latest, now) && list.sampled_at < latest) return;
         const snapshot = { at, list, full: limit > 1 };
         const current = statusRef.current;
         const firstFull = snapshot.full && showConnections.current && awaitingClosed.current;
-        if (current?.runtime.state === 'running' && !mainWindowHidden() &&
+        // Stage an early list until the wake status confirms the instance.
+        if (current?.runtime.state === 'running' && !mainWindowHidden() && !wake.current?.resume &&
             statusAt.current !== null && !expired(statusAt.current, now)) {
           const live = connectionsRef.current;
           if (!lastConnections.current || (firstFull && (!live || live.connection_instance !== list.connection_instance))) {
@@ -425,9 +433,13 @@ export function useClient(connectionsVisible = false) {
     if (!active(life)) return s;
     const previous = statusRef.current;
     const running = s.runtime.state === 'running';
-    if (statusReads.current.accept(request)) {
+    const accepted = statusReads.current.accept(request);
+    // A host event or an explicit refresh can settle before the forced poll.
+    // Only the first ordered, visible status may restart the display clock.
+    const resume = accepted && !mainWindowHidden() ? wake.current?.resume : undefined;
+    if (accepted) {
+      if (wake.current) wake.current.resume = undefined;
       statusAt.current = at;
-      statusResumeAt.current = null;
       statusSource.current = source;
       const reconnected = !coreReachable.current;
       coreReachable.current = true;
@@ -457,7 +469,7 @@ export function useClient(connectionsVisible = false) {
       if (fresh) readConnections();
       if (reconnected) void refreshSpeedHistory(true);
     }
-    if (tick && running && request >= rateApplied.current && statusRef.current?.runtime.state === 'running') {
+    if ((tick || resume) && running && request >= rateApplied.current && statusRef.current?.runtime.state === 'running') {
       rateApplied.current = request;
       pendingRate.current = { at, epoch, status: s };
       // Clear a pending or visible alert on the ordered reply itself. A probe,
@@ -468,6 +480,7 @@ export function useClient(connectionsVisible = false) {
         // A sample about to expire may be stale again by the beat that shows it.
         if (!expired(sampleAt, Date.now() + RATE_BEAT_MS)) setRateStale(false);
       }
+      resume?.();
     }
     return s;
   }
@@ -495,8 +508,11 @@ export function useClient(connectionsVisible = false) {
     }
   }
   function checkFreshness(now: number) {
-    if ((statusAt.current !== null && expired(statusAt.current, now)) ||
-        (statusResumeAt.current !== null && expired(statusResumeAt.current, now))) {
+    // A read issued since wake cannot itself expire before this deadline.
+    // Rejections, stops and instance changes bypass this display-only hold.
+    if (wake.current && !expired(wake.current.at, now)) return;
+    wake.current = null;
+    if (statusAt.current !== null && expired(statusAt.current, now)) {
       unavailable('运行数据已过期，正在重试', rateApplied.current);
     }
     if (networkAt.current !== null && expired(networkAt.current, now)) {
@@ -505,8 +521,9 @@ export function useClient(connectionsVisible = false) {
       setNetworkStale(true);
     }
   }
-  function publish(now: number) {
+  function publish(now: number, resumed = false) {
     checkFreshness(now);
+    if (wake.current?.resume) return;
     const reading = pendingRate.current, snapshot = pendingList.current;
     pendingRate.current = null;
     pendingList.current = null;
@@ -521,7 +538,9 @@ export function useClient(connectionsVisible = false) {
     updateRateNotice(stale, !reading);
     if (reading || stale) {
       const previousMemory = memoryDisplay.current;
-      const freshMemory = reading && currentMemoryRead(reading, now, memoryEpoch.current);
+      // An immediate wake publication just passed the IPC age/epoch fence.
+      // A queued reading still has to belong to this display beat.
+      const freshMemory = reading && (resumed || currentMemoryRead(reading, now, memoryEpoch.current));
       next = stabilizeMemory({ ...next,
         runtime: { ...next.runtime, memory_bytes: freshMemory ? reading.status.runtime.memory_bytes ?? null : null },
         traffic: { ...next.traffic, rate_sample: stale ? null : point,
@@ -568,8 +587,19 @@ export function useClient(connectionsVisible = false) {
     reconciliation.current=pending;
     try { await pending; } finally { if(reconciliation.current===pending)reconciliation.current=null; }
   }
+  function awaitingRefresh(key: string) {
+    const needsStatus = key === 'core' || key === 'network' || key === 'diagnostics.network' ||
+      key === 'dns-clear' || key === 'dns-quick-query' || key === 'resources.update' ||
+      key.startsWith('probe.') || key.startsWith('select:');
+    const blocked = (needsStatus && waitingForStatus()) || (key === 'network' && waitingForNetwork());
+    if (!blocked) return false;
+    // A native event can race the disabled-state render. Never queue a click.
+    toast.note('正在刷新状态，请稍后重试');
+    redraw(x => x + 1);
+    return true;
+  }
   async function run(key: string, task: () => Promise<unknown>, onError?: (e:unknown)=>void): Promise<boolean> {
-    if (!mounted.current || jobs.current.has(key) || doc.installing || appRestartingRef.current || quitting.current) return false;
+    if (!mounted.current || jobs.current.has(key) || doc.installing || appRestartingRef.current || quitting.current || awaitingRefresh(key)) return false;
     // The core and the network change one at a time.
     if ((key === 'core' && jobs.current.has('network')) || (key === 'network' && jobs.current.has('core'))) return false;
     const life=lifetime.current,revision=doc.revision;
@@ -587,8 +617,36 @@ export function useClient(connectionsVisible = false) {
     }
     finally { jobs.current.delete(key);if(active(life))setBusy(new Set(jobs.current)); }
   }
-  async function refreshDesktop() { const life=lifetime.current;try { const r=normalizeDesktopSettings(await host<unknown>('desktop_settings_get'));if(active(life))setDesktop(r);return r; } catch(e) { if(active(life)){observeUncertain(e);setDesktop(null);}throw e; } }
-  const setPreferences=(patch:Partial<DesktopPreferences>)=>run('preferences',()=>updatePreferences({get:async()=>normalizeDesktopSettings(await host<unknown>('desktop_settings_get')),set:async p=>normalizeDesktopSettings(await host<unknown>('desktop_settings_set',{patch:p}))},patch,setDesktop));
+  // A settings page can be reopened while its first read is still in flight.
+  // A late read (including a failure) must not replace a committed preference.
+  const desktopReads = useRef(new ReadLane());
+  const readDesktop = async () => normalizeDesktopSettings(await host<unknown>('desktop_settings_get'));
+  async function refreshDesktop() {
+    const life = lifetime.current, request = desktopReads.current.begin();
+    try {
+      const reply = await readDesktop();
+      if (active(life) && desktopReads.current.accept(request)) setDesktop(reply);
+      return reply;
+    } catch (e) {
+      if (active(life) && desktopReads.current.accept(request)) {
+        observeUncertain(e);
+        setDesktop(null);
+        throw e;
+      }
+    }
+  }
+  const setPreferences = (patch: Partial<DesktopPreferences>) => run('preferences', () => {
+    const life = lifetime.current;
+    desktopReads.current.invalidate();
+    return updatePreferences({
+      get: readDesktop,
+      set: async p => normalizeDesktopSettings(await host<unknown>('desktop_settings_set', { patch: p })),
+    }, patch, reply => {
+      if (!active(life)) return;
+      desktopReads.current.invalidate();
+      setDesktop(reply);
+    });
+  });
   async function connect() {
     const life=lifetime.current;
     await run('connect', async () => {
@@ -656,8 +714,14 @@ export function useClient(connectionsVisible = false) {
       }, 200);
     };
     scheduleBurst();
-    let lastPoll = 0;
-    let resumePending = true;
+    let lastPoll = Date.now(), wakeTimer = 0;
+    let resumePending = mainWindowHidden();
+    const pollNetwork = (force: boolean) => {
+      const epoch = memoryEpoch.current;
+      void networkReads.current.poll(refreshNetwork, force ? () => {
+        if (live && !mainWindowHidden() && epoch === memoryEpoch.current) pollNetwork(true);
+      } : undefined).catch(() => {});
+    };
     const pollStatus = (hidden: boolean, force: boolean) => {
       const epoch = memoryEpoch.current;
       void statusReads.current.poll(async () => {
@@ -673,9 +737,10 @@ export function useClient(connectionsVisible = false) {
       if (!live) return;
       const hidden = mainWindowHidden();
       if (hidden) resumePending = true;
+      if (!hidden && !force && (resumePending || expired(lastPoll, Date.now()))) { shown(); return; }
       if (!force && hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
       lastPoll = Date.now();
-      void networkReads.current.poll(refreshNetwork).catch(() => {});
+      pollNetwork(force);
       pollStatus(hidden, force);
       readConnections();
       if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
@@ -688,54 +753,68 @@ export function useClient(connectionsVisible = false) {
     let nextRead: number = prefetch();
     const beat = () => {
       const visible = !mainWindowHidden(), now = Date.now();
+      // A suspended renderer may not receive a visibility event at all.
+      if (visible && (resumePending || expired(lastPoll, now))) shown();
       // The renderer can resume with both timers overdue. Don't cancel the
       // sole prefetch and silently skip another turn of the status reader.
       if (nextRead) {
         window.clearTimeout(nextRead);
         if (visible && now - lastPoll >= RATE_BEAT_MS) poll();
       }
-      if (visible) publish(now);
+      if (visible) publish(Date.now());
       nextRead = prefetch();
     };
-    const id = setInterval(beat, RATE_BEAT_MS);
+    let id = window.setInterval(beat, RATE_BEAT_MS);
+    const resume = () => {
+      publish(Date.now(), true);
+      window.clearInterval(id);
+      window.clearTimeout(nextRead);
+      nextRead = prefetch();
+      id = window.setInterval(beat, RATE_BEAT_MS);
+    };
     const shown = () => {
       // Tray and document notifications can describe the same wake. Only the
       // first visible edge may invalidate the previous generation of reads.
-      if (mainWindowHidden()) { resumePending = true; return; }
-      if (!resumePending) return;
-      resumePending = false;
-      const now = Date.now();
-      // Fence even a short hide. In-flight reads can otherwise publish an old
-      // memory series before the forced read has a free slot.
-      const fence = statusReads.current.invalidate();
-      rateApplied.current = fence;
-      if (statusAt.current !== null && expired(statusAt.current, now)) {
-        // A long-hidden window has no fresh authority. Wait for the forced
-        // status read before declaring an outage, with the normal expiry bound.
-        unavailable('', fence);
-        statusResumeAt.current = now;
-        beginListRefresh(now);
+      if (mainWindowHidden()) {
+        resumePending = true;
+        window.clearTimeout(wakeTimer);
+        if (wake.current) redraw(x => x + 1); // release any wake-only tray busy projection
+        wake.current = null;
+        cancelRateNotice();
+        return;
       }
-      checkFreshness(now);
-      // Expire pre-hide reads (including in-flight replies) without discarding traffic.
+      const now = Date.now();
+      if (!resumePending && !expired(lastPoll, now)) return;
+      resumePending = false;
+      window.clearTimeout(wakeTimer);
+      // Fence even a short hide. Neither in-flight nor staged results belong
+      // to the new visible generation. Keep only the published snapshots.
+      rateApplied.current = statusReads.current.invalidate();
+      networkReads.current.invalidate();
+      listReads.current.invalidate();
+      historyReads.current.invalidate();
+      pendingRate.current = null;
+      pendingList.current = null;
+      pendingHistory.current = null;
       memoryEpoch.current++;
-      setMemoryAt(now);
-      setMemorySamples(old => old.filter(p => p.at <= now && now - p.at <= MEMORY_WINDOW_MS));
-      // A hidden heartbeat may have refreshed metadata but not the display.
-      let current = statusRef.current;
-      if (current?.runtime.state === 'running') {
-        if (expired(measuredAt.current, now)) {
-          updateRateNotice(true, true);
-          current = { ...current, runtime: { ...current.runtime, memory_bytes: null },
-            traffic: { ...current.traffic, rate_sample: null, down_rate: null, up_rate: null } };
-        }
-        if (listAt.current === null || expired(listAt.current, now)) {
-          // Fence pre-hide replies before the forced read. No old instance may be closed on wake.
-          listReads.current.invalidate();
-          beginListRefresh(now);
-          current = { ...current, connections: { active: null, items: [] } };
-        }
-        commitStatus(current);
+      const running = statusRef.current?.runtime.state === 'running';
+      const statusDue = waitingForStatus();
+      const rateDue = statusDue || (running && expired(measuredAt.current, now));
+      const listDue = running && (statusDue || listAt.current === null || expired(listAt.current, now));
+      if (listDue) beginListRefresh(now, true);
+      if (rateDue || listDue || waitingForNetwork()) {
+        wake.current = { at: now, resume: rateDue ? resume : undefined };
+        redraw(x => x + 1);
+        // A silent lane still expires independently of the publication clock.
+        wakeTimer = window.setTimeout(() => {
+          if (!live || mainWindowHidden()) return;
+          checkFreshness(Date.now());
+          if (listDue && refreshingSince.current === now) {
+            staleConnections();
+            const current = statusRef.current;
+            if (current) commitStatus({ ...current, connections: { active: null, items: [] } });
+          }
+        }, FRESH_MS);
       }
       poll(true);
     };
@@ -745,6 +824,7 @@ export function useClient(connectionsVisible = false) {
     return () => {
       live = false; mounted.current = false; lifetime.current++;
       window.clearTimeout(burstTimer); window.clearTimeout(nextRead); clearInterval(id);
+      window.clearTimeout(wakeTimer); wake.current = null;
       cancelRateNotice();
       pendingRate.current = null; pendingList.current = null; pendingHistory.current = null;
       window.removeEventListener(SUSPEND_EVENT, shown);
@@ -869,7 +949,7 @@ export function useClient(connectionsVisible = false) {
   for (const round of Object.values(probeGroupProgress)) for (const name of round?.names ?? []) groupNames.add(name);
   const nodeProbing = (name: string) => busy.has('probe.node:' + name) || allNames.has(name);
   const memberProbing = (name: string) => nodeProbing(name) || groupNames.has(name);
-  const probeLocked=status?.runtime.state!=='running'||!!probeAllProgress||doc.installing||kernelRestarting||appRestarting;
+  const probeLocked=checkingStatus||status?.runtime.state!=='running'||!!probeAllProgress||doc.installing||kernelRestarting||appRestarting;
   // An interrupted request isn't a node sample. Keep its feedback visible
   // until a retry or a newer observation; do not rewrite core health or latency.
   const [interruptions, setInterruptions] = useState(new Map<string, {text:string; at:string}>());
@@ -925,13 +1005,9 @@ export function useClient(connectionsVisible = false) {
     await refreshStatus();
   },reportOperationError);
 
-  const os = (cmd: HostCommand, params: Record<string, unknown> = {}) => run('network', async () => {
+  const os = (cmd: 'network_service_uninstall' | 'system_proxy_set' | 'tun_set', params: Record<string, unknown> = {}) => run('network', async () => {
     const revision=doc.revision;let failure:unknown;
-    const installing=cmd==='network_service_install';
-    if(installing){if(jobs.current.size>1)throw new Error('请等待当前操作完成后再安装或更新');doc.beginInstall();}
-    try { await host(cmd, params); } catch(e){if(installing)doc.endInstall();observeUncertain(e,revision);failure=e;}
-    // Success exits this source GUI. Keep editing locked until the native process
-    // actually exits; cancellations/errors unlock without discarding any draft.
+    try { await host(cmd, params); } catch(e){observeUncertain(e,revision);failure=e;}
     try { await refreshNetwork(); } catch(e) { if(!failure)failure=e; }
     if(failure)throw failure;
   });
@@ -1028,7 +1104,9 @@ export function useClient(connectionsVisible = false) {
   const startCore = () => control('core.start');
   /** Turns the system proxy or TUN on or off; a stopped core is started first. */
   const intercept = async (target: 'proxy' | 'tun', enabled: boolean) => {
-    if (enabled && status?.runtime.state === 'stopped' && !(await startCore())) return false;
+    if (enabled && statusRef.current?.runtime.state === 'stopped') {
+      if (awaitingRefresh('network') || !(await startCore())) return false;
+    }
     return os(target === 'tun' ? 'tun_set' : 'system_proxy_set', { enabled });
   };
   // The host restores the system proxy and removes TUN before it stops the core.
@@ -1070,8 +1148,8 @@ export function useClient(connectionsVisible = false) {
   // headers and probe targets must see acknowledged state, never intent.
   const selectMember=(group:string,member:string,unpin=false)=>{
     const id=++selectionSequence.current,key='select:'+group+':'+id;
-    setSelections(old=>({...old,[group]:{member:unpin?'':member,unpin,id}}));
     return run(key,async()=>{
+      setSelections(old=>({...old,[group]:{member:unpin?'':member,unpin,id}}));
       await doc.select(d=>selectGroupMember(d,group,member,unpin,(status?.nodes??[]).map(n=>n.name)));
       try{await refreshStatus();}catch{/* polling owns actual stopped state */}
     },reportOperationError).finally(()=>setSelections(old=>{if(old[group]?.id!==id)return old;const next={...old};delete next[group];return next;}));
@@ -1092,14 +1170,18 @@ export function useClient(connectionsVisible = false) {
   }, [doc.source]);
   // Host owns its app-restarting flag. Do not echo our own accepted restart as
   // an external snapshot busy condition into its second pre-cleanup check.
-  const trayProjectionBlocked=()=>kernelRestarting||doc.saving||doc.uncertain||doc.installing||jobs.current.has('save')||jobs.current.has('network')||jobs.current.has('core');
+  const trayProjectionBlocked=()=>waitingForStatus()||waitingForNetwork()||kernelRestarting||doc.saving||doc.uncertain||doc.installing||jobs.current.has('save')||jobs.current.has('network')||jobs.current.has('core');
   const trayBlocked=()=>quitting.current||appRestartingRef.current||trayProjectionBlocked();
   // Consult the live session, not the last tray snapshot. An editor can open
   // without changing the document revision, and an import can match saved text.
   function exitBlockReason(action: '退出' | '重启应用') {
     if (doc.editing) return `已取消${action}。请先保存或取消当前编辑。`;
     if (doc.dirty || doc.draftFilename) return `配置草稿尚未保存，已取消${action}。请回到「配置」，选择「保存」或「取消更改」。`;
-    if (doc.saving || doc.installing || jobs.current.has('save') || jobs.current.has('files')) {
+    if (doc.hasFormDrafts) {
+      const page = doc.formDrafts.has('dns') ? 'DNS 设置' : '设置';
+      return `已取消${action}。请先在「${page}」中保存或取消未提交的更改。`;
+    }
+    if (doc.saving || doc.installing || jobs.current.has('save') || jobs.current.has('files') || jobs.current.has('preferences')) {
       return `已取消${action}。请等待当前操作完成后再试。`;
     }
     return '';
@@ -1254,6 +1336,6 @@ export function useClient(connectionsVisible = false) {
     disabled: !hasHost() || busy.has('workspace'),
     onClick: () => void run('workspace', () => host<{ opened: boolean }>('workspace_open')),
   };
-  return { workspaceAction, recentMemory, memorySamples, memoryAt, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
+  return { workspaceAction, checkingStatus, checkingNetwork, awaitingRefresh, recentMemory, memorySamples, memoryAt, rateAt, rateStale, networkStale, closedReady, checkingConnections, policyIndex, probeGroups, connectionSnapshot, connectionError, closeConnections, selectMember,kernelRestarting,appRestarting,quitCleanupPending,restartCore,restartApp,reportOperationError, subscriptionResults,showSubscriptionFailure,selectSubscription,updateAllSubscriptions, connectionSpeeds,label, startSubscription,subscriptionReviews,clearSubscriptionReview,errorQueue,dismissError, updateSubscription,legacyNotices, migrate, probeAll, probeAllProgress, probeGroupProgress, groupProbing, nodeProbing, memberProbing, probeLocked, cancelProbeGroup, pauseSubscriptions, subscriptionNotices, desktop, refreshDesktop, setPreferences, doc, undoable, probeNodes, source: doc.source, status, pendingSelection, nodeProbeFeedback, network, busy, error:doc.uncertain?errorText('CORE_MUTATION_UNCERTAIN'):error, statusError, coreUnreachable:hasHost()&&!status&&(!!statusError||(doc.saved===null&&!!error&&!busy.has('connect'))), samples, speedHistory, refreshSpeedHistory, hasHost: hasHost(), connected: doc.saved !== null, edit, sniffWrites, save, run, probe, os, intercept, startCore, stopCore, connect, setError, refreshStatus, refreshNetwork };
 }
 export type Client = ReturnType<typeof useClient>;

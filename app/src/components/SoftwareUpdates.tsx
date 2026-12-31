@@ -117,9 +117,10 @@ function downloading(row: Row) {
 }
 
 function updateBlocker(c: Client) {
+  if (c.doc.hasFormDrafts) return '请先保存或取消设置更改，再更新。';
   if (c.doc.dirty || c.doc.draftFilename || c.doc.editing)
     return '请先保存或放弃草稿，关闭编辑窗口后再更新。';
-  if (c.doc.saving || c.doc.installing || c.doc.uncertain || c.kernelRestarting || c.appRestarting || c.quitCleanupPending)
+  if (c.busy.has('preferences') || c.doc.saving || c.doc.installing || c.doc.uncertain || c.kernelRestarting || c.appRestarting || c.quitCleanupPending)
     return '请等当前操作完成后再更新。';
   return '';
 }
@@ -128,6 +129,7 @@ export function useSoftwareUpdates(c: Client) {
   const [data, setData] = useState<(State & { ticket: number; tunOnly: boolean }) | null>(null);
   const [error, setError] = useState('');
   const [readError, setReadError] = useState('');
+  const [settingsError, setSettingsError] = useState('');
   const [working, setWorking] = useState(false);
   const [dialog, setDialog] = useState<Pick<Row, 'kind' | 'offer'> | null>(null);
   const [run, setRun] = useState<UpdateRun | null>(null);
@@ -199,12 +201,17 @@ export function useSoftwareUpdates(c: Client) {
     if (sending.current || (command === 'update_check' && (active.current || locked))) return false;
     sending.current = true;
     setWorking(true);
-    if (command === 'update_check' || command === 'update_recover') setError('');
+    if (command === 'update_check' || command === 'update_recover') {
+      setError('');
+      setSettingsError('');
+    }
     try {
       await receipt(host(command, params), 15000);
+      if (command === 'update_settings') setSettingsError('');
       return true;
     } catch (e) {
-      setError(errorText(e));
+      if (command === 'update_settings') setSettingsError(errorText(e));
+      else setError(errorText(e));
       return false;
     } finally {
       sending.current = false;
@@ -350,7 +357,7 @@ export function useSoftwareUpdates(c: Client) {
       .finally(() => { decision.sending = false; });
   }, [data, c.doc, refresh]);
 
-  return { data, error: readError || error, readError, refresh, working, locked, transferring: !!run || transferring,
+  return { data, error: readError || error, settingsError, readError, refresh, working, locked, transferring: !!run || transferring,
     start, cancel, canCancel, dialog, setDialog, action };
 }
 
@@ -466,6 +473,7 @@ export function SoftwareUpdateCard({ u }: { u: SoftwareUpdateController }) {
       <p className="update-help update-last num">
         {d?.last_check ? `上次检查 ${fullDateTimeStr(d.last_check * 1000)}` : '尚未检查更新'}
       </p>
+      <LocalError text={u.settingsError} />
       <LocalError text={u.error || (d?.error ? errorText(d.error) : '')} />
     </Card>
   );

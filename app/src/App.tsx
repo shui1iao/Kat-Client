@@ -80,13 +80,16 @@ export default function App() {
   const [logTab, setLogTab] = useState<LogTab>(initial.logTab ?? 'conn');
   const [dnsTab, setDnsTab] = useState<DnsTab>(initial.dnsTab ?? 'recent');
   const [connTab, setConnTab] = useState<ConnTab>('active');
-  const [selectedConnId, setSelectedConnId] = useState<number | null>(null);
+  // Connection IDs start over in every kernel instance. Keep the selection
+  // across page changes, but never open an unrelated row with the same ID.
+  const [selectedConn, setSelectedConn] = useState<{ instance?: string; id: number } | null>(null);
   const [connPick, setConnPick] = useState<FlowPick | null>(null);
   const [selectedGroupName, setSelectedGroupName] = useState<string | null>(null);
 
   const [theme, setTheme] = useTheme();
   const [motion, setMotion] = useMotion();
   const c = useClient(page === 'connections');
+  const connectionInstance = c.connectionSnapshot?.connection_instance;
   const diagnostics = useNetworkDiagnostics();
   const sidebar = useSidebar();
 
@@ -105,7 +108,7 @@ export default function App() {
 
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (c.doc.dirty || c.doc.draftFilename || c.doc.editing || c.doc.saving) {
+      if (c.doc.dirty || c.doc.draftFilename || c.doc.hasFormDrafts || c.doc.editing || c.doc.saving) {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -211,8 +214,8 @@ export default function App() {
                     onTab={setConnTab}
                     pick={connPick}
                     onClearPick={() => setConnPick(null)}
-                    selectedId={selectedConnId}
-                    onSelectId={setSelectedConnId}
+                    selectedId={selectedConn && selectedConn.instance === connectionInstance ? selectedConn.id : null}
+                    onSelectId={id => setSelectedConn(id === null ? null : { instance: connectionInstance, id })}
                   />
                 )}
                 {page === 'dns' && <Dns c={c} tab={dnsTab} onTab={setDnsTab} />}

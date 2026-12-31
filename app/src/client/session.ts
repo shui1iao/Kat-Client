@@ -18,6 +18,15 @@ interface DocumentAPI { validate(text: string, format: DocumentFormat): Promise<
 // drafts are separate; revision guards include typing-and-undo and format-only
 // edits, not just text equality at the moment an asynchronous operation ends.
 export class DocumentSession {
+  // Local form edits survive page changes, not an application restart. They
+  // are not document edits: never serialize them or block other forms' saves.
+  readonly formDrafts = new Map<string, unknown>();
+  get hasFormDrafts() { return this.formDrafts.size !== 0; }
+  // A failed write followed by a failed read can unmount the only form
+  // offering Cancel. Its draft must still have an explicit way out.
+  discardUnavailableForm(key: 'hotkeys' | 'proxy-bypass') {
+    if (this.formDrafts.delete(key)) this.changed();
+  }
   saved: string | null = null;
   draft = '';
   // The editor shows only client + kernel. Keep its exact input (even '' or
@@ -53,7 +62,7 @@ export class DocumentSession {
   installing = false;
   beginInstall() {
     if (this.saved === null) throw new Error('配置未连接，请先连接后再安装或更新');
-    if (this.dirty || this.draftFilename) throw new Error('安装或更新前，请先保存或取消未保存草稿');
+    if (this.dirty || this.draftFilename || this.hasFormDrafts) throw new Error('安装或更新前，请先保存或取消未保存草稿');
     if (this.saving || this.selecting || this.uncertain || this.installing) throw new Error('请等待当前操作完成后再安装或更新');
     this.installing = true; this.changed();
   }

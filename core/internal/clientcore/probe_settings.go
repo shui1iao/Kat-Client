@@ -51,6 +51,7 @@ func (h *Host) resetManualLocked() {
 		h.manualWG.Wait()
 		h.allRound = nil
 	}
+	h.resetProbeResultsLocked(h.server.GenerationID())
 	h.groupRounds = nil
 	h.groupProbeOutcomes = nil
 	h.allProbeOutcome = nil

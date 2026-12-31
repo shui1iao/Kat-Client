@@ -19,7 +19,8 @@ function BypassForm({ c }: { c: Client }) {
     const p = desktopExtras(c.desktop!.preferences);
     return { mode: p.proxy_bypass_mode, value: p.proxy_bypass };
   }, [c.desktop]);
-  const draft = useFormDraft(accepted);
+  const draft = useFormDraft(accepted, c.doc.formDrafts, 'proxy-bypass');
+  const busy = c.busy.has('preferences');
   const { mode, value } = draft.value;
   const dirty = draft.changed.size > 0;
   const [error, setError] = useState('');
@@ -31,8 +32,16 @@ function BypassForm({ c }: { c: Client }) {
         e.preventDefault();
         setError('');
         try {
-          validateBypass(value);
-          await draft.save((v) => c.setPreferences({ proxy_bypass_mode: v.mode, proxy_bypass: v.value }), true);
+          await draft.save((v, changed) => {
+            // Inherit is a mode-only patch. Never replace the saved custom list
+            // with a hidden (possibly invalid) textarea draft.
+            if (v.mode === 'inherit') return c.setPreferences({ proxy_bypass_mode: v.mode });
+            validateBypass(v.value);
+            return c.setPreferences({
+              ...(changed.has('mode') ? { proxy_bypass_mode: v.mode } : {}),
+              ...(changed.has('value') ? { proxy_bypass: v.value } : {}),
+            });
+          });
         } catch (err) {
           setError((err as Error).message);
         }
@@ -43,7 +52,12 @@ function BypassForm({ c }: { c: Client }) {
           className="inp set-inp-md"
           ariaLabel="绕过模式"
           value={mode}
-          onChange={(v) => draft.set('mode', v as typeof mode)}
+          disabled={busy}
+          onChange={(v) => {
+            setError('');
+            if (v === 'inherit' && accepted.mode === 'inherit') draft.reset();
+            else draft.set('mode', v);
+          }}
           options={[
             { value: 'inherit', label: '沿用 Windows 设置' },
             { value: 'custom', label: '自定义绕过列表' },
@@ -63,7 +77,11 @@ function BypassForm({ c }: { c: Client }) {
             spellCheck={false}
             placeholder="localhost;127.*;10.*;192.168.*;*.local;<local>"
             value={value}
-            onChange={(e) => draft.set('value', e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              setError('');
+              draft.set('value', e.target.value);
+            }}
           />
         </div>
       )}
@@ -74,7 +92,7 @@ function BypassForm({ c }: { c: Client }) {
         <button
           className="btn sm"
           type="button"
-          disabled={!dirty || c.busy.has('preferences')}
+          disabled={!dirty || busy}
           onClick={() => {
             draft.reset();
             setError('');
@@ -82,7 +100,7 @@ function BypassForm({ c }: { c: Client }) {
         >
           取消更改
         </button>
-        <button className="btn sm primary" type="submit" disabled={!dirty || c.busy.has('preferences')}>
+        <button className="btn sm primary" type="submit" disabled={!dirty || busy}>
           保存绕过设置
         </button>
       </div>

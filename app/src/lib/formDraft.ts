@@ -1,47 +1,73 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useSyncExternalStore } from 'react';
 
-// Local settings fields are independent drafts, not a second configuration.
-// Reconcile accepted changes only into untouched fields. A completed save clears
-// only the submitted values still unchanged by typing while it was in flight.
-export function useFormDraft<T extends object>(accepted: T) {
-  const [state, setState] = useState(() => ({ value: accepted, changed: new Set<keyof T>() }));
-  const alive = useRef(true);
-  const latest = useRef(state);
-  const actual = useRef(accepted);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  latest.current = state;
-  actual.current = accepted;
-  const commit = (next: typeof state) => {
-    latest.current = next;
-    if (alive.current) setState(next);
+const same = (a: unknown, b: unknown) => Object.is(a, b) ||
+  (Array.isArray(a) && Array.isArray(b) && JSON.stringify(a) === JSON.stringify(b));
+
+// Only dirty fields belong to the session. The current accepted values are
+// supplied at read/save time, never kept as a second copy of the document.
+export function formDraft<T extends object>(cache: Map<string, unknown>, name: string) {
+  type Fields = Map<keyof T, T[keyof T]>;
+  let fields: Fields = new Map();
+  let pending: Fields | null = null;
+  const listeners = new Set<() => void>();
+  const publish = (next: Fields) => {
+    fields = next;
+    if (fields.size) cache.set(name, store);
+    else if (cache.get(name) === store) cache.delete(name);
+    for (const notify of listeners) notify();
   };
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  useEffect(() => {
-    const old = latest.current;
-    const value = { ...old.value };
-    for (const key of Object.keys(accepted) as (keyof T)[]) if (!old.changed.has(key)) value[key] = accepted[key];
-    if (!same(value, old.value)) commit({ ...old, value });
-  }, [accepted, state.changed]);
-  const set = <K extends keyof T>(key: K, value: T[K]) => {
-    const old = latest.current;
-    commit({ value: { ...old.value, [key]: value }, changed: new Set([...old.changed, key]) });
+  const store = {
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+    snapshot: () => fields,
+    read: (accepted: T): T => fields.size ? { ...accepted, ...Object.fromEntries(fields) } : accepted,
+    reconcile(accepted: T) {
+      const next = new Map(fields);
+      for (const [key, value] of fields) {
+        if (!pending?.has(key) && same(value, accepted[key])) next.delete(key);
+      }
+      if (next.size !== fields.size) publish(next);
+    },
+    set<K extends keyof T>(accepted: T, key: K, value: T[K]) {
+      const next = new Map(fields);
+      // Typing back to the old value during a save is itself a new edit.
+      if (!pending?.has(key) && same(value, accepted[key])) next.delete(key);
+      else next.set(key, value);
+      publish(next);
+    },
+    reset: () => publish(new Map()),
+    async save(accepted: T, task: (value: T, changed: ReadonlySet<keyof T>) => Promise<boolean>) {
+      if (pending || !fields.size) return false;
+      const submitted = pending = fields;
+      let ok = false;
+      try {
+        ok = await task(store.read(accepted), new Set(submitted.keys()));
+        return ok;
+      } finally {
+        pending = null;
+        const next = new Map(fields);
+        for (const [key, value] of submitted) {
+          if (same(fields.get(key), ok ? value : accepted[key])) next.delete(key);
+        }
+        // A remounted form must observe this receipt too, without losing new input.
+        publish(next);
+      }
+    },
   };
-  const reset = () => commit({ value: actual.current, changed: new Set() });
-  const save = async (task: (value: T, changed: ReadonlySet<keyof T>) => Promise<boolean>, resetOnFailure = false) => {
-    const submitted = latest.current;
-    const ok = await task(submitted.value, submitted.changed);
-    if (ok || resetOnFailure) {
-      const current = latest.current;
-      const changed = new Set(current.changed);
-      for (const key of submitted.changed) if (same(current.value[key], submitted.value[key])) changed.delete(key);
-      commit({ ...current, changed });
-    }
-    return ok;
+  return (cache.get(name) as typeof store | undefined) ?? store;
+}
+
+export function useFormDraft<T extends object>(accepted: T, cache: Map<string, unknown>, name: string) {
+  const draft = useMemo(() => formDraft<T>(cache, name), [cache, name]);
+  const fields = useSyncExternalStore(draft.subscribe, draft.snapshot);
+  useLayoutEffect(() => draft.reconcile(accepted), [draft, accepted, fields]);
+  return {
+    value: useMemo(() => draft.read(accepted), [draft, accepted, fields]),
+    changed: useMemo(() => new Set(fields.keys()), [fields]),
+    set: <K extends keyof T>(key: K, value: T[K]) => draft.set(accepted, key, value),
+    reset: draft.reset,
+    save: (task: Parameters<typeof draft.save>[1]) => draft.save(accepted, task),
   };
-  return { value: state.value, changed: state.changed, set, reset, save };
 }

@@ -29,6 +29,34 @@ impl Drop for FlagReset<'_> {
     }
 }
 
+/// Classify an authenticated peer before asking the editor to stop. Uninstall
+/// and legacy Setup still need strict persistence, not proxy replay permission.
+pub enum Handoff {
+    Save(ShutdownPolicy),
+    Rollback,
+}
+pub struct ShutdownPolicy { allow_replay: bool }
+impl Handoff {
+    pub fn verified(kind: &str, status: Option<(&str, &str)>) -> Result<Self> {
+        match (kind, status) {
+            ("client", Some(("client", "prepared"))) | ("core", Some(("core", "prepared"))) =>
+                Ok(Self::Save(ShutdownPolicy { allow_replay: true })),
+            ("uninstall" | "client", None) => Ok(Self::Save(ShutdownPolicy { allow_replay: false })),
+            ("rollback", Some(("client", "awaiting_health")))
+            | ("rollback-core", Some(("core", "awaiting_health"))) => Ok(Self::Rollback),
+            _ => Err(Error::new("UPDATE_TRANSACTION", "更新交接状态不一致")),
+        }
+    }
+}
+
+pub struct UpdateAdmission<'a>(&'a LifecycleFlags, ShutdownPolicy);
+impl UpdateAdmission<'_> {
+    pub fn belongs_to(&self, owner: &LifecycleFlags) -> bool {
+        std::ptr::eq(self.0, owner) && owner.snapshot() == (false, false, true, false)
+    }
+    pub fn permits_replay(&self) -> bool { self.1.allow_replay }
+}
+
 impl LifecycleFlags {
     pub const fn new() -> Self {
         Self {
@@ -133,7 +161,7 @@ impl LifecycleFlags {
     }
 
     /// Update handoff shutdown (`prepare_shutdown`): CAS `app_restarting`, rejecting other active transitions.
-    pub fn begin_update_shutdown(&self) -> Result<()> {
+    pub fn begin_update_shutdown(&self, policy: ShutdownPolicy) -> Result<UpdateAdmission<'_>> {
         if self
             .app_restarting
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -148,7 +176,7 @@ impl LifecycleFlags {
             self.app_restarting.store(false, Ordering::SeqCst);
             return Err(Error::new("UPDATE_BUSY", "生命周期操作进行中"));
         }
-        Ok(())
+        Ok(UpdateAdmission(self, policy))
     }
 
     /// Rollback handoff shutdown (`prepare_rollback_shutdown`): CAS `app_restarting`, rejecting concurrent `quitting`.
@@ -466,6 +494,28 @@ mod tests {
         store.write("desktop-network-intent.json", b"{", 1024).unwrap();
         assert!(ensure_service_uninstall_allowed(false, &store).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn update_recovery_classifies_only_matching_prepared_handoffs_for_replay() {
+        for (kind, package) in [("rollback", "client"), ("rollback-core", "core")] {
+            let other = if package == "core" { "client" } else { "core" };
+            assert!(matches!(Handoff::verified(kind, Some((package, "awaiting_health"))), Ok(Handoff::Rollback)));
+            for invalid in [None, Some((other, "awaiting_health")), Some((package, "prepared"))] {
+                assert!(Handoff::verified(kind, invalid).is_err());
+            }
+            assert!(Handoff::verified(package, Some((other, "prepared"))).is_err());
+            assert!(Handoff::verified(package, Some((package, "awaiting_health"))).is_err());
+            let Ok(Handoff::Save(policy)) = Handoff::verified(package, Some((package, "prepared"))) else { panic!() };
+            assert!(LifecycleFlags::new().begin_update_shutdown(policy).unwrap().permits_replay());
+        }
+        for kind in ["uninstall", "client"] {
+            let Ok(Handoff::Save(policy)) = Handoff::verified(kind, None) else { panic!() };
+            assert!(!LifecycleFlags::new().begin_update_shutdown(policy).unwrap().permits_replay());
+        }
+        assert!(Handoff::verified("core", None).is_err());
+        assert!(Handoff::verified("unknown", None).is_err());
+        assert!(Handoff::verified("uninstall", Some(("client", "prepared"))).is_err());
     }
 
     #[tokio::test]
@@ -856,7 +906,7 @@ mod tests {
 
             // 6. prepare_update_shutdown & prepare_rollback_shutdown CAS
             let f_up = LifecycleFlags::from_tuple(q, r, ar, inst);
-            assert_eq!(f_up.begin_update_shutdown().is_ok(), idle);
+            assert_eq!(f_up.begin_update_shutdown(ShutdownPolicy { allow_replay: true }).is_ok(), idle);
             if !idle {
                 assert_eq!(f_up.snapshot(), (q, r, ar, inst));
             }

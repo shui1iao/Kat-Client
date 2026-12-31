@@ -428,6 +428,14 @@ async fn desktop_settings_set(
         st.record(crate::safe_log::HostEvent::Settings, &result);
         let mut reply = result?;
         *st.settings.lock().unwrap() = reply.preferences.clone();
+        // The store has committed. Publish the retention order under the same
+        // writer lock; a full trim queue cannot turn a committed patch into a
+        // failed save. The archive checks its atomic limit on every batch and
+        // the existing service monitor retries per (service PID, days).
+        if let Some(days) = days {
+            let trim = crate::safe_archive::retention(days);
+            if trim.is_err() { st.record(crate::safe_log::HostEvent::Diagnostics, &trim); }
+        }
         if !reply.preferences.remember_window {
             let mut mem = st.window_memory.lock().unwrap();
             mem.debounce.cancel();
@@ -442,14 +450,9 @@ async fn desktop_settings_set(
     })
     .await
     .map_err(|_| Error::new("SETTINGS_IO", "保存桌面偏好设置任务中断"))??;
-    if let Some(days) = days {
-        crate::safe_archive::retention(days)?;
-        if crate::windows::scm::query()?.1 {
-            crate::windows::service_client::call(
-                crate::service_protocol::ServiceRequest::LogRetention { days },
-            )
-            .await?;
-        }
+    if days.is_some() {
+        let sync = state.network.sync_retention().await;
+        if sync.is_err() { state.record(crate::safe_log::HostEvent::Diagnostics, &sync); }
     }
     Ok(reply)
 }
@@ -1996,6 +1999,10 @@ pub fn run() {
                 }
                 Err(e) => return Err(e.into()),
             };
+            // Capture repeated launches before checking cached downloads or
+            // starting the kernel. Don't consume them until initial visibility
+            // and first-frame ownership have been established below.
+            let wake_event = crate::windows::identity::create_wake_event();
             let workspace = app.path().app_local_data_dir()?;
             let store = crate::user_store::Store::new(workspace.clone())?;
             let (updates, startup_confirmation) = software_updates::State::new(&store)?;
@@ -2116,17 +2123,6 @@ pub fn run() {
                     }
                 });
             }
-            let retention_days = settings.log_retention_days;
-            tauri::async_runtime::spawn(async move {
-                if crate::windows::scm::query().is_ok_and(|(_, running, _)| running) {
-                    let _ = crate::windows::service_client::call(
-                        crate::service_protocol::ServiceRequest::LogRetention {
-                            days: retention_days,
-                        },
-                    )
-                    .await;
-                }
-            });
             let hotkeys = crate::hotkeys::HotkeyManager::new({
                 let hk_app = app.handle().clone();
                 move |action| handle_hotkey_action(hk_app.clone(), action)
@@ -2307,14 +2303,6 @@ pub fn run() {
             if installed_handoff {
                 refresh_shell_icons();
             }
-            if let Ok(wake_ev) = crate::windows::identity::create_wake_event() {
-                let wake_app = app.handle().clone();
-                std::thread::spawn(move || {
-                    while crate::windows::identity::wait_wake_event(&wake_ev) {
-                        show_main(&wake_app);
-                    }
-                });
-            }
             let should_show = installed_handoff
                 || crate::preferences::initially_visible(
                     &settings,
@@ -2336,6 +2324,14 @@ pub fn run() {
                 app.state::<Host>()
                     .tray_hidden
                     .store(true, Ordering::SeqCst);
+            }
+            if let Ok(wake_ev) = wake_event {
+                let wake_app = app.handle().clone();
+                std::thread::spawn(move || {
+                    while crate::windows::identity::wait_wake_event(&wake_ev) {
+                        show_main(&wake_app);
+                    }
+                });
             }
             let _ = window_ready_tx.send(());
             Ok(())

@@ -20,7 +20,7 @@ import { Icon } from '../components/Icon';
 import { tip } from '../components/Tooltip';
 import { Field, LocalError, Modal, RawJsonField, RawJsonToggle } from '../components/Editors';
 import { names } from '../client/operations';
-import { editRule, MATCH_FIELDS, simpleMatch, supportsNoResolve, targetOf, validateRuleValue } from '../client/rules';
+import { editRule, isRuleObject, MATCH_FIELDS, parseRawRule, ruleSearchText, simpleMatch, supportsNoResolve, targetOf, validateRuleValue } from '../client/rules';
 import { core } from '../client/ipc';
 import { normalizeResourceRead, normalizeResources, normalizeTargetPreview } from '../client/normalize';
 import { errorText, resourceRefreshError, resourceStateReason } from '../lib/errors';
@@ -209,7 +209,7 @@ export function Rules({
   }, [resUnavailable]);
 
   const refreshResources = async (selected: ResourceItem[]) => {
-    if (resUnavailable || resBusy || resLocked.current || !selected.length) return;
+    if (resUnavailable || c.checkingStatus || resBusy || resLocked.current || !selected.length) return;
     resLocked.current = true;
     setResUpdating(true);
     setResErrors([]);
@@ -317,14 +317,9 @@ export function Rules({
     const rTypes = rules.map(ruleType);
     const uniqTypes = [...new Set(rTypes)];
     const rKeys = ruleKeys(rules);
-    const indexed = rules.map((r, i) => {
-      const tgt = targetOf(r);
-      const matchField = simpleMatch(r);
-      const fastText = matchField
-        ? `${matchField} ${String(r[matchField] ?? '')} ${tgt} ${r.no_resolve ? 'no_resolve' : ''}`.toLowerCase()
-        : JSON.stringify(r).toLowerCase();
-      return { r, i, type: rTypes[i], tgt, searchText: fastText };
-    });
+    const indexed = rules.map((r, i) => ({
+      r, i, type: rTypes[i], tgt: targetOf(r), searchText: ruleSearchText(r, rTypes[i]),
+    }));
     return { types: uniqTypes, keys: rKeys, indexedRules: indexed };
   }, [rules]);
   // A type that has left the list no longer filters it, and does not come back by itself.
@@ -429,7 +424,7 @@ export function Rules({
               <button
                 type="button"
                 className={'btn' + (resUpdating ? ' spin' : '')}
-                disabled={resUnavailable || resBusy || !resItems?.length}
+                disabled={resUnavailable || c.checkingStatus || resBusy || !resItems?.length}
                 onClick={() => void refreshResources(resItems ?? [])}
               >
                 <Icon name="refresh" size={14} />
@@ -618,7 +613,7 @@ export function Rules({
                       <IconButton
                         icon="refresh"
                         label={'更新 ' + x.name}
-                        disabled={resUnavailable || resBusy}
+                        disabled={resUnavailable || c.checkingStatus || resBusy}
                         onClick={() => void refreshResources([x])}
                       />
                     </div>
@@ -799,7 +794,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
     </Field>
   );
   const entityPath = draft.index !== null && !owned ? (['kernel', 'routing', 'rules', draft.index] as const) : undefined;
-  const { raw, setRaw, error, setError, fieldErrors, setFieldErrors, parseFromRaw, prepareForSave, toggleRaw } = useEntityRawToggle<any>({
+  const { raw, setRaw, error, setError, fieldErrors, setFieldErrors, prepareForSave, toggleRaw } = useEntityRawToggle<SourceObject>({
     initialRaw: simpleMatch(draft.value)
       ? null
       : (entityPath && c.doc.saved
@@ -812,8 +807,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
     entityPath,
     toFormValue: () => editRule(base, field, value, target, noResolve),
     fromFormValue: (r) => {
-      const f = simpleMatch(r);
-      if (!f) throw new Error('complex');
+      if (!isRuleObject(r) || !simpleMatch(r) || !targetOf(r).trim()) throw new Error('complex');
       return r;
     },
     onExitRaw: (r) => {
@@ -825,6 +819,18 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
       setNoResolve(!!r.no_resolve && supportsNoResolve(f));
     },
   });
+
+  const switchEditor = () => {
+    setError('');
+    // A blank new form has nothing to serialize. Keep its controls in memory
+    // for a round trip, without supplying a matching example or default rule.
+    if (draft.index === null && !value.trim() && !raw?.trim()) {
+      setFieldErrors({});
+      setRaw(raw === null ? '' : null);
+    } else {
+      toggleRaw();
+    }
+  };
 
   const changeField = (nextField: string, nextValue?: string) => {
     setField(nextField);
@@ -848,18 +854,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
       const rule =
         raw === null
           ? prepareForSave(editRule(base, field, value, target, noResolve))
-          : (() => {
-              const parsed = JSON.parse(raw);
-              if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-                throw new Error('规则须为 JSON 对象');
-              }
-              try {
-                return parseFromRaw(raw);
-              } catch (err) {
-                if ((err as Error)?.message === 'complex') return attachRawEntityJson(parsed, raw);
-                throw err;
-              }
-            })();
+          : attachRawEntityJson(parseRawRule(raw), raw);
       const flowOwner = draft.flow ? c.source?.subscriptions?.find((s) => s.active !== false) : undefined;
       if (flowOwner) {
         if (
@@ -913,7 +908,7 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
       busy={c.doc.saving || c.busy.has('save')}
       headerExtra={
         !draft.flow && simpleMatch(draft.value) ? (
-          <RawJsonToggle active={raw !== null} onToggle={() => toggleRaw()} />
+          <RawJsonToggle active={raw !== null} onToggle={switchEditor} />
         ) : undefined
       }
     >
@@ -948,7 +943,11 @@ export function RuleEditor({ c, draft, close }: { c: Client; draft: RuleDraft; c
         </div>
       )}
       {raw !== null ? (
-        <RawJsonField label="规则 JSON" value={raw} onChange={setRaw} />
+        <RawJsonField label="规则 JSON" value={raw} onChange={next => {
+          setRaw(next);
+          setFieldErrors({});
+          setError('');
+        }} />
       ) : (
         <>
           <div className={draft.flow ? 'form-grid flow-rule-form' : 'form-grid'}>

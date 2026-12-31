@@ -57,22 +57,21 @@ func (f *flow) info(now time.Time) ConnInfo {
 // TotalConnections counts logical proxied flows (TCP and UDP), not inbound
 // transport sockets (Accepted also includes SOCKS handshakes and multiplexers).
 func (s *Server) TotalConnections() uint64 { return s.flowID.Load() }
+
 func (s *Server) ClientConnections(limit int) ([]ConnInfo, []ClosedConn) {
-	active := s.connections()
-	s.flowMu.Lock()
-	defer s.flowMu.Unlock()
-	closed := make([]ClosedConn, 0, min(limit, s.closedSize))
-	for i := 0; i < min(limit, s.closedSize); i++ {
-		v := s.closed[(s.closedNext-1-i+len(s.closed))%len(s.closed)]
+	list, closed := s.snapshotFlows(limit)
+	active := connectionInfos(list)
+	for i := range closed {
+		v := &closed[i]
 		v.DestIPs = append([]string(nil), v.DestIPs...)
 		v.Chain = append([]string{}, v.Chain...)
 		v.DNSMs = cloneInt64Ptr(v.DNSMs)
 		v.DialMs = cloneInt64Ptr(v.DialMs)
 		v.HandshakeMs = cloneInt64Ptr(v.HandshakeMs)
-		closed = append(closed, v)
 	}
 	return active, closed
 }
+
 func (f *flow) emitConnection(target, rule string, chain []string, outcome, code string) {
 	if f == nil || f.s.connectionSink == nil {
 		return

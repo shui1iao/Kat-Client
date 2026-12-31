@@ -66,7 +66,9 @@ export function Nodes({ c }: { c: Client }) {
       ? new Map(runtime.map(n => [n.name, n])) : policyIndex.nodes;
   }, [policyIndex.nodes, c.status?.nodes]);
   const rows = useMemo(() => nodeRows(source, c.status?.nodes), [source, c.status?.nodes]);
-  const existingNames = useMemo(() => new Set(rows.map((r) => r.name)), [rows]);
+  const existingNames = useMemo(() => new Set([
+    ...rows.map(r => r.name), ...(source?.kernel.groups ?? []).map(g => g.name),
+  ]), [rows, source?.kernel.groups]);
 
   const protectedNames = useMemo(() => {
     const set = new Set<string>();
@@ -380,7 +382,8 @@ function NodeEditor({
   const set = (key: string, value: any) => {
     setN((old) => {
       const next = structuredClone(old);
-      setField(next, key, value);
+      if (key === 'name') next.name = value;
+      else setField(next, key, value);
       return next;
     });
     const label = fieldLabelMap[key];
@@ -412,7 +415,7 @@ function NodeEditor({
     }
     const errors: Record<string, string> = {};
     if (!validName(value.name)) errors['名称'] = '名称无效（1–64 字节，无空白）';
-    else if (c.source?.kernel.outbounds?.some((x) => x.name === value.name && x.name !== previous)) errors['名称'] = '名称重复';
+    else if (value.name !== previous && c.source && names(c.source).includes(value.name)) errors['名称'] = '名称重复';
     const server = String(value.server ?? '').trim();
     if (!server) errors['服务器'] = '请填写服务器';
     else if (server.includes('://') || /\s/.test(server)) errors['服务器'] = '服务器地址不能包含协议前缀或空格';
@@ -428,15 +431,22 @@ function NodeEditor({
       setFieldErrors(raw === null ? errors : { '节点 JSON': Object.values(errors).join('；') });
       return;
     }
+    const d = structuredClone(c.source!);
     try {
-      const d = structuredClone(c.source!);
       putEntity(d, 'outbounds', previous, value);
+    } catch (e) {
+      if (previous && previous === value.name) setSaveError(errorText(e));
+      else setFieldErrors({ [raw === null ? '名称' : '节点 JSON']: errorText(e) });
+      return;
+    }
+    try {
       validateGraph(
         d,
         (c.status?.nodes ?? []).map((x) => x.name),
       );
     } catch (e) {
-      setFieldErrors({ [raw === null ? '前置出站' : '节点 JSON']: errorText(e) });
+      if (raw === null && !value.via) setSaveError(errorText(e));
+      else setFieldErrors({ [raw === null ? '前置出站' : '节点 JSON']: errorText(e) });
       return;
     }
     if (
@@ -474,7 +484,11 @@ function NodeEditor({
       }
     >
       {raw !== null ? (
-        <RawJsonField label="节点 JSON" value={raw} onChange={setRaw} />
+        <RawJsonField label="节点 JSON" value={raw} onChange={next => {
+          setRaw(next);
+          setFieldErrors({});
+          setSaveError('');
+        }} />
       ) : (
         <div className="form-grid">
           <Field label="名称">

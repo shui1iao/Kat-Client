@@ -10,6 +10,7 @@ import (
 	"errors"
 	"github.com/shui1iao/Kat/internal/clientegress"
 	"github.com/shui1iao/Kat/internal/kernel"
+	"github.com/shui1iao/Kat/internal/provider"
 	"github.com/shui1iao/Kat/internal/route"
 	"github.com/shui1iao/Kat/internal/userio"
 	"io"
@@ -519,46 +520,100 @@ func (h *Host) verifiedSubscriptionBytes(v subscriptionLocal, limit int64) []byt
 	return b
 }
 
-// savedSets knows the accepted copy of every rule set of a subscription. Sets
-// can share an address, but only one copy is recorded for it: the declaration
-// tells which file belongs to which set.
+// Keep the legacy URL entry for the last declaration. Earlier declarations
+// get independent timestamps and digests in the same map. A '#' cannot occur
+// in an import URL. These keys are metadata only, never download addresses.
+func sharedRuleSetKey(url string, index int) string {
+	return url + "#kat-set-" + strconv.Itoa(index)
+}
+
+// Only a successful individual refresh can move an alias out of its
+// original set-N slot. Missing source metadata is not proof of a move.
+func needsSetVersion(key string, local subscriptionLocal) bool {
+	if !strings.Contains(key, "#") {
+		return false
+	}
+	file := filepath.Base(local.Path)
+	if !strings.HasPrefix(file, "resource-") {
+		return true
+	}
+	sum, err := hex.DecodeString(local.SHA256)
+	if err != nil || len(sum) != sha256.Size {
+		return true
+	}
+	// A new single-resource directory is content-addressed independently.
+	digest := resourceVersionDigest(map[string][sha256.Size]byte{file: [sha256.Size]byte(sum)})
+	return filepath.Base(filepath.Dir(local.Path)) != "subscription-"+hex.EncodeToString(digest)
+}
+
+// savedSets resolves by the accepted source name, not the new declaration
+// order or a possibly colliding sanitized display name.
 type savedSets struct {
-	ctx  context.Context // of the one preview it serves
-	h    *Host
-	old  *fullSubscription
-	sets map[string]kernel.RuleSetConfig // by accepted internal name
-	own  map[string]subscriptionLocal    // recorded digests by path
-	sums func() map[string][sha256.Size]byte
+	ctx    context.Context // of the one preview it serves
+	h      *Host
+	old    *fullSubscription
+	sets   map[string]kernel.RuleSetConfig // by accepted internal name
+	index  map[string]int                  // accepted order, before any rename/reorder
+	legacy func() []route.RuleSetOptions
+	own    map[string]subscriptionLocal // recorded digests by path
+	sums   func() map[string][sha256.Size]byte
 }
 
 func (h *Host) savedSets(ctx context.Context, old *fullSubscription) *savedSets {
-	s := &savedSets{ctx: ctx, h: h, old: old, sets: map[string]kernel.RuleSetConfig{}, own: map[string]subscriptionLocal{}}
+	s := &savedSets{ctx: ctx, h: h, old: old, sets: map[string]kernel.RuleSetConfig{}, index: map[string]int{}, own: map[string]subscriptionLocal{}}
 	var sets []kernel.RuleSetConfig
 	if old != nil {
-		for _, raw := range old.Snapshot.RuleSets {
+		for i, raw := range old.Snapshot.RuleSets {
 			var rs kernel.RuleSetConfig
 			if json.Unmarshal(raw, &rs) == nil {
+				s.index[rs.Name] = i
 				s.sets[rs.Name] = rs
 				sets = append(sets, rs)
 			}
 		}
-		for _, local := range old.Resources {
-			s.own[local.Path] = local
+		for key, local := range old.Resources {
+			if !needsSetVersion(key, local) {
+				s.own[local.Path] = local
+			}
 		}
 	}
+	// Only legacy aliases lack their own URL. Recover it from verified
+	// source bytes, never from a sibling or from the incoming declaration.
+	s.legacy = sync.OnceValue(func() []route.RuleSetOptions {
+		if old == nil || old.SourceFile == nil || ctx.Err() != nil || filepath.Base(old.SourceFile.Path) != "source.raw" {
+			return nil
+		}
+		b := h.verifiedSubscriptionBytes(*old.SourceFile, provider.MaxSize)
+		if len(b) == 0 {
+			return nil
+		}
+		f, err := provider.ParseFull(b, "")
+		if err != nil || len(f.RuleSets) != len(old.Snapshot.RuleSets) {
+			return nil
+		}
+		return f.RuleSets
+	})
 	// Reads the whole version, so at most once and only when needed.
 	s.sums = sync.OnceValue(func() map[string][sha256.Size]byte {
 		verified := map[string]bool{}
-		for url, local := range old.Resources {
-			if ctx.Err() != nil {
-				return nil
+		for key, local := range old.Resources {
+			if needsSetVersion(key, local) {
+				continue // verify against the complete digests below, without rereading
 			}
-			if b, _ := h.subscriptionLocalBytes(old, url, 64<<20); len(b) == 0 {
+			if ctx.Err() != nil || len(h.verifiedSubscriptionBytes(local, 64<<20)) == 0 {
 				return nil
 			}
 			verified[local.Path] = true
 		}
-		return h.ruleSetVersionSums(ctx, old, sets, verified)
+		sums := h.ruleSetVersionSums(ctx, old, sets, verified)
+		for key, local := range old.Resources {
+			if needsSetVersion(key, local) {
+				if sum, ok := sums[local.Path]; !ok || hex.EncodeToString(sum[:]) != local.SHA256 {
+					return nil
+				}
+			}
+		}
+		return sums
 	})
 	return s
 }
@@ -580,6 +635,57 @@ func (s *savedSets) accepted(origin, name string) (kernel.RuleSetConfig, bool) {
 	return set, known || declared
 }
 
+// A URL alone is not an identity. Only the old declaration's verified
+// bytes are eligible for a TTL hit or an offline fallback. Missing proof
+// means a fresh fetch is required, even if a sibling has a valid digest.
+func (s *savedSets) cached(origin string, next route.RuleSetOptions) ([]byte, int64, bool) {
+	if s.old == nil {
+		return nil, 0, false
+	}
+	name, known := s.old.SetNames[origin]
+	was, ok := s.sets[name]
+	if !known || !ok || was.Path == "" || was.Format != next.Format || was.Behavior != next.Behavior {
+		return nil, 0, false
+	}
+	local := s.old.Resources[next.URL]
+	if local.Path == "" {
+		return nil, 0, false
+	}
+	if local.Path == was.Path {
+		return s.h.verifiedSubscriptionBytes(local, 16<<20), local.Updated, true
+	}
+	i := s.index[was.Name]
+	key := sharedRuleSetKey(next.URL, i)
+	if local, ok := s.old.Resources[key]; ok {
+		if local.Path != was.Path {
+			return nil, 0, false
+		}
+		if needsSetVersion(key, local) {
+			return s.versionBytes(was.Path), local.Updated, false
+		}
+		return s.h.verifiedSubscriptionBytes(local, 16<<20), local.Updated, false
+	}
+	if _, indexed := s.own[was.Path]; indexed {
+		return nil, 0, false
+	}
+	original := s.legacy()
+	if i >= len(original) || original[i].Name != origin || original[i].URL != next.URL || original[i].Format != was.Format || original[i].Behavior != was.Behavior {
+		return nil, 0, false
+	}
+	// There was no per-set timestamp in this file. Retry immediately, but
+	// permit an offline fallback to the exact accepted version.
+	return s.versionBytes(was.Path), 0, false
+}
+
+func (s *savedSets) versionBytes(path string) []byte {
+	if sum, ok := s.sums()[path]; ok && s.ctx.Err() == nil {
+		if b, err := readSubscriptionResource(path, 16<<20); err == nil && sha256.Sum256(b) == sum {
+			return b
+		}
+	}
+	return nil
+}
+
 // empty reports that replacing this set by an empty one loses nothing: it is
 // new, or its accepted copy is intact and has no entry either.
 func (s *savedSets) empty(origin, name string) bool {
@@ -593,17 +699,18 @@ func (s *savedSets) empty(origin, name string) bool {
 	var b []byte
 	if local, ok := s.own[was.Path]; ok {
 		b = s.h.verifiedSubscriptionBytes(local, 16<<20)
-	} else if sum, ok := s.sums()[was.Path]; ok && s.ctx.Err() == nil {
-		// Judge exactly the bytes that the version vouches for.
-		if b, _ = readSubscriptionResource(was.Path, 16<<20); sha256.Sum256(b) != sum {
-			return false
-		}
+	} else {
+		b = s.versionBytes(was.Path)
 	}
 	return len(b) > 0 && s.ctx.Err() == nil && route.EmptySubscriptionSet(route.RuleSetOptions(was), b)
 }
 
 func (h *Host) subscriptionResource(ctx context.Context, old *fullSubscription, url string, ttl time.Duration, policy *clientegress.Policy, limit int64, empty func([]byte) bool) ([]byte, int64, error) {
 	b, updated := h.subscriptionLocalBytes(old, url, limit)
+	return h.fetchOrKeepResource(ctx, url, ttl, policy, limit, b, updated, empty)
+}
+
+func (h *Host) fetchOrKeepResource(ctx context.Context, url string, ttl time.Duration, policy *clientegress.Policy, limit int64, b []byte, updated int64, empty func([]byte) bool) ([]byte, int64, error) {
 	if len(b) > 0 && updated > 0 && time.Now().Unix()-updated < int64(ttl/time.Second) {
 		return b, updated, nil
 	}

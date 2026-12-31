@@ -110,11 +110,16 @@ func extractWireAddresses(b []byte) ([]string, uint32, dnsmessage.RCode, bool) {
 	if len(b) < 12 || m.Unpack(b) != nil {
 		return nil, 0, dnsmessage.RCodeServerFailure, false
 	}
+	addrs, ttl := answerAddresses(m.Answers)
+	return addrs, ttl, m.RCode, true
+}
+
+func answerAddresses(answers []dnsmessage.Resource) ([]string, uint32) {
 	addrs := []string{}
 	seen := map[string]bool{}
 	minTTL := uint32(0)
 	hasTTL := false
-	for _, rr := range m.Answers {
+	for _, rr := range answers {
 		if !hasTTL || rr.Header.TTL < minTTL {
 			minTTL = rr.Header.TTL
 			hasTTL = true
@@ -137,7 +142,7 @@ func extractWireAddresses(b []byte) ([]string, uint32, dnsmessage.RCode, bool) {
 			_ = v
 		}
 	}
-	return addrs, minTTL, m.RCode, true
+	return addrs, minTTL
 }
 
 func (r *internalDNS) collectCache(out *[]DNSCacheItem, seen map[string]bool) {
@@ -151,15 +156,34 @@ func (r *internalDNS) collectCacheVisited(out *[]DNSCacheItem, seen map[string]b
 	visited[r] = true
 	now := r.now()
 	epoch := r.dnsEpoch()
+	// Both caches publish immutable payloads. Capture the two maps together,
+	// then format addresses and decode packets without blocking DNS lookups.
+	type lookup struct {
+		name string
+		dnsCacheEntry
+	}
+	type packet struct {
+		wire    []byte
+		server  string
+		expires time.Time
+	}
 	r.mu.Lock()
+	lookups := make([]lookup, 0, len(r.cache))
+	packets := make([]packet, 0, len(r.wireCache))
 	for name, e := range r.cache {
-		if e.epoch != epoch || !e.expires.After(now) {
-			continue
+		if e.epoch == epoch && e.expires.Sub(now) >= time.Second {
+			lookups = append(lookups, lookup{name, e})
 		}
-		ttl := int64(e.expires.Sub(now).Seconds())
-		if ttl <= 0 {
-			continue
+	}
+	for _, e := range r.wireCache {
+		if e.epoch == epoch && e.expires.Sub(now) >= time.Second {
+			packets = append(packets, packet{e.wire, e.server, e.expires})
 		}
+	}
+	r.mu.Unlock()
+	for _, e := range lookups {
+		name := e.name
+		ttl := int64(e.expires.Sub(now) / time.Second)
 		key := "lookup:" + name
 		if seen[key] {
 			continue
@@ -192,14 +216,8 @@ func (r *internalDNS) collectCacheVisited(out *[]DNSCacheItem, seen map[string]b
 			TTLSec:    ttl,
 		})
 	}
-	for _, e := range r.wireCache {
-		if e.epoch != epoch || !e.expires.After(now) {
-			continue
-		}
-		ttl := int64(e.expires.Sub(now).Seconds())
-		if ttl <= 0 {
-			continue
-		}
+	for _, e := range packets {
+		ttl := int64(e.expires.Sub(now) / time.Second)
 		var m dnsmessage.Message
 		if m.Unpack(e.wire) != nil || len(m.Questions) == 0 {
 			continue
@@ -212,13 +230,7 @@ func (r *internalDNS) collectCacheVisited(out *[]DNSCacheItem, seen map[string]b
 			continue
 		}
 		seen[key] = true
-		addrs, _, _, ok := extractWireAddresses(e.wire)
-		if !ok {
-			continue
-		}
-		if addrs == nil {
-			addrs = []string{}
-		}
+		addrs, _ := answerAddresses(m.Answers)
 		*out = append(*out, DNSCacheItem{
 			Name:      name,
 			QType:     qt,
@@ -227,7 +239,6 @@ func (r *internalDNS) collectCacheVisited(out *[]DNSCacheItem, seen map[string]b
 			TTLSec:    ttl,
 		})
 	}
-	r.mu.Unlock()
 	for _, p := range r.rules {
 		p.resolver.collectCacheVisited(out, seen, visited)
 	}

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/shui1iao/Kat/internal/clientegress"
@@ -25,6 +26,7 @@ type manualResource struct {
 	limit                 int64
 	owner                 *fullSubscription
 	ownerIndex            int
+	resourceKey           string
 	snapshotField         []string
 	local                 subscriptionLocal
 }
@@ -90,11 +92,13 @@ func (h *Host) manualResourceLocked(base document, kind, name string) (manualRes
 		if !subActive(*sub) {
 			continue
 		}
+		setIndex := -1
 		var snapshot json.RawMessage
 		var field []string
 		if kind == "rule_set" {
 			for ri, b := range sub.Snapshot.RuleSets {
 				if rawName(b) == name && sameJSON(b, target.declaration) {
+					setIndex = ri
 					snapshot = b
 					field = []string{"subscriptions", strconv.Itoa(si), "snapshot", "rule_sets", strconv.Itoa(ri), "path"}
 					break
@@ -111,9 +115,20 @@ func (h *Host) manualResourceLocked(base document, kind, name string) (manualRes
 		if len(snapshot) == 0 || !sameJSON(snapshot, target.declaration) {
 			continue
 		}
-		for url, meta := range sub.Resources {
+		for key, meta := range sub.Resources {
 			if meta.Path != target.path {
 				continue
+			}
+			url, _, scoped := strings.Cut(key, "#")
+			if scoped {
+				if setIndex < 0 || key != sharedRuleSetKey(url, setIndex) || sub.Resources[url].Path == "" {
+					return target, fail("resource_source_changed", "params", "Resource key no longer matches the accepted set")
+				}
+				if needsSetVersion(key, meta) {
+					if _, ok := h.savedSets(context.Background(), sub).sums()[meta.Path]; !ok {
+						return target, fail("resource_source_changed", "params", "Resource version no longer matches the accepted set")
+					}
+				}
 			}
 			// Editable provenance can authorize a download, never writing its path.
 			// Only accepted workspace cache leaves qualify; all writes use a NEW version.
@@ -133,7 +148,13 @@ func (h *Host) manualResourceLocked(base document, kind, name string) (manualRes
 			target.ownerIndex = si
 			target.snapshotField = field
 			target.local = meta
+			target.resourceKey = key
 			target.url = url
+		}
+		if setIndex >= 0 && target.owner == nil && len(sub.Resources) > 0 {
+			// A legacy sibling has no independently patchable URL entry.
+			// Never treat it as a user-owned file or patch another set.
+			return target, fail("unsupported", "params", "Update the full subscription before refreshing this rule set")
 		}
 	}
 	return target, nil
@@ -216,7 +237,7 @@ func (h *Host) refreshDownloadedResource(ctx context.Context, base document, s *
 	updated := time.Now().Unix()
 	changes := []resourceScalarPatch{{target.field, target.path, path}}
 	if target.owner != nil {
-		prefix := []string{"subscriptions", strconv.Itoa(target.ownerIndex), "resources", target.url}
+		prefix := []string{"subscriptions", strconv.Itoa(target.ownerIndex), "resources", target.resourceKey}
 		leaf := func(key string) []string { return append(append([]string{}, prefix...), key) }
 		changes = append(changes, resourceScalarPatch{target.snapshotField, target.path, path},
 			resourceScalarPatch{leaf("path"), target.local.Path, path}, resourceScalarPatch{leaf("sha256"), target.local.SHA256, hex.EncodeToString(sum[:])}, resourceScalarPatch{leaf("updated"), target.local.Updated, updated})

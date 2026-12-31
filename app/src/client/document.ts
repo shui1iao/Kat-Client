@@ -16,6 +16,7 @@ export function clonePreservingRawEntity<T>(value: T): T {
   return cloned;
 }
 import type { DocumentFormat, DocumentSource, SourceObject } from './types';
+import { isRuleObject } from './rules';
 const isJSONDelim = (c: number) => c === 32 || c === 10 || c === 13 || c === 9 || c === 44 || c === 125 || c === 93;
 
 function validateJSONStructure(text: string): void {
@@ -97,6 +98,14 @@ export function readDocument(text: string, format: DocumentFormat = 'json'): any
   validateJSONStructure(text);
   return d;
 }
+export class DocumentFieldError extends Error {
+  readonly field: string;
+  constructor(field: string) {
+    super(`${field} 格式无效`);
+    this.field = field;
+  }
+}
+
 export function parseDocument(text: string, format: DocumentFormat = 'json'): DocumentSource {
   const d: DocumentSource = readDocument(text, format);
   if (!d || Array.isArray(d) || d.schema_version !== 1 || !d.client || !d.kernel || !['rule', 'global', 'direct'].includes(d.client.mode)) throw new Error('需要 schema_version:1、client、kernel');
@@ -106,17 +115,38 @@ export function parseDocument(text: string, format: DocumentFormat = 'json'): Do
   // malformed value (or null element) is a valid subscription collection.
   if (d.subscriptions === null) d.subscriptions = [];
   if(d.subscriptions!==undefined&&(!Array.isArray(d.subscriptions)||d.subscriptions.some((s:any)=>!object(s))))throw new Error('subscriptions 格式无效');
-  if(d.client.sniff!==undefined&&(!object(d.client.sniff)||(d.client.sniff.skip_domain!==undefined&&(!Array.isArray(d.client.sniff.skip_domain)||d.client.sniff.skip_domain.some((x:any)=>typeof x!=='string')))))throw new Error('client.sniff 格式无效');
-  for(const key of ['outbounds','groups','providers']) { const entries=d.kernel[key]; if(entries!==undefined&&(!Array.isArray(entries)||entries.some((v:any)=>!object(v)||typeof v.name!=='string'||typeof v.type!=='string')))throw new Error('kernel.'+key+' 格式无效'); }
+  if(d.client.sniff!==undefined&&(!object(d.client.sniff)||(d.client.sniff.skip_domain!==undefined&&(!Array.isArray(d.client.sniff.skip_domain)||d.client.sniff.skip_domain.some((x:any)=>typeof x!=='string')))))throw new DocumentFieldError('client.sniff');
+  for(const key of ['outbounds','groups','providers']) { const entries=d.kernel[key]; if(entries!==undefined&&(!Array.isArray(entries)||entries.some((v:any)=>!object(v)||typeof v.name!=='string'||typeof v.type!=='string')))throw new DocumentFieldError('kernel.'+key); }
   for(const g of d.kernel.groups ?? []) {
     for(const k of ['members','use'] as const) {
-      if(g[k]!==undefined&&(!Array.isArray(g[k])||g[k].some((x:any)=>typeof x!=='string')))throw new Error('kernel.groups.'+k+' 格式无效');
+      if(g[k]!==undefined&&(!Array.isArray(g[k])||g[k].some((x:any)=>typeof x!=='string')))throw new DocumentFieldError('kernel.groups.'+k);
     }
   }
-  const dns=d.kernel.dns;
-  if(dns!==undefined&&(!object(dns)||(dns.servers!==undefined&&(!Array.isArray(dns.servers)||dns.servers.some((x:any)=>typeof x!=='string')))||(dns.rules!==undefined&&!Array.isArray(dns.rules))))throw new Error('kernel.dns 格式无效');
-  const routing=d.kernel.routing;
-  if(routing!==undefined&&(!object(routing)||(routing.rules!==undefined&&(!Array.isArray(routing.rules)||routing.rules.some((v:any)=>!object(v))))||(routing.rule_sets!==undefined&&!Array.isArray(routing.rule_sets))))throw new Error('kernel.routing 格式无效');
+  // The editor renders the outline and network settings before host validation.
+  // Never treat an arbitrary length property as a count or stringify objects
+  // from an unfinished draft (a JSON key can shadow toString).
+  const sets = d.kernel.rule_sets;
+  if (sets !== undefined && (!Array.isArray(sets) || sets.some(s => !object(s) || typeof s.name !== 'string'))) {
+    throw new DocumentFieldError('kernel.rule_sets');
+  }
+  for (const key of ['http_port', 'socks_port', 'mixed_port']) {
+    if (d.client[key] != null && typeof d.client[key] !== 'number') throw new DocumentFieldError(`client.${key}`);
+  }
+  const log = d.kernel.log;
+  if (log != null && !object(log)) throw new DocumentFieldError('kernel.log');
+  if (log?.level != null && typeof log.level !== 'string') throw new DocumentFieldError('kernel.log.level');
+  const dns = d.kernel.dns;
+  if (dns !== undefined && !object(dns)) throw new DocumentFieldError('kernel.dns');
+  if (dns?.servers !== undefined && (!Array.isArray(dns.servers) || dns.servers.some((x: unknown) => typeof x !== 'string'))) {
+    throw new DocumentFieldError('kernel.dns.servers');
+  }
+  if (dns?.rules !== undefined && !Array.isArray(dns.rules)) throw new DocumentFieldError('kernel.dns.rules');
+  if (dns?.cache_entries != null && typeof dns.cache_entries !== 'number') throw new DocumentFieldError('kernel.dns.cache_entries');
+  const routing = d.kernel.routing;
+  if (routing !== undefined && !object(routing)) throw new DocumentFieldError('kernel.routing');
+  if (routing?.rule_sets !== undefined && !Array.isArray(routing.rule_sets)) throw new DocumentFieldError('kernel.routing.rule_sets');
+  if (routing?.rules !== undefined && (!Array.isArray(routing.rules) || !routing.rules.every(isRuleObject))) throw new DocumentFieldError('kernel.routing.rules');
+  if (routing?.final != null && typeof routing.final !== 'string') throw new DocumentFieldError('kernel.routing.final');
   return d;
 }
 type Span = { start: number; end: number; value: any; children?: Map<string, Span>; keyStarts?: Map<string, number>; entries?: Span[] };

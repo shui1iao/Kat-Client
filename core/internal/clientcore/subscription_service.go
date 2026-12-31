@@ -916,11 +916,14 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		if !validImportURL(rs.URL) {
 			return nil, resourceError(ctx, "rule_set", i+1, "download", "url_check", "address_refused", nil)
 		}
-		empty := func(b []byte) bool { return route.EmptySubscriptionSet(*rs, b) }
-		if was, _ := saved.accepted(origins[rs.Name], rs.Name); old != nil && (was.Path != old.Resources[rs.URL].Path || was.Format != rs.Format || was.Behavior != rs.Behavior) {
-			empty = nil // the copy kept for this address is another set's
+		cached, stamp, indexed := saved.cached(origins[rs.Name], *rs)
+		var empty func([]byte) bool
+		if indexed {
+			// Keep the existing empty-answer guard. Shared aliases still
+			// require the full per-set proof below before accepting zero rows.
+			empty = func(b []byte) bool { return route.EmptySubscriptionSet(*rs, b) }
 		}
-		content, updated, err := h.subscriptionResource(ctx, old, rs.URL, rs.Interval.Value(), policy, 16<<20, empty)
+		content, updated, err := h.fetchOrKeepResource(ctx, rs.URL, rs.Interval.Value(), policy, 16<<20, cached, stamp, empty)
 		if err != nil {
 			return nil, resourceError(ctx, "rule_set", i+1, "download", "connect", "unknown", err)
 		}
@@ -1020,11 +1023,11 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 	}
 	// Unique private version directory; a rejected/canceled preview removes only
 	// this version. Previously accepted versions remain valid for backups/flows.
-	urls := make(map[string]bool, len(localSources))
-	for _, source := range localSources {
-		urls[source.URL] = true
+	lastSet := make(map[string]int, len(f.RuleSets))
+	for i, rs := range f.RuleSets {
+		lastSet[rs.URL] = i
 	}
-	dir, ownedDir, err := h.stageResourceFiles(base, data, len(urls) < len(localSources))
+	dir, ownedDir, err := h.stageResourceFiles(base, data, len(lastSet) < len(localSources))
 	if err != nil {
 		return nil, resourceError(ctx, "resource_stage", 0, "cache", "stage_create", "file_io", err)
 	}
@@ -1064,7 +1067,11 @@ func (h *Host) previewSubscription(ctx context.Context, raw json.RawMessage) (an
 		meta := localSources[file]
 		sum := sha256.Sum256(data[file])
 		ruleSets[i] = subscriptionLocal{Path: filepath.Join(dir, file), SHA256: hex.EncodeToString(sum[:]), Updated: meta.Updated, Interval: meta.Interval}
-		sub.Resources[meta.URL] = ruleSets[i]
+		key := meta.URL
+		if lastSet[meta.URL] != i {
+			key = sharedRuleSetKey(meta.URL, i)
+		}
+		sub.Resources[key] = ruleSets[i]
 	}
 	if rawBytes := data["source.raw"]; len(rawBytes) > 0 && dir != "" {
 		sum := sha256.Sum256(rawBytes)
@@ -1856,7 +1863,11 @@ func (h *Host) prepareSubscriptionActivation(s *fullSubscription, current kernel
 		if b, _ := h.subscriptionLocalBytes(s, url, limit); len(b) == 0 {
 			return invalid()
 		}
-		verified[local.Path] = true
+		// Per-set metadata supplements, never replaces, the original
+		// content-addressed proof for aliases in the immutable version.
+		if !needsSetVersion(url, local) {
+			verified[local.Path] = true
+		}
 	}
 	cfg := kernel.Config{GeoIP: current.GeoIP, ASN: current.ASN, Geosite: current.Geosite}
 	unverified := false

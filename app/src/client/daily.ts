@@ -279,6 +279,19 @@ export function tunDiagnosticText(e: LogEntry): string {
     .join(' · ');
 }
 
+// Go trims trailing zeroes in RFC3339Nano. Parse the offset at whole-second
+// precision and keep the fraction separate: epoch nanoseconds would lose bits.
+function diagnosticTime(value: string) {
+  const match = /^(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value);
+  if (!match) return null;
+  const [, whole, fraction = '', zone] = match;
+  const ms = Date.parse(whole + zone);
+  // Date.parse can silently carry an impossible day into the next month.
+  const day = Number(whole.slice(8, 10));
+  if (!Number.isFinite(ms) || (day > 28 && new Date(whole + 'Z').getUTCDate() !== day)) return null;
+  return { ms, nanos: Number(fraction.padEnd(9, '0')) };
+}
+
 export function diagnosticEvents(data: DiagnosticReply | null, level: string, search: string) {
   const source = (e: LogEntry, fallback: string) => ({
     ...e,
@@ -299,7 +312,15 @@ export function diagnosticEvents(data: DiagnosticReply | null, level: string, se
       seen.add(key);
       return true;
     })
-    .sort((a, b) => String(b.time ?? '').localeCompare(String(a.time ?? '')) || (b.seq ?? 0) - (a.seq ?? 0))
+    .map(event => ({ event, at: diagnosticTime(event.time) }))
+    .sort((a, b) => {
+      const seq = (b.event.seq ?? 0) - (a.event.seq ?? 0);
+      if (a.at && b.at) return b.at.ms - a.at.ms || b.at.nanos - a.at.nanos || seq;
+      // Keep legacy text in its old order after the dated events.
+      if (a.at || b.at) return a.at ? -1 : 1;
+      return String(b.event.time ?? '').localeCompare(String(a.event.time ?? '')) || seq;
+    })
+    .map(({ event }) => event)
     .filter(
       (e) =>
         (level === 'all' || e.level === level) &&

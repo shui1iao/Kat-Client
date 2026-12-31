@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDocument, editDocument } from '../src/client/document.ts';
 import { DocumentSession } from '../src/client/session.ts';
+import { formDraft } from '../src/lib/formDraft.ts';
 import { networkDraft, patchNetwork, updatePreferences } from '../src/client/daily.ts';
 import { probeDraft, patchProbe, displaySorted, probeTime, desktopExtras, validateBypass, durationMS } from '../src/client/settings.ts';
 const text=' {"schema_version":1,"client":{"mode":"rule","http_port":17890,"probe_url":"http://127.0.0.1/probe","future":9007199254740993},"kernel":{"dns":{"server":"system","cache_entries":0},"groups":[{"name":"g","type":"smart","members":["B","A"],"fixed":"B","priority":{"A":0.8},"use":["p"],"probe":{"url":"http://127.0.0.1/background","timeout":"4s"}}],"providers":[{"name":"p","type":"http","url":"http://127.0.0.1/sub","headers":{"X-Fixture":"test-only-secret"},"timeout":"90s","via":"direct","path":"/loopback/cache","unknown":9007199254740993}]}}\n';
@@ -41,4 +42,78 @@ test('tray keeps document edits safe without blocking independent network contro
   await handleTrayAction({kind:'member',group:'g', member:'a', unpin:false}, api);
   await handleTrayAction({kind:'system_proxy',enabled:false}, api);
   assert.deepEqual(calls, ['error','show','error','show','network']);
+});
+
+test('settings remount overlays dirty fields only; reverting, saving and resetting clear independent entries', async () => {
+  const d = new DocumentSession({ validate: async () => ({}), apply: async text => ({ text }) });
+  d.load({ text });
+  const accepted = networkDraft(d.source!);
+  const ports = () => formDraft<typeof accepted>(d.formDrafts, 'ports');
+  const probe = formDraft<{ parallel: string }>(d.formDrafts, 'probe');
+  const first = ports();
+  first.set(accepted, 'ipv6', !accepted.ipv6);
+  first.set(accepted, 'ipv6', accepted.ipv6);
+  first.set(accepted, 'servers', [...accepted.servers]);
+  assert.equal(d.hasFormDrafts, false);
+  first.set(accepted, 'http_port', '8088');
+  probe.set({ parallel: '' }, 'parallel', '3');
+  assert.equal(d.dirty, false);
+  assert.equal(d.hasFormDrafts, true);
+  await d.edit(o => { o.client.socks_port = 8091; });
+  const next = networkDraft(d.source!);
+  assert.equal(ports().read(next).http_port, '8088');
+  assert.equal(ports().read(next).socks_port, '8091');
+  await ports().save(next, async (value, keys) => {
+    assert.deepEqual([...keys], ['http_port']);
+    await d.edit(o => patchNetwork(o, value, keys));
+    return true;
+  });
+  assert.equal(d.source!.client.http_port, 8088);
+  assert.equal(d.source!.client.socks_port, 8091);
+  assert.deepEqual([...d.formDrafts.keys()], ['probe']);
+  probe.reset();
+  assert.equal(d.hasFormDrafts, false);
+});
+
+test('a late receipt after remount clears only submitted fields that were not edited again', async () => {
+  const cache = new Map<string, unknown>();
+  const saved = { http: '7890', socks: '7891', lan: false };
+  const first = formDraft<typeof saved>(cache, 'ports');
+  first.set(saved, 'http', '8088');
+  first.set(saved, 'lan', true);
+  let release!: (ok: boolean) => void;
+  const done = first.save(saved, () => new Promise(resolve => { release = resolve; }));
+  const again = formDraft<typeof saved>(cache, 'ports');
+  again.set(saved, 'http', '7890'); // editing back while pending is not a reset
+  again.set(saved, 'socks', '8811');
+  again.reconcile(saved);
+  assert.equal(await again.save(saved, async () => assert.fail('duplicate save')), false);
+  let updates = 0;
+  const off = again.subscribe(() => updates++);
+  release(true);
+  assert.equal(await done, true);
+  off();
+  assert.equal(updates, 1);
+  const actual = { http: '8088', socks: '7891', lan: true };
+  assert.deepEqual(again.read(actual), { http: '7890', socks: '8811', lan: true });
+  assert.deepEqual([...again.snapshot().keys()], ['http', 'socks']);
+  again.reconcile({ ...actual, http: '7890', socks: '8811' });
+  assert.equal(cache.size, 0);
+});
+
+test('failed preferences and thrown validation preserve local input but use fresh untouched fields on retry', async () => {
+  const cache = new Map<string, unknown>();
+  const saved = { mode_rule: 'Ctrl+Q', mode_global: '' };
+  const keys = formDraft<typeof saved>(cache, 'hotkeys');
+  keys.set(saved, 'mode_rule', 'Ctrl+S');
+  assert.equal(await keys.save(saved, async () => false), false);
+  const retry = formDraft<typeof saved>(cache, 'hotkeys');
+  const refreshed = { ...saved, mode_global: 'Ctrl+G' };
+  await assert.rejects(retry.save(refreshed, async () => { throw Error('invalid'); }), /invalid/);
+  assert.equal(await retry.save(refreshed, async (value, changed) => {
+    assert.deepEqual(value, { mode_rule: 'Ctrl+S', mode_global: 'Ctrl+G' });
+    assert.deepEqual([...changed], ['mode_rule']);
+    return true;
+  }), true);
+  assert.equal(cache.size, 0);
 });

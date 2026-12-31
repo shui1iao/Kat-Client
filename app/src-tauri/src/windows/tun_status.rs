@@ -115,14 +115,25 @@ pub(super) struct BaseRecovery {
 
 // Scoped to the replacement startup future, never inherited by the monitor,
 // the crash watcher, or a suspended old operation on the same runtime thread.
-tokio::task_local! { static REPLACEMENT: (Result<super::proxy::FallbackGuard>, bool); }
+#[cfg_attr(test, allow(dead_code))] // The monitor-only fixture has no replacement entry point.
+#[derive(Clone, Copy)]
+enum Replacement { Kernel, FailedUpdate }
+tokio::task_local! {
+    static REPLACEMENT: (Result<super::proxy::FallbackGuard>, bool, Replacement);
+}
 
 impl NetworkController {
     pub(super) fn enable_fallback_guard(&self) -> Result<super::proxy::FallbackGuard> {
         // TUN-only replacement has not written a proxy yet. When startup
         // already installed one, the journal and the pre-UAC state must match.
-        if let Ok((guard, false)) = REPLACEMENT.try_with(Clone::clone) { return guard; }
+        if let Ok((guard, false, _)) = REPLACEMENT.try_with(Clone::clone) { return guard; }
         super::proxy::fallback_guard()
+    }
+
+    pub(super) fn restoring_tun_only_update(&self) -> bool {
+        REPLACEMENT.try_with(|(_, proxy_first, kind)| {
+            matches!(kind, Replacement::FailedUpdate) && !*proxy_first
+        }).unwrap_or(false)
     }
 
     pub(super) fn base_error(&self) -> Option<String> {
@@ -135,10 +146,12 @@ impl NetworkController {
     }
 
     pub(super) fn fallback_allowed(&self) -> bool {
-        !self.quit_waiting.load(std::sync::atomic::Ordering::SeqCst)
-            && (self.lifecycle.allow_crash_recovery()
-                || (REPLACEMENT.try_with(|_| ()).is_ok()
-                    && self.lifecycle.snapshot() == (false, true, false, false)))
+        if self.quit_waiting.load(std::sync::atomic::Ordering::SeqCst) { return false; }
+        match REPLACEMENT.try_with(|(_, _, kind)| *kind) {
+            Ok(Replacement::FailedUpdate) => self.lifecycle.snapshot() == (false, false, true, false),
+            Ok(Replacement::Kernel) if self.lifecycle.snapshot() == (false, true, false, false) => true,
+            _ => self.lifecycle.allow_crash_recovery(),
+        }
     }
 
     // A lifecycle veto uses the existing CORE_BUSY code, but unlike a full
@@ -188,6 +201,21 @@ impl NetworkController {
             tray.set_proxy_status(enabled);
         }
         before != tray.revision()
+    }
+
+    // Only an obsolete UAC prompt is dismissed by an already-withdrawn OFF.
+    // Cleanup, ownership and fallback failures must remain visible.
+    pub(super) fn clear_withdrawn_authorization(&self) {
+        let authorization = |code: Option<&str>| matches!(code,
+            Some("UAC_DENIED" | "TUN_WAITING_AUTHORIZATION" | "UAC_FAILED"));
+        {
+            let mut error = self.tun_error.lock().unwrap();
+            if authorization(error.as_deref()) { *error = None; }
+        }
+        let mut cached = self.last_tun.lock().unwrap();
+        if cached.as_ref().is_some_and(|(_, t)| authorization(t.error.as_deref())) {
+            *cached = None;
+        }
     }
 
     pub(super) fn remember_tun(&self, tun: &SwitchStatus) {

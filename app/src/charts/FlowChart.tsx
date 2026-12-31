@@ -7,6 +7,7 @@ import { exitLabels, FLOW_REST, type FlowModel, type FlowPath, type FlowPick } f
 import { countStr, showRate } from '../client/display';
 import { nodeBesideFlag, isoToFlag, regionOf } from '../lib/region';
 import { tip } from '../components/Tooltip';
+import { useResetHover } from '../lib/useResetHover';
 
 export type { FlowPick } from '../client/flow';
 
@@ -129,7 +130,11 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
   onPick: (pick: FlowPick) => void;
 }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
-  const [hot, setHot] = useState<{ column: number; key: string } | null>(null);
+  type Target = { column: number; key: string };
+  const [hover, setHover] = useState<Target | null>(null);
+  const [focus, setFocus] = useState<Target | null>(null);
+  useResetHover(() => setHover(null));
+  const hot = hover ?? focus;
   const { columns, bundles } = useMemo(() => flowLayout(model, h), [model, h]);
   const exits = useMemo(() => exitLabels(model.exits, label), [model.exits, label]);
   const lit = hot ? model.paths.filter((p) => p.keys[hot.column] === hot.key) : [];
@@ -155,7 +160,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
     return iso ? <span className="stream-flag">{isoToFlag(iso)}</span> : <Icon name={key === FLOW_REST ? 'more' : 'nodes'} size={17} />;
   };
   return (
-    <div className="streams" ref={ref} onMouseLeave={() => setHot(null)}>
+    <div className="streams" ref={ref} onMouseLeave={() => setHover(null)}>
       {w > 0 && h > 0 && (
         <svg height={h} viewBox={`0 0 ${PLOT_WIDTH} ${h}`} preserveAspectRatio="none" aria-hidden="true">
           {bundles.map(({ policy, links, delay }) => {
@@ -220,7 +225,9 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
           const rows = dim ? model.paths.filter(p => p.keys[column] === key) : own;
           const count = countStr(rows.reduce((sum, p) => sum + p.connections, 0));
           const value = rows.reduce<number | null>((sum, p) => sum == null || p.rate == null ? null : sum + p.rate, 0);
-          const enter = () => setHot({ column, key });
+          const enter = () => {
+            if (hover?.column !== column || hover.key !== key) setHover({ column, key });
+          };
           return (
             <button
               key={column + key}
@@ -230,8 +237,16 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
               disabled={key === FLOW_REST}
               aria-label={`${name}，${count} 个连接，${showRate(value)}${key === FLOW_REST ? '' : '，查看连接'}`}
               onMouseEnter={enter}
-              onFocus={enter}
-              onBlur={() => setHot(null)}
+              onMouseMove={enter}
+              onFocus={(e) => {
+                if (e.currentTarget.matches(':focus-visible')) {
+                  setHover(null);
+                  setFocus({ column, key });
+                }
+              }}
+              onBlur={(e) => {
+                if (document.activeElement !== e.currentTarget) setFocus(null);
+              }}
               onClick={() => onPick({ column, key, label: name })}
             >
               <span className="stream-mark">{mark(column, key, iso)}</span>

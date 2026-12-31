@@ -101,7 +101,9 @@ type Host struct {
 	probeCancel              context.CancelFunc
 	probeWG                  sync.WaitGroup
 	state                    string
+	probeGeneration          uint64
 	probes                   map[string]kernel.ProbeResult
+	groupProbes              map[probeKey]*kernel.ProbeResult
 	history                  history
 	speed                    speedHistory
 	recentMemory             recentMemory
@@ -448,6 +450,9 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	refresh := pending != nil
 	priorProbes := map[string]kernel.ProbeResult{}
 	if refresh {
+		if h.server != nil {
+			h.syncProbeGenerationLocked(h.server.GenerationID())
+		}
 		for name, p := range h.probes {
 			priorProbes[name] = p
 		}
@@ -457,13 +462,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 					if !m.Probed || m.ProbeAt.IsZero() {
 						continue
 					}
-					p := kernel.ProbeResult{Name: m.Name, At: m.ProbeAt}
-					if m.ProbeOK {
-						x := float64(m.ProbeLatency) / float64(time.Millisecond)
-						p.ProbeMS = &x
-					} else {
-						p.ErrorCode = "PROBE_FAILED"
-					}
+					p := memberObservation(m)
 					if priorProbes[m.Name].At.Before(p.At) {
 						priorProbes[m.Name] = p
 					}
@@ -762,9 +761,12 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		h.resetManualLocked()
 		h.refreshLocalLocked()
 	}
-	if !isSubscription {
-		h.probes = map[string]kernel.ProbeResult{}
-	} else {
+	if !isSubscription && !applied {
+		h.resetProbeResultsLocked(0)
+	}
+	if isSubscription {
+		// Carry over unchanged node history only, never group observations
+		// from a replaced runtime generation.
 		h.probes = priorProbes
 		oldNodes, newNodes := map[string]json.RawMessage{}, map[string]json.RawMessage{}
 		a, _ := sourceJSON(previous)
@@ -929,6 +931,7 @@ func (h *Host) stopWithDrainLocked(drain time.Duration, allowTimeout bool) *Erro
 	h.sampleLocked(now)
 	_ = h.saveHistory()
 	h.server = nil
+	h.resetProbeResultsLocked(0)
 	h.recentMemory = recentMemory{}
 	h.speed.resetBaseline()
 	if h.speed.dirty {
@@ -970,7 +973,6 @@ func (h *Host) Reload() (any, *Error) {
 		h.refreshLocalLocked()
 	}
 	h.resetManualLocked()
-	h.probes = map[string]kernel.ProbeResult{}
 	return h.statusLocked(), nil
 }
 func (h *Host) Close() error {

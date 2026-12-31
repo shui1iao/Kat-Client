@@ -70,7 +70,7 @@ export const SideStatus = memo(function SideStatus({ c, ratesShown, onSettings }
   const unread = !s && !unreachable;
   const label = starting ? '处理中…' : unread ? '连接中…' : unreachable ? '未响应' : faulted ? '错误' : !running ? '已停止' : c.rateStale ? '数据过期' : '运行中';
   const reason = unreachable ? c.statusError || c.error : '';
-  const locked = !c.hasHost || starting || unread || c.busy.has('network');
+  const locked = !c.hasHost || c.checkingStatus || starting || unread || c.busy.has('network');
   const memory = showBytes(s?.runtime.memory_bytes);
   const power = running ? '停止内核' : '启动内核';
 

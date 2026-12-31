@@ -165,6 +165,8 @@ export function Policies({
 
   const editMember = (name: string, member: string, unpin = false) => void c.selectMember(name, member, unpin);
   const { policyIndex, probeGroups, label } = c;
+  // Match button:disabled on the role-button rows and otherwise opaque latency labels.
+  const waitingStyle = c.checkingStatus ? { opacity: 0.45 } : undefined;
   const running = c.status?.runtime.state === 'running';
   const runningGroups = running ? c.status?.groups : undefined;
   const groupByName = useMemo(() => new Map(groups.map(g => [g.name, g])), [groups]);
@@ -269,7 +271,7 @@ export function Policies({
     const select = g.type === 'select';
     const readOnly = !pin && !select;
     // The session's saving flag can change between render and activation.
-    const choiceDisabled = () => c.doc.saving || readOnly;
+    const choiceDisabled = () => c.checkingStatus || c.doc.saving || readOnly;
     return (
       <div className="member-grid" data-weighted={wt && rows.some(m => (g.priority?.[m] ?? 1) !== 1) || undefined}>
         <GlideThumb dep={chosen} motion="member" />
@@ -328,7 +330,8 @@ export function Policies({
               tabIndex={0}
               data-member={m}
               data-subgroup={isGroup || undefined}
-              data-fixed={readOnly || undefined}
+              data-fixed={readOnly || c.checkingStatus || undefined}
+              style={waitingStyle}
               onContextMenu={memberMenu}
               {...tip(usage ? `${c.label(m)} · ${subtitle}\n${usage.detail}` : isGroup || w !== 1 ? `${c.label(m)} · ${subtitle}` : undefined)}
               onClick={(e) => {
@@ -398,7 +401,7 @@ export function Policies({
     const probeGroup = probeAction(c, 'group', d.allMemberNames.length ? g.name : null, busy);
     const editGroup = entityAction(c.doc.saving, () => setDraft({ value: g, previous: g.name }));
     const toggle = groupToggle(g.name);
-    const unpin = pin && g.fixed ? entityAction(c.doc.saving, () => editMember(g.name, '', true)) : null;
+    const unpin = pin && g.fixed ? entityAction(c.checkingStatus || c.doc.saving, () => editMember(g.name, '', true)) : null;
     const groupMenu = menu.on(g.name, c.label(g.name), () => {
       const owner = subscriptionGroup(c.source, g.name);
       return (
@@ -455,6 +458,7 @@ export function Policies({
             <button
               type="button"
               className={'pc-lat num' + (testing ? ' spin' : ' lat-' + (d.headerIssue ? 'off' : currentProbe?.probe_error ? 'bad' : latencyTone(currentProbe?.probe_ms ?? null)))}
+              style={waitingStyle}
               {...insideRow(probeLeaf)}
               aria-label={`${leaf ? c.label(leaf) : '当前节点'}延迟 ${probeText(g, currentProbe, headerWeight)}，测速`}
               {...tip([leaf && `测试 ${c.label(leaf)}`, d.headerIssue && `上次 ${probeText(g, currentProbe, headerWeight)}`, probeFailureTitle(currentProbe?.probe_error), healthLabel].filter(Boolean).join(' · '))}

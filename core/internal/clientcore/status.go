@@ -139,21 +139,27 @@ func (h *Host) Status() any {
 	return h.statusLocked()
 }
 func (h *Host) statusLocked() any {
+	var generation uint64
+	if h.server != nil {
+		generation = h.server.GenerationID()
+	}
 	currentRound := h.allRound
-	if currentRound != nil && (currentRound.server != h.server || currentRound.epoch != h.manualCtx || currentRound.epoch.Err() != nil || h.server.GenerationID() != currentRound.generation) {
+	if currentRound != nil && (currentRound.server != h.server || currentRound.epoch != h.manualCtx || currentRound.epoch.Err() != nil || generation != currentRound.generation) {
 		currentRound = nil
 	}
 	progress, liveProbes := currentRound.projection()
 	// Keep concurrent rounds separate until their target criteria are known.
-	measurements := []map[string]kernel.ProbeResult{h.probes, liveProbes}
+	measurements := []map[string]kernel.ProbeResult{liveProbes}
 	groupProgress := map[string]any{}
 	for name, round := range h.groupRounds {
-		if round.server != h.server || round.epoch != h.manualCtx || round.epoch.Err() != nil || h.server.GenerationID() != round.generation {
+		if round.server != h.server || round.epoch != h.manualCtx || round.epoch.Err() != nil || generation != round.generation {
 			continue
 		}
 		p, probes := round.projection()
 		groupProgress[name] = p
-		measurements = append(measurements, probes)
+		if round.ctx.Err() == nil {
+			measurements = append(measurements, probes)
+		}
 	}
 	groups := []any{}
 	trafficGroups := []any{}
@@ -269,18 +275,21 @@ func (h *Host) statusLocked() any {
 		}
 		items = details
 		cfg := h.server.CurrentConfig()
+		groupSnapshots := h.server.GroupSnapshots()
+		current := h.server.GenerationID()
+		h.syncProbeGenerationLocked(current)
+		if current != generation {
+			// A provider replaced the runtime while building this view.
+			progress, groupProgress, measurements = nil, map[string]any{}, nil
+		}
 		types := map[string]string{"direct": "direct", "reject": "reject"}
 		// The node list reports the last target measurement. Group rows may
 		// share a delay only for the same URL and expected response. Neither
 		// table is an authority for an automatic group's health.
-		type probeKey struct {
-			name  string
-			scope kernel.ProbeScope
-		}
-		latest := map[string]kernel.ProbeResult{}
+		latest := maps.Clone(h.probes)
 		scoped := map[probeKey]kernel.ProbeResult{}
 		record := func(p kernel.ProbeResult) {
-			if p.At.IsZero() || p.ErrorStage == "queue" || p.ErrorStage == "dependency" || p.ErrorCode == "PROBE_CANCELED" || (p.ProbeMS == nil && p.ErrorCode == "") {
+			if !isTargetProbe(p) {
 				return // no target observation
 			}
 			if p.At.After(latest[p.Name].At) {
@@ -299,25 +308,15 @@ func (h *Host) statusLocked() any {
 		scopes := map[string]kernel.ProbeScope{}
 		for _, g := range cfg.Groups {
 			types[g.Name] = g.Type
-			scope := kernel.ProbeScope{URL: h.doc.client.ProbeURL}
-			if g.Probe != nil {
-				scope.URL, scope.Expected = g.Probe.URL, g.Probe.ExpectedStatus
-			}
-			scopes[g.Name] = scope
+			scopes[g.Name] = groupProbeScope(g, h.doc.client.ProbeURL)
 		}
-		groupSnapshots := h.server.GroupSnapshots()
 		for _, snap := range groupSnapshots {
 			for _, m := range snap.Members {
 				if !m.Probed || m.ProbeAt.IsZero() {
 					continue
 				}
-				p := kernel.ProbeResult{Name: m.Name, At: m.ProbeAt, Scope: scopes[snap.Name]}
-				if m.ProbeFailed {
-					p.ErrorCode = "PROBE_FAILED"
-				} else {
-					x := float64(m.ProbeLatency) / float64(time.Millisecond)
-					p.ProbeMS = &x
-				}
+				p := memberObservation(m)
+				p.Scope = scopes[snap.Name]
 				record(p)
 			}
 		}
@@ -338,7 +337,11 @@ func (h *Host) statusLocked() any {
 				if weight == 0 {
 					weight = 1
 				}
-				p, measured := scoped[probeKey{m.Name, scopes[g.Name]}]
+				key := probeKey{m.Name, scopes[g.Name]}
+				p, measured := scoped[key]
+				if manual := h.groupProbes[key]; manual != nil && !manual.At.Before(p.At) {
+					p, measured = *manual, true
+				}
 				var available any
 				if m.Probed {
 					available = m.ProbeOK
