@@ -23,6 +23,34 @@ function sameMembers(a?: number[], b?: number[]) {
   const ids = new Set(a);
   return ids.size === a.length && b.every(id => ids.delete(id));
 }
+function comparable(p: ConnectionInfo | undefined, c: ConnectionInfo): p is ConnectionInfo {
+  return !!p && p.start === c.start && sameMembers(p.member_ids, c.member_ids) &&
+    Number.isFinite(c.up) && Number.isFinite(c.down) && Number.isFinite(p.up) && Number.isFinite(p.down) &&
+    c.up >= p.up && c.down >= p.down;
+}
+
+// A wake snapshot establishes a new baseline, not an average over the hidden
+// interval. Only the same, positively identified flows can keep their last
+// displayed reading until the second visible sample arrives.
+export function resumeConnectionRates(before: ConnectionsReply, after: ConnectionsReply, displayed: Readonly<Record<number, number | null>>) {
+  const result: Record<number, number | null> = {};
+  if (!before.connection_instance || before.connection_instance !== after.connection_instance ||
+      before.sampled_at == null || after.sampled_at == null || after.sampled_at <= before.sampled_at) return result;
+  const old = new Map((before.active ?? []).map(row => [row.id, row]));
+  for (const row of after.active ?? []) {
+    const value = displayed[row.id];
+    const prior = old.get(row.id);
+    // A UDP association can keep its ID while switching from direct to a
+    // different route. Never charge the old reading to the new owner.
+    if (value != null && Number.isFinite(value) && value >= 0 && row.start && row.member_ids?.length &&
+        comparable(prior, row) && prior.process_name === row.process_name && prior.process_path === row.process_path &&
+        prior.chain?.length === row.chain?.length && row.chain?.every((hop, i) => hop === prior.chain[i])) {
+      result[row.id] = value;
+    }
+  }
+  return result;
+}
+
 interface ConnectionSample { at: number; instance?: string; items: ConnectionInfo[] }
 export function connectionRates(previous: ConnectionSample | null, next: ConnectionSample) {
   const result: Record<number, number | null> = {};
@@ -30,9 +58,8 @@ export function connectionRates(previous: ConnectionSample | null, next: Connect
   const old = new Map((previous?.items ?? []).map(x => [x.id, x]));
   for (const c of next.items ?? []) {
     const p = old.get(c.id);
-    result[c.id] = p && p.start === c.start && sameMembers(p.member_ids, c.member_ids) && dt > 0 && Number.isFinite(dt) &&
-      Number.isFinite(c.up) && Number.isFinite(c.down) && Number.isFinite(p.up) && Number.isFinite(p.down) &&
-      c.up >= p.up && c.down >= p.down ? ((c.up - p.up) + (c.down - p.down)) / dt : null;
+    result[c.id] = comparable(p, c) && dt > 0 && Number.isFinite(dt)
+      ? ((c.up - p.up) + (c.down - p.down)) / dt : null;
   }
   return result;
 }

@@ -3,7 +3,7 @@ import { normalizeDesktopSettings, normalizeNetworkStatus } from './normalize';
 import {handleTrayAction,selectGroupMember,traySnapshot,tunControl,type TrayAPI} from './tray';
 import {probeInterruption} from './policyProbe';
 import { PolicyIndex } from './policyIndex';
-import {connectionRates,withConnectionSnapshot} from './presentation';
+import { connectionRates, resumeConnectionRates, withConnectionSnapshot } from './presentation';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -174,6 +174,11 @@ export function useClient(connectionsVisible = false) {
   const [coarse, setCoarse] = useState<Sample[]>([]);
   const speedHistory = useMemo(() => ({ fine: samples.filter(x => x.at > rateAt - 310000), coarse }), [samples, coarse, rateAt]);
   const pendingHistory = useRef<SpeedHistoryReply | null>(null);
+  // A published number belongs to the 12-hour series even when its chart
+  // frame is still waiting for history and another hide cancels that wait.
+  const measuredSeries = useRef(samples);
+  const chartAt = useRef(rateAt);
+  const lastPoll = useRef(Date.now());
   const historyReads = useRef(new ReadLane());
   const lastSpeedSync = useRef(0);
   const [kernelRestarting,setKernelRestarting]=useState(false);
@@ -189,27 +194,50 @@ export function useClient(connectionsVisible = false) {
  const subscriptionResultsRef=useRef(subscriptionResults);subscriptionResultsRef.current=subscriptionResults;
  const showSubscriptionFailure=(e:unknown)=>{const text=subscriptionFailureText(e);setErrorState(text);setErrorQueue(q=>[...q,text]);};
  async function refreshSubscriptionResults(){if(!coreReachable.current)return;try{const r=await core<Record<string,SubscriptionStatus>>('subscription.status');if(mounted.current){subscriptionResultsRef.current=r;setSubscriptionResults(r);}}catch{/* older host cannot provide persisted attempt details */}}
- async function refreshSpeedHistory(force = false){
-  if(!coreReachable.current)return;
-  const now=Date.now();
-  if(!force && now - lastSpeedSync.current < 5000)return;
-  await historyReads.current.poll(async () => {
-    lastSpeedSync.current=now;
-    const request=historyReads.current.begin(), life=lifetime.current;
-    try {
-      const r = normalizeSpeedHistory(await core<unknown>('traffic.speed_history'));
-      // Range changes stage results; only the display clock moves the chart.
-      if (active(life) && historyReads.current.accept(request)) pendingHistory.current = r;
-    } catch { /* older core: retain recorded samples, never chart its smoothed rate */ }
-  });
- }
- function publishHistory(at: number, point?: Sample) {
-   const history = pendingHistory.current;
-   pendingHistory.current = null;
-   setRateAt(at);
-   if (history) setCoarse(history.coarse.filter(x => x.at > at - 12 * 3600000 - 60000 && x.at <= at).sort((a,b) => a.at - b.at));
-   setSamples(old => mergeFine(old, history?.fine ?? [], point, at));
- }
+  async function refreshSpeedHistory(force = false) {
+    if (!coreReachable.current) return;
+    const now = Date.now(), epoch = memoryEpoch.current, life = lifetime.current;
+    if (!force && now - lastSpeedSync.current < 5000) return;
+    await historyReads.current.poll(async () => {
+      lastSpeedSync.current = now;
+      const request = historyReads.current.begin();
+      try {
+        const history = normalizeSpeedHistory(await core<unknown>('traffic.speed_history'));
+        if (!active(life) || !historyReads.current.accept(request)) return;
+        // An overdue IPC can run before visibility/poll callbacks after sleep.
+        // Let the normal wake fence request a current snapshot in that case.
+        if (expired(lastPoll.current, Date.now())) return;
+        pendingHistory.current = history;
+        // If the visible beat came first, finish that frame now, not two
+        // seconds later. Ordinary history reads never move the display clock.
+        if (wake.current?.chart === 'waiting' && !mainWindowHidden()) publishHistory(Date.now());
+      } catch { /* No backfill on older cores: the wake deadline releases live samples. */ }
+    }, force && wake.current?.chart ? () => {
+      // Both reads may predate this wake. Retry when a slot opens even if
+      // the six-second display hold has already ended.
+      if (active(life) && epoch === memoryEpoch.current && !mainWindowHidden()) {
+        void refreshSpeedHistory(true);
+      }
+    } : undefined);
+  }
+  function publishHistory(at: number, point?: Sample) {
+    const history = pendingHistory.current, frame = wake.current;
+    const chart = frame?.chart;
+    // Keep the plotted interval, its peaks and its samples together. Rate
+    // numbers and memory have already been published independently of this.
+    if (chart && frame && !history && !expired(frame.at, at)) {
+      frame.chart = 'waiting';
+      if (point) measuredSeries.current = mergeFine(measuredSeries.current, [], point, at);
+      return;
+    }
+    if (frame) frame.chart = undefined;
+    pendingHistory.current = null;
+    chartAt.current = at;
+    setRateAt(at);
+    if (history) setCoarse(history.coarse.filter(x => x.at > at - 12 * 3600000 - 60000 && x.at <= at).sort((a,b) => a.at - b.at));
+    measuredSeries.current = mergeFine(measuredSeries.current, history?.fine ?? [], point, at);
+    setSamples(measuredSeries.current);
+  }
  const [subscriptionNotices,setSubscriptionNotices]=useState<Record<string,string>>({});
   const subscriptionPause=useRef(0),subscriptionAttempts=useRef(new Map<string,number>());
   const pauseSubscriptions=(paused:boolean)=>{subscriptionPause.current=Math.max(0,subscriptionPause.current+(paused?1:-1));};
@@ -270,7 +298,11 @@ export function useClient(connectionsVisible = false) {
   const refreshingSince = useRef<number | null>(null);
   // The display may wait for a wake reply. Action gates always consult the
   // original read clocks, including between the visibility event and render.
-  const wake = useRef<{ at: number; resume?: () => void } | null>(null);
+  const wake = useRef<{
+    at: number;
+    resume?: () => void;
+    chart?: 'armed' | 'waiting';
+  } | null>(null);
   // The tray has its own slower heartbeat. Never apply the foreground gate
   // to a hidden window; the ordinary tray/host checks still apply there.
   const waiting = (at: number | null) => at !== null && expired(at, Date.now()) && !mainWindowHidden();
@@ -280,6 +312,8 @@ export function useClient(connectionsVisible = false) {
   const checkingNetwork = checkingStatus || waitingForNetwork();
   const statusSource = useRef<DocumentSource | null>(null);
   const connectionsRef = useRef<ConnectionsReply | null>(null);
+  // A borrowed display is never a measurement for another wake.
+  const measuredSpeeds = useRef<Record<number, number | null> | null>(null);
   const listAt = useRef<number | null>(null), canClose = useRef(false);
   function commitStatus(next: CoreStatus | null) {
     statusRef.current = next;
@@ -294,10 +328,16 @@ export function useClient(connectionsVisible = false) {
     canClose.current = false;
     setCheckingConnections(waiting);
     setConnectionError(waiting ? '' : '连接数据已过期，刷新前无法断开连接');
-    if (!keepDisplay) setConnectionSpeeds({});
+    if (!keepDisplay) {
+      measuredSpeeds.current = null;
+      setConnectionSpeeds({});
+    } else if (!measuredSpeeds.current) {
+      setConnectionSpeeds({});
+    }
   }
   function resetRates(request: number, keepSnapshot = false) {
     pendingRate.current = null;
+    if (wake.current) wake.current.chart = undefined;
     setMemorySamples(old => old.length ? [] : old);
     rateApplied.current = request;
     measuredAt.current = Date.now();
@@ -328,7 +368,17 @@ export function useClient(connectionsVisible = false) {
   function applyList(status: CoreStatus, { at, list, full }: ListReading) {
     const sample = { at, instance: list.connection_instance, items: list.active };
     const baseline = lastConnections.current;
-    setConnectionSpeeds(connectionRates(baseline && !expired(baseline.at, at) ? baseline : null, sample));
+    const before = connectionsRef.current;
+    if (!baseline && before && measuredSpeeds.current && wake.current && refreshingSince.current === wake.current.at) {
+      // Only preserve the display. The new list owns all rows and actions;
+      // the next delta will use this sample, never the pre-hide counters.
+      setConnectionSpeeds(resumeConnectionRates(before, list, measuredSpeeds.current));
+      measuredSpeeds.current = null;
+    } else {
+      const rates = connectionRates(baseline && !expired(baseline.at, at) ? baseline : null, sample);
+      measuredSpeeds.current = rates;
+      setConnectionSpeeds(rates);
+    }
     lastConnections.current = sample;
     listAt.current = at;
     refreshingSince.current = null;
@@ -511,6 +561,7 @@ export function useClient(connectionsVisible = false) {
     // A read issued since wake cannot itself expire before this deadline.
     // Rejections, stops and instance changes bypass this display-only hold.
     if (wake.current && !expired(wake.current.at, now)) return;
+    if (wake.current?.chart === 'waiting') publishHistory(now);
     wake.current = null;
     if (statusAt.current !== null && expired(statusAt.current, now)) {
       unavailable('运行数据已过期，正在重试', rateApplied.current);
@@ -714,7 +765,8 @@ export function useClient(connectionsVisible = false) {
       }, 200);
     };
     scheduleBurst();
-    let lastPoll = Date.now(), wakeTimer = 0;
+    lastPoll.current = Date.now();
+    let wakeTimer = 0;
     let resumePending = mainWindowHidden();
     const pollNetwork = (force: boolean) => {
       const epoch = memoryEpoch.current;
@@ -737,13 +789,13 @@ export function useClient(connectionsVisible = false) {
       if (!live) return;
       const hidden = mainWindowHidden();
       if (hidden) resumePending = true;
-      if (!hidden && !force && (resumePending || expired(lastPoll, Date.now()))) { shown(); return; }
-      if (!force && hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
-      lastPoll = Date.now();
+      if (!hidden && !force && (resumePending || expired(lastPoll.current, Date.now()))) { shown(); return; }
+      if (!force && hidden && Date.now() - lastPoll.current < HIDDEN_POLL_MS) return;
+      lastPoll.current = Date.now();
       pollNetwork(force);
       pollStatus(hidden, force);
       readConnections();
-      if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
+      if (force || (!hidden && lastPoll.current - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
     };
     // Prefetch in parallel. A delayed IPC never moves the publication clock.
     const prefetch = () => window.setTimeout(() => {
@@ -754,12 +806,12 @@ export function useClient(connectionsVisible = false) {
     const beat = () => {
       const visible = !mainWindowHidden(), now = Date.now();
       // A suspended renderer may not receive a visibility event at all.
-      if (visible && (resumePending || expired(lastPoll, now))) shown();
+      if (visible && (resumePending || expired(lastPoll.current, now))) shown();
       // The renderer can resume with both timers overdue. Don't cancel the
       // sole prefetch and silently skip another turn of the status reader.
       if (nextRead) {
         window.clearTimeout(nextRead);
-        if (visible && now - lastPoll >= RATE_BEAT_MS) poll();
+        if (visible && now - lastPoll.current >= RATE_BEAT_MS) poll();
       }
       if (visible) publish(Date.now());
       nextRead = prefetch();
@@ -784,7 +836,7 @@ export function useClient(connectionsVisible = false) {
         return;
       }
       const now = Date.now();
-      if (!resumePending && !expired(lastPoll, now)) return;
+      if (!resumePending && !expired(lastPoll.current, now)) return;
       resumePending = false;
       window.clearTimeout(wakeTimer);
       // Fence even a short hide. Neither in-flight nor staged results belong
@@ -802,12 +854,17 @@ export function useClient(connectionsVisible = false) {
       const rateDue = statusDue || (running && expired(measuredAt.current, now));
       const listDue = running && (statusDue || listAt.current === null || expired(listAt.current, now));
       if (listDue) beginListRefresh(now, true);
-      if (rateDue || listDue || waitingForNetwork()) {
-        wake.current = { at: now, resume: rateDue ? resume : undefined };
+      const chartDue = running && (rateDue || expired(chartAt.current, now));
+      if (rateDue || listDue || chartDue || waitingForNetwork()) {
+        wake.current = {
+          at: now, resume: rateDue ? resume : undefined,
+          chart: chartDue ? 'armed' : undefined,
+        };
         redraw(x => x + 1);
         // A silent lane still expires independently of the publication clock.
         wakeTimer = window.setTimeout(() => {
           if (!live || mainWindowHidden()) return;
+          if (expired(lastPoll.current, Date.now())) { shown(); return; }
           checkFreshness(Date.now());
           if (listDue && refreshingSince.current === now) {
             staleConnections();

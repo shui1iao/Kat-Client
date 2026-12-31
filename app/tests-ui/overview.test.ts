@@ -4,7 +4,7 @@ import { byteAxis } from '../src/charts/scale.ts';
 import { clockStr, dateStr, hmStr, showBytes, trafficClock, trafficSlices } from '../src/client/display.ts';
 import { domainRanking, policyDistribution, todayTraffic, usageStats } from '../src/charts/traffic.ts';
 import { normalizeConnections, normalizeSpeedHistory, normalizeStatus, captureCloseTargets } from '../src/client/normalize.ts';
-import { connectionRates, confirmedClosures } from '../src/client/presentation.ts';
+import { connectionRates, confirmedClosures, resumeConnectionRates } from '../src/client/presentation.ts';
 import { ReadLane, closedLimit, expired, memoryPlot, mergeFine, rateTime, windowSamples } from '../src/client/realtime.ts';
 import { columnAt, speedColumnsInWindow } from '../src/charts/speedColumns.ts';
 
@@ -221,6 +221,22 @@ test('connection samples use stable member sets and instance; closing A/B never 
   assert.equal(closedLimit(false,false),1);
   assert.equal(closedLimit(true,true),1);
   assert.equal(closedLimit(true,false),500);
+});
+
+test('wake display requires the same instance, members, owner, route and monotonic counters', () => {
+  const flow = {id: 1, start: 't', member_ids: [1,2], process_name: 'app', process_path: 'a', chain: ['G','HK'], up: 20, down: 200};
+  const before = normalizeConnections({sampled_at: 1000, connection_instance: 'a', active: [flow]});
+  const after = normalizeConnections({sampled_at: 601000, connection_instance: 'a', active: [{...flow, member_ids: [2,1], down: 600200}]});
+  const oldRate = {1: 42};
+  assert.deepEqual(resumeConnectionRates(before, after, oldRate), oldRate);
+  assert.deepEqual(resumeConnectionRates(before, after, {1: 0}), {1: 0});
+  for (const patch of [{connection_instance: 'b'}, {connection_instance: undefined}, {sampled_at: 1000}, {sampled_at: undefined}, {active: []}]) {
+    assert.deepEqual(resumeConnectionRates(before, {...after, ...patch}, oldRate), {});
+  }
+  for (const patch of [{id: 2}, {start: 'u'}, {up: 19}, {down: 199}, {member_ids: [1,3]}, {member_ids: []},
+    {process_name: 'other'}, {process_path: 'b'}, {chain: ['direct']}, {chain: ['G','JP']}, {chain: ['other','HK']}]) {
+    assert.deepEqual(resumeConnectionRates(before, {...after, active: [{...after.active[0], ...patch}]}, oldRate), {});
+  }
 });
 
 test('2 KB/s has a proportional KB/s axis rather than a 600 KB/s floor',()=>{
