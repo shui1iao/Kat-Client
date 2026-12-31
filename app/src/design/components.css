@@ -988,7 +988,7 @@ textarea.inp {
 
 .modal-note {
   margin-inline: 8px auto;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-3);
 }
 
@@ -1151,7 +1151,7 @@ input[type="checkbox"]:disabled {
   gap: 8px;
   min-height: 30px;
   padding: 0;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-2);
 }
 
@@ -1237,6 +1237,13 @@ input[type="checkbox"]:disabled {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+@media (forced-colors: none) {
+  :root[data-theme="dark"] .kat-pop[role="listbox"] {
+    outline: 1px solid var(--line-3);
+    outline-offset: -1px;
+  }
 }
 
 .kat-opt {

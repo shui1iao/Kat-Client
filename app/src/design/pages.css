@@ -215,12 +215,21 @@
 .flow-share > i { flex-basis: 0; transition: flex-grow 500ms var(--ease); }
 
 .streams {
+  --app-span: clamp(156px, 23.5%, 204px);
+  --exit-span: min(30%, 276px);
+  --flow-span: calc(100% - var(--app-span) - var(--exit-span));
   position: relative;
   flex: 1;
   min-height: 0;
   margin: 0 14px 8px;
 }
-.streams > svg { display: block; position: absolute; inset: 0; }
+.streams > svg {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: calc(var(--app-span) + 5px);
+  width: calc(var(--flow-span) - 10px);
+}
 /* A policy reuses its actual bands as the mask. Only one soft sweep moves per policy. */
 .stream-band { transition: d 720ms cubic-bezier(.37, 0, .25, 1), opacity var(--t) var(--ease); }
 .stream-band.is-dim { opacity: 0.18; }
@@ -246,10 +255,12 @@
 .stream-row:disabled { opacity: 1; }
 .stream-row.is-dim { opacity: 0.35; }
 .stream-row:not(.is-policy):hover:not(:disabled) { background: var(--hover); }
-.stream-row.is-app { left: 0; }
-.stream-row.is-exit { right: 0; }
+.stream-row.is-app { left: 0; width: var(--app-span); }
+.stream-row.is-exit { right: 0; width: var(--exit-span); }
 .stream-row.is-policy {
   --policy-line: 18px;
+  left: calc(var(--app-span) + var(--flow-span) / 2);
+  max-width: min(30%, var(--flow-span) - 52px);
   line-height: var(--policy-line);
   gap: 6px;
   padding: 0 6px;
@@ -1366,7 +1377,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-title);
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text);
 }
 .sub-head > :not(h3) { flex: none; }
@@ -1377,13 +1388,13 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-3);
 }
 .sub-node-count { flex: none; line-height: 32px; }
 .sub-node-count b {
   color: var(--text);
-  font-size: 25px;
+  font-size: var(--fs-kpi);
   font-weight: 600;
 }
 .sub-usage { display: grid; min-width: 0; gap: 5px; }
@@ -1391,6 +1402,7 @@
 :is(.sub-usage-summary, .db-meta, .row-s, .update-message:not(.is-error), .update-pkg-size) .metric-value {
   color: var(--text-body);
 }
+.sub-usage-summary .metric-value, .subscriptions-toggle .card-note, .sub-head .kstate { font-size: var(--fs-micro); }
 .sub-expiry { flex: none; }
 
 .sub-usage-track {
@@ -1414,7 +1426,7 @@
   display: flex;
   gap: 8px;
   justify-content: space-between;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-3);
   white-space: nowrap;
   overflow: hidden;
@@ -1425,7 +1437,7 @@
    subscription cards; the diagnostic note wraps to two lines, then ellipsis. */
 .legacy-sub-note {
   margin: 0;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   line-height: 1.5;
   color: var(--text-3);
   overflow-wrap: anywhere;
@@ -1443,7 +1455,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-3);
   min-width: 0;
 }
@@ -1641,8 +1653,14 @@
   overflow: hidden;
 }
 
+/* Keep the toolbar anchor and input fixed; reserve the taller result area only once populated. */
+:is(.judge-at-button, .dns-query-pop):has(> .rule-judge-slot > .rule-judge-empty) {
+  height: auto;
+}
+.rule-judge-slot:has(> .rule-judge-empty) { flex: none; }
+.rule-judge-slot > .rule-judge-empty { text-align: left; padding: 2px 0; }
 .rule-judge-empty {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   color: var(--text-3);
   text-align: center;
   line-height: 1.45;
@@ -2322,6 +2340,7 @@
 
 .settings-scroll {
   position: relative;
+  container: settings-view / size;
   /* On a wide window a label must stay close to its control. */
   width: calc(100% + 16px);
   max-width: 976px;
@@ -2340,6 +2359,9 @@
   gap: 10px;
 }
 
+/* Keep the height of the actual content measurable while a deep link is active. */
+.settings-scroll[data-end-jump] .settings-stack { min-height: calc(100cqh + var(--jump-top)); }
+
 .settings-group > .card {
   flex: none;
   overflow: visible;
@@ -2351,9 +2373,10 @@
   padding: 0 0 6px;
 }
 
-.settings-group .card-h h3 { gap: 9px; font-size: var(--fs-section); font-weight: 700; }
+.settings-group .card-h h3 { gap: 9px; font-size: var(--fs-section); font-weight: 600; }
 
 
+.settings-group .card-note { font-size: var(--fs-micro); }
 .settings-group .set-row > .seg { width: var(--w-setting); }
 .settings-group .set-row > .seg > button { flex: 1 0 auto; }
 .settings-group .kernel-info { padding: 12px 0 16px; }
@@ -2383,7 +2406,7 @@
 }
 
 .set-row-copy small {
-  font-size: var(--fs-meta);
+  font-size: var(--fs-micro);
   line-height: 1.5;
   color: var(--text-3);
   font-weight: 400;
@@ -3242,11 +3265,11 @@
 .is-cols > .row-s { font-size: var(--fs-meta); }
 .is-cols > .ktag { justify-self: start; }
 .is-cols > .lead { font-size: 20px; }
-.is-nodes { grid-template-columns: var(--lead) minmax(0, 1.3fr) 104px minmax(0, 1.35fr) minmax(0, 0.7fr) 148px 62px; }
+.is-nodes { grid-template-columns: var(--lead) minmax(0, 1.3fr) 104px minmax(0, 1.35fr) minmax(0, 0.7fr) 156px 62px; }
 .is-rules { grid-template-columns: var(--lead) minmax(0, 1.5fr) 146px minmax(0, 0.9fr) minmax(0, 0.6fr) 62px 56px; }
 .rule-match { display: flex; align-items: center; gap: 8px; min-width: 0; }
 @container kat-workspace (max-width: 800px) {
-  .is-nodes { grid-template-columns: var(--lead) minmax(0, 1fr) 100px minmax(0, 1.1fr) 148px 62px; }
+  .is-nodes { grid-template-columns: var(--lead) minmax(0, 1fr) 100px minmax(0, 1.1fr) 156px 62px; }
   .is-rules { grid-template-columns: var(--lead) minmax(0, 1.4fr) 142px minmax(0, 1fr) 62px 48px; }
   .is-cols > .col-src { display: none; }
 }
@@ -3256,6 +3279,10 @@
   justify-content: flex-end;
   gap: 2px;
 }
+
+/* Separate edit/remove, copy tools and probe without shrinking hit areas. */
+.is-nodes .row-actions > .danger + *,
+.is-nodes .row-actions > :last-child { margin-left: 4px; }
 
 .flow-row .ei-domain-tile {
   width: 32px;
@@ -3384,7 +3411,7 @@
 }
 
 .flow-proc {
-  flex: 0 1 auto;
+  flex: none;
   min-width: 0;
   max-width: 44%;
   color: var(--text-2);
@@ -3454,6 +3481,8 @@ time.row-s,
 @container kat-workspace (max-width: 800px) {
   .page-bar .pb-tabs > .seg > button { min-width: 64px; padding-inline: 9px; }
   .flow-row.has-time .flow-proc { max-width: 56%; }
+  .flow-row.has-time .flow-target-cell .flow-l2 { gap: 4px; }
+  .flow-row.has-time .flow-rule { gap: 3px; }
   .cid-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cid-span { grid-column: auto; }
 }

@@ -123,6 +123,15 @@ function SettingsTabs({ scrollRef, section, onSection }: {
   const localJump = useRef<SettingsSection | null>(null);
   const positions = useRef<{ key: SettingsSection; top: number }[]>([]);
   const target = useRef<SettingsSection | null>(null);
+  const naturalEnd = useRef(0);
+  const endSlack = 16;
+  const trimSpace = (el: HTMLElement) => {
+    // Never clamp a scroll in progress. Remove the temporary tail once the
+    // viewport fits inside the real settings again, including after wheel input.
+    if (!el.hasAttribute('data-end-jump') || el.scrollTop > Math.max(0, naturalEnd.current - endSlack)) return;
+    el.removeAttribute('data-end-jump');
+    el.style.removeProperty('--jump-top');
+  };
   const select = (key: SettingsSection) => {
     if (current.current === key) return;
     current.current = key;
@@ -133,7 +142,13 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     const pos = positions.current.find(p => p.key === key);
     if (!el || !pos) return;
     select(key);
-    const top = Math.min(pos.top, el.scrollHeight - el.clientHeight);
+    const top = pos.top;
+    if (top > naturalEnd.current) {
+      // In tall windows several groups can lie beyond the last natural scroll
+      // position. Keep the previous anchor reachable during a smooth return.
+      el.style.setProperty('--jump-top', `${Math.max(top, Math.ceil(el.scrollTop))}px`);
+      el.setAttribute('data-end-jump', '');
+    }
     target.current = smooth && Math.abs(el.scrollTop - top) > 1 ? key : null;
     el.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
   };
@@ -143,17 +158,23 @@ function SettingsTabs({ scrollRef, section, onSection }: {
     const groups = [...el.querySelectorAll<HTMLElement>('[data-sec-id]')];
     const measure = () => {
       positions.current = groups.map(g => ({ key: g.dataset.secId as SettingsSection, top: g.offsetTop }));
+      const last = groups.at(-1);
+      if (!last) return;
+      const visible = el.clientHeight - parseFloat(getComputedStyle(el).paddingBottom);
+      naturalEnd.current = Math.max(0, last.offsetTop + last.offsetHeight - visible);
+      if (!target.current) trimSpace(el);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     groups.forEach(g => ro.observe(g));
-    const release = () => { target.current = null; };
+    const release = () => { target.current = null; trimSpace(el); };
     const update = () => {
       if (target.current) return;
       const y = el.scrollTop;
+      trimSpace(el);
       let key: SettingsSection = 'general';
-      if (el.scrollHeight - y - el.clientHeight < 16) key = 'updates';
+      if (!el.hasAttribute('data-end-jump') && el.scrollHeight - y - el.clientHeight < endSlack) key = 'updates';
       else for (const pos of positions.current) if (pos.top <= y + 72) key = pos.key;
       select(key);
     };

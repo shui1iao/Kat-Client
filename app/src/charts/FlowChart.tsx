@@ -89,6 +89,10 @@ function flowLayout(m: FlowModel, height: number) {
   return { columns, bundles };
 }
 
+// X is local to the strip BETWEEN the two label columns. CSS resizes the
+// strip and the labels together; only data changes interpolate path geometry.
+const PLOT_WIDTH = 360;
+const x = [5, PLOT_WIDTH / 2, PLOT_WIDTH - 5];
 const px = (v: number) => v.toFixed(2);
 
 // Colour and phase belong to a policy, not to its transient slot in the top six.
@@ -99,7 +103,7 @@ function sweepDelay(policy: string) {
 }
 
 /** Horizontal tangents at both ends, with round outer tips instead of cut edges. */
-function ribbon(l: Link, x: number[]) {
+function ribbon(l: Link) {
   const a = x[l.from], b = x[l.from + 1], r = l.width / 2;
   const reach = (b - a) * 0.44;
   const start = l.from ? 0 : Math.min(5, r);
@@ -133,10 +137,6 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
   const seen: readonly FlowPath[] = picked ? lit : model.paths;
 
   const id = useId().replace(/\W/g, '');
-  const side = Math.min(204, Math.max(156, Math.floor(w * 0.235)));
-  // Keep room for a node name and its rate without encroaching on the policy name.
-  const exitWidth = Math.min(276, Math.floor(w * 0.30));
-  const x = [side + 10, (w + side - exitWidth) / 2, w - exitWidth - 10];
   const hue = (policy: string) =>
     policy === 'direct' ? 'var(--direct)' : policy === 'reject' ? 'var(--bad)' : policy === FLOW_REST ? 'var(--ic-gray)'
       : `var(${HUES[Math.max(0, groups.indexOf(policy)) % HUES.length]})`;
@@ -157,7 +157,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
   return (
     <div className="streams" ref={ref} onMouseLeave={() => setHot(null)}>
       {w > 0 && h > 0 && (
-        <svg width={w} height={h} aria-hidden="true">
+        <svg height={h} viewBox={`0 0 ${PLOT_WIDTH} ${h}`} preserveAspectRatio="none" aria-hidden="true">
           {bundles.map(({ policy, links, delay }) => {
             const index = model.slots[1].indexOf(policy);
             const base = `${id}-p${index}`;
@@ -194,7 +194,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
                 <g id={`${base}-ribbons`}>
                   {links.map(l => {
                     const on = !picked || lit.some(p => p.keys[l.from] === l.a && p.keys[l.from + 1] === l.b);
-                    return <path key={l.id} className={'stream-band' + (on ? '' : ' is-dim')} fill={`url(#${base})`} d={ribbon(l, x)} />;
+                    return <path key={l.id} className={'stream-band' + (on ? '' : ' is-dim')} fill={`url(#${base})`} d={ribbon(l)} />;
                   })}
                 </g>
                 {moving && (
@@ -226,7 +226,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
               key={column + key}
               type="button"
               className={'stream-row ' + ['is-app', 'is-policy', 'is-exit'][column] + (dim ? ' is-dim' : '') + (detailed ? ' has-count' : '')}
-              style={{ top: middle(i), ...(column === 1 ? { color: hue(key), left: x[1], maxWidth: Math.min(w * 0.30, x[2] - x[0] - 32) } : { width: column === 2 ? exitWidth : side }) }}
+              style={{ top: middle(i), color: column === 1 ? hue(key) : undefined }}
               disabled={key === FLOW_REST}
               aria-label={`${name}，${count} 个连接，${showRate(value)}${key === FLOW_REST ? '' : '，查看连接'}`}
               onMouseEnter={enter}

@@ -43,10 +43,10 @@ export function FlowTargetCell({
           {parsed ? (
             <>
               <KTag size="xs" label={shortRuleType(parsed.type)} color={ruleColor(parsed.type)} />
-              {parsed.payload && <span className="ell">{parsed.payload}</span>}
+              {parsed.payload && <span className="ell" {...tip(rule, true)}>{parsed.payload}</span>}
             </>
           ) : (
-            <span className="ell">{rule || '—'}</span>
+            <span className="ell" {...tip(rule, true)}>{rule || '—'}</span>
           )}
         </span>
       </span>

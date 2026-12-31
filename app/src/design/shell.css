@@ -372,9 +372,10 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   height: var(--side-row);
-  padding: 0 11px;
+  padding: 0 11px 0 10px;
+  font-size: var(--fs-title);
   border-radius: var(--r-ctl);
   color: var(--text-2);
   text-align: left;
@@ -423,6 +424,7 @@
   white-space: nowrap;
 }
 
+.sidebar-collapsed .navcard { padding-inline: 8px; gap: 0; }
 .sidebar-collapsed .nav-txt {
   overflow: hidden;
   opacity: 0;
@@ -456,12 +458,14 @@
 
 /* Three aligned labels, with the memory area between the rates and the core reading. */
 .side-status {
-  --ss-pad: 15px;
-  --ss-gap: 15px;
+  --ss-pad: 16px;
+  --ss-gap: 16px;
+  font-size: var(--fs-micro);
+  color: color-mix(in srgb, var(--text-2) 78%, var(--text));
   --ss-inset: 10px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  row-gap: var(--side-gap);
+  row-gap: 2px;
   flex: none;
   margin-top: 8px;
   padding-top: 10px;
@@ -470,18 +474,17 @@
 .ss-memory {
   display: block;
   width: calc(100% - 2 * var(--ss-inset));
-  height: 30px;
+  height: 24px;
   margin: 0 var(--ss-inset);
   color: var(--mark-ok);
 }
 .ss-rates {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  grid-auto-rows: var(--side-row);
+  grid-auto-rows: calc(18px + var(--side-gap));
   padding: 0 var(--ss-inset) 0 var(--ss-pad);
-  font-size: var(--fs-body);
-  line-height: var(--side-row);
-  row-gap: var(--side-gap);
+  line-height: 1.25;
+  row-gap: inherit;
   white-space: nowrap;
 }
 .ss-rates dt, .ss-core {
@@ -491,14 +494,15 @@
 }
 .ss-rates dt::before, .ss-dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
 }
 .ss-rates dt::before { content: ""; background: var(--down); }
 .ss-rates dt.is-up::before { background: var(--up); }
-.ss-rates dd { display: flex; align-items: center; justify-content: flex-end; line-height: 1.25; }
-.ss-rates .metric-value { font-weight: 400; }
+.ss-rates dd { display: flex; align-items: center; justify-content: flex-end; }
+.side-status .metric-value { font-size: inherit; font-weight: 400; color: var(--text-body); }
+.side-status .metric-unit { font-size: 12px; color: var(--text-2); }
 .ss-line { display: flex; align-items: center; height: var(--side-row); }
 .ss-core {
   flex: 1;
@@ -521,7 +525,6 @@
 .side-status[data-state="error"] .ss-mem { color: var(--bad); }
 
 .ss-mem { margin-left: auto; color: var(--text-2); }
-.ss-mem .metric-value { font-size: var(--fs-title); color: var(--text); }
 
 .sidebar .ss-power { width: 30px; height: var(--side-row); }
 .ss-power svg { width: 17px; height: 17px; }
@@ -546,7 +549,6 @@
 @media (max-height: 720px) {
   .sidebar { --side-row: 27px; }
   .nav-list { --nav-section-gap: 7px; }
-  .ss-memory { height: 24px; }
 }
 @media (max-height: 698px) {
   .sidebar { --side-row: 26px; --side-gap: 2px; }
@@ -680,7 +682,7 @@
 .pb-title { padding-left: 4px; font-size: var(--fs-title); }
 .pb-title > span { margin-left: 4px; font-size: var(--fs-meta); font-weight: 400; color: var(--text-3); }
 
-.pb-select { width: 106px; padding: 0 24px 0 11px; background-position: right 8px center; }
+.pb-select { width: 106px; }
 .pb-tool { padding: 0 11px; }
 /* Avoid using the first (possibly hidden) stacked label as the inline baseline. */
 .pb-tool > span { display: inline-flex; align-items: center; }
@@ -695,7 +697,10 @@
   .pb-tool:has(> svg) > span { display: none; }
 }
 @container kat-workspace (max-width: 740px) {
-  .pb-select { width: 88px; padding: 0 18px 0 7px; background-position: right 5px center; }
+  .pb-select { width: 88px; }
+  @media (forced-colors: none) {
+    .pb-select.kat-select { padding: 0 22px 0 8px; background-position: right 4px center; }
+  }
 }
 
 

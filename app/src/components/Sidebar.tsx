@@ -129,7 +129,7 @@ export const Sidebar = memo(function Sidebar({
                     aria-label={it.label}
                   >
                     <span className="ico">
-                      <Icon name={it.icon} size={18} stroke={1.85} />
+                      <Icon name={it.icon} size={20} stroke={1.85} />
                     </span>
                     <span className="nav-txt">{it.label}</span>
                     {it.id === 'connections' && <span className="nav-badge num" aria-hidden="true">{!connections ? '' : connections > 999 ? '999+' : connections}</span>}
