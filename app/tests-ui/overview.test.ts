@@ -135,6 +135,24 @@ test('a newer pending read does not hide a slow failure, but a newer result or l
   assert.equal(expired(1000, 7000), true);
 });
 
+test('saturated connection lane keeps one wake request and drops obsolete retries', async () => {
+  const lane = new ReadLane();
+  const release: (() => void)[] = [];
+  const task = () => new Promise<void>(resolve => release.push(resolve));
+  const jobs = [lane.poll(task), lane.poll(task)];
+  let fired = 0;
+  await lane.poll(task, () => { fired += 10; });
+  lane.invalidate();
+  await lane.poll(task, () => { fired += 2; });
+  await lane.poll(task, () => { fired++; });
+  await lane.poll(task);
+  assert.equal(release.length, 2);
+  release[1](); await jobs[1];
+  assert.equal(fired, 1);
+  release[0](); await jobs[0];
+  assert.equal(fired, 1);
+});
+
 test('only an absent rate_sample permits legacy smoothing; null or malformed samples stay unknown', () => {
   const point = { from: 1100, at: 3140, down: 123, up: 0 };
   const rates = (patch: object) => normalizeStatus({runtime:{state:'running'}, traffic:{down_rate:5, up_rate:6, ...patch}}).traffic;

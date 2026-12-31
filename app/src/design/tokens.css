@@ -17,17 +17,14 @@
   color-scheme: dark;
   --canvas: #171D2A;
   --window: var(--canvas);
+  --floating-bg: var(--window);
   --card: rgba(170, 195, 255, 0.062);
   --card-2: rgba(190, 210, 255, 0.085);
   --switch-off: #4B5568;
   --switch-off-hover: #59647A;
   --panel-solid: #1F2739;
   --pop: rgba(36, 37, 40, 0.98);
-  --modal-bg: rgba(30, 31, 34, 0.99);
   --pop-solid: #242528;
-  --surface-field: rgba(255, 255, 255, 0.07);
-  --surface-hover: rgba(255, 255, 255, 0.10);
-  --surface-line: rgba(255, 255, 255, 0.10);
   --hover: rgba(190, 210, 255, 0.06);
   --press: rgba(190, 210, 255, 0.12);
   --accent: #6E97FF;
@@ -101,17 +98,14 @@
   color-scheme: light;
   --canvas: #E9EFF8;
   --window: var(--canvas);
+  --floating-bg: color-mix(in srgb, var(--window) 45%, white);
   --card: rgba(255, 255, 255, 0.76);
   --card-2: rgba(40, 66, 120, 0.065);
   --switch-off: #B3BCCB;
   --switch-off-hover: #A3AEC0;
   --panel-solid: #F7FAFF;
   --pop: rgba(255, 255, 255, 0.98);
-  --modal-bg: rgba(255, 255, 255, 0.99);
   --pop-solid: #FFFFFF;
-  --surface-field: rgba(27, 29, 34, 0.044);
-  --surface-hover: rgba(27, 29, 34, 0.067);
-  --surface-line: rgba(27, 29, 34, 0.085);
   --hover: rgba(40, 66, 120, 0.055);
   --press: rgba(40, 66, 120, 0.10);
   --accent: #2C63FF;
@@ -141,8 +135,8 @@
   --bad: #C22A36;
   --bad-soft: rgba(220, 58, 58, 0.09);
   --track: rgba(24, 36, 92, 0.08);
-  --shadow-pop: 0 0 0 1px var(--surface-line), 0 2px 5px rgba(20, 21, 24, 0.05), 0 12px 30px -8px rgba(20, 21, 24, 0.18);
-  --shadow-modal: 0 0 0 1px var(--surface-line), 0 5px 12px -5px rgba(18, 19, 22, 0.09), 0 22px 60px -14px rgba(18, 19, 22, 0.24);
+  --shadow-pop: 0 0 0 1px var(--line), 0 2px 5px rgba(20, 21, 24, 0.05), 0 12px 30px -8px rgba(20, 21, 24, 0.18);
+  --shadow-modal: 0 0 0 1px var(--line), 0 5px 12px -5px rgba(18, 19, 22, 0.09), 0 22px 60px -14px rgba(18, 19, 22, 0.24);
   --ic-blue: #2C63FF;
   --ic-cyan: #0C9CB0;
   --ic-orange: #D68614;
@@ -203,6 +197,10 @@
   --fs-meta: 14px;      /* numeric columns, secondary info, hints, footers, code */
   --fs-micro: 13px;     /* tags, badges, axis ticks */
   /* Control heights: one ladder for the whole app */
+  --side-row: 30px;
+  --side-gap: 4px;
+  --side-switch-w: 38px;
+  --side-switch-h: 22px;
   --h-setting: 58px;
   --w-setting: 208px;
   --h-ctl: 34px;        /* standard input / button */
@@ -244,7 +242,6 @@
     --window: var(--canvas);
     --card: var(--panel-solid);
     --pop: var(--pop-solid);
-    --modal-bg: var(--pop-solid);
     --blur-pop: none;
     --blur-modal: none;
   }
@@ -453,12 +450,12 @@ time {
   :root[data-native-acrylic="enabled"][data-theme],
   :root[data-native-acrylic="enabled"][data-native-acrylic-focus][data-theme] {
     --window: Canvas;
+    --floating-bg: Canvas;
     --blur-pop: none;
     --blur-modal: none;
     --card: Canvas;
     --card-2: Canvas;
     --pop: Canvas;
-    --modal-bg: Canvas;
     --hover: Highlight;
     --press: Highlight;
   }

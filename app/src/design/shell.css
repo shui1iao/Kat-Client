@@ -220,18 +220,19 @@
 .mode-control {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 5px;
+  gap: var(--side-gap);
   flex: none;
   margin-bottom: 14px;
 }
 
-.mode-control > .seg { height: 32px; }
+.mode-control > .seg { height: var(--side-row); }
+.mode-control .seg-fill::after { inset: 0; border-radius: var(--r-ctl); }
 
 /* One row in every mode: a link to the rules, the global group, or a plain statement. */
 .mode-to,
 .mode-control > .kat-select {
   width: 100%;
-  height: 32px;
+  height: var(--side-row);
   padding: 0 11px;
   border-radius: var(--r-ctl);
   display: flex;
@@ -248,6 +249,9 @@
 .mode-to.is-link:hover { background-color: var(--ctl-hover); }
 
 .net-toggles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--side-gap);
   flex: none;
   margin-bottom: 16px;
 }
@@ -255,7 +259,7 @@
 .net-switch {
   position: relative;
   width: 100%;
-  height: 32px;
+  height: var(--side-row);
   padding: 0 8px 0 11px;
   border-radius: var(--r-ctl);
   display: flex;
@@ -292,23 +296,23 @@
 .net-warning + .ic { display: none; }
 
 .net-switch .sw {
-  --switch-width: 38px;
-  --switch-height: 22px;
+  --switch-width: var(--side-switch-w);
+  --switch-height: var(--side-switch-h);
 }
 
 .side-rail-controls {
   display: grid;
-  gap: 2px;
+  gap: var(--side-gap);
   flex: none;
   margin-bottom: 8px;
 }
 .side-rail-controls.rail-mode { margin-bottom: 10px; }
 .rail-mode { font-size: var(--fs-meta); }
 
-/* Same key as a navigation item, but a state, not a place: lit glyph and dot, never the page's pane. */
+/* The dot still indicates actual capture state in the folded rail. */
 .rail-btn {
   position: relative;
-  height: 34px;
+  height: var(--side-row);
   border-radius: var(--r-ctl);
   display: grid;
   place-items: center;
@@ -316,7 +320,7 @@
 }
 
 .rail-btn:hover:not(:disabled) { background: var(--hover); }
-.rail-btn[data-open] { background: var(--pick); color: var(--accent-text); }
+
 .side-rail-controls:not(.rail-mode) .rail-btn:not(.on, .has-error, .is-transition) .ic { color: var(--text-3); }
 .rail-btn:is(.has-error, .is-transition) .ic { color: inherit; }
 
@@ -369,7 +373,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 30px;
+  height: var(--side-row);
   padding: 0 11px;
   border-radius: var(--r-ctl);
   color: var(--text-2);
@@ -377,6 +381,8 @@
   transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
 }
 
+/* Add space only between sibling rows, never to the heading's own 8px inset. */
+.navcard + .navcard { margin-top: var(--side-gap); }
 .navcard:hover { background: var(--hover); color: var(--text); }
 
 /* The selection itself is the gliding pane underneath. */
@@ -385,8 +391,12 @@
   color: var(--text);
 }
 
-.nav-list > .glide-thumb {
-  background: var(--card);
+/* Use the whole row, including for the moving mode and page selections. */
+.nav-list > .glide-thumb,
+.sidebar :is(.rail-btn, .kat-select)[data-open],
+.sidebar .ss-core[aria-expanded="true"] {
+  background-color: var(--card);
+  border-radius: var(--r-ctl);
   box-shadow: 0 1px 2px rgba(20, 40, 90, 0.06);
 }
 
@@ -449,6 +459,9 @@
   --ss-pad: 15px;
   --ss-gap: 15px;
   --ss-inset: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: var(--side-gap);
   flex: none;
   margin-top: 8px;
   padding-top: 10px;
@@ -464,9 +477,11 @@
 .ss-rates {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-rows: var(--side-row);
   padding: 0 var(--ss-inset) 0 var(--ss-pad);
   font-size: var(--fs-body);
-  line-height: 25px;
+  line-height: var(--side-row);
+  row-gap: var(--side-gap);
   white-space: nowrap;
 }
 .ss-rates dt, .ss-core {
@@ -482,13 +497,13 @@
 }
 .ss-rates dt::before { content: ""; background: var(--down); }
 .ss-rates dt.is-up::before { background: var(--up); }
-.ss-rates dd { text-align: right; }
+.ss-rates dd { display: flex; align-items: center; justify-content: flex-end; line-height: 1.25; }
 .ss-rates .metric-value { font-weight: 400; }
-.ss-line { display: flex; align-items: center; height: 30px; }
+.ss-line { display: flex; align-items: center; height: var(--side-row); }
 .ss-core {
   flex: 1;
   min-width: 0;
-  height: 30px;
+  height: var(--side-row);
   padding: 0 3px 0 var(--ss-pad);
   border-radius: var(--r-ctl);
   white-space: nowrap;
@@ -508,7 +523,7 @@
 .ss-mem { margin-left: auto; color: var(--text-2); }
 .ss-mem .metric-value { font-size: var(--fs-title); color: var(--text); }
 
-.ss-power { width: 30px; height: 30px; }
+.sidebar .ss-power { width: 30px; height: var(--side-row); }
 .ss-power svg { width: 17px; height: 17px; }
 .ss-power.is-on { color: var(--accent); }
 @media (forced-colors: active) { .ss-power.is-on { border: 1px solid Highlight; } }
@@ -517,49 +532,37 @@
 .sidebar-collapsed .ss-core { display: none; }
 .sidebar-collapsed .ss-line { justify-content: center; }
 
-@media (max-height: 710px) {
-  .ss-rates { line-height: 22px; }
+/* Use one density per window, keeping a real gap even at the minimum height. */
+@media (max-height: 780px) {
+  .sidebar { --side-row: 29px; }
+  .side-top { margin-bottom: 15px; }
+  .mode-control, .net-toggles { margin-bottom: 12px; }
+  .nav-list { --nav-section-gap: 9px; }
+}
+@media (max-height: 750px) {
+  .sidebar { --side-row: 28px; --side-gap: 3px; }
+  .sidebar-collapsed .nav-sec + .nav-sec::before { margin-block: 5px; }
+}
+@media (max-height: 720px) {
+  .sidebar { --side-row: 27px; }
+  .nav-list { --nav-section-gap: 7px; }
   .ss-memory { height: 24px; }
 }
-@media (max-height: 645px) {
+@media (max-height: 698px) {
+  .sidebar { --side-row: 26px; --side-gap: 2px; }
+  .side-top { margin-bottom: 10px; }
+  .mode-control, .net-toggles { margin-bottom: 9px; }
+  .nav-list { --nav-section-gap: 6px; }
+}
+@media (max-height: 658px) {
+  .sidebar { --side-row: 25px; }
+  .nav-section-label { line-height: 17px; }
   .side-status { padding-top: 6px; margin-top: 5px; }
   .ss-memory { height: 20px; }
 }
 @media (max-height: 627px) {
+  .sidebar { --side-row: 24px; padding-block: 8px; }
   .side-status { padding-top: 3px; margin-top: 2px; }
-  .ss-rates { line-height: 20px; }
-}
-
-/* Short windows: the pages tighten so the switches and the core both stay in view. */
-@media (max-height: 780px) {
-  .side-top { margin-bottom: 15px; }
-  .mode-control { margin-bottom: 12px; }
-  .net-toggles { margin-bottom: 12px; }
-  .nav-list { --nav-section-gap: 9px; }
-}
-@media (max-height: 740px) {
-  .rail-btn { height: 31px; }
-  .sidebar-collapsed .nav-sec + .nav-sec::before { margin-block: 5px; }
-}
-@media (max-height: 724px) {
-  .navcard, .net-switch { height: 29px; }
-  .nav-list { --nav-section-gap: 7px; }
-}
-@media (max-height: 694px) {
-  .side-top { margin-bottom: 10px; }
-  .mode-control { gap: 4px; margin-bottom: 9px; }
-  .net-toggles { margin-bottom: 9px; }
-  .navcard, .net-switch { height: 27px; }
-  .nav-list { --nav-section-gap: 6px; }
-}
-@media (max-height: 658px) {
-  .navcard { height: 25px; }
-  .nav-section-label { line-height: 17px; }
-}
-
-@media (max-height: 627px) {
-  .sidebar-expanded .sidebar { padding-block: 8px; }
-  .sidebar-expanded .navcard { height: 24px; }
 }
 
 /* ---------- Title bar ---------- */

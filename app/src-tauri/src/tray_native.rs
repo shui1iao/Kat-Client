@@ -7,7 +7,7 @@ use crate::tray_popup::PopupSize;
 
 pub const POPUP_WIDTH_LOGICAL: f32 = 308.0;
 pub const POPUP_MAX_HEIGHT_LOGICAL: f32 = 560.0;
-/// As in the dropdown menus: row radius + pad = outer radius.
+/// Keep row content inset from the native window edge.
 pub const OUTER_PAD: f32 = 8.0;
 pub const BORDER_WIDTH: f32 = 1.0;
 
@@ -15,16 +15,12 @@ const HEADER_H: f32 = 34.0;
 const HEADER_MB: f32 = 4.0;
 const NOTICE_H: f32 = 30.0;
 const NOTICE_MB: f32 = 4.0;
-const SEG_MB: f32 = 6.0;
-const ROW_H: f32 = 32.0;
-const ROW_GAP: f32 = 2.0;
+const SEG_MB: f32 = 8.0;
 const ROW_PAD: f32 = 10.0;
 const DISABLED: f32 = 0.45;
-const LABEL_H: f32 = 22.0;
+const LABEL_H: f32 = 18.0;
 const SEP_H: f32 = 11.0;
-const SWITCH_W: f32 = 40.0;
-const SWITCH_H: f32 = 20.0;
-const SWITCH_KNOB_D: f32 = 16.0;
+const SWITCH_KNOB_D: f32 = SWITCH_H - 4.0;
 const SCROLLBAR_W: f32 = 4.0;
 
 const LOGO_RGBA: &[u8] = include_bytes!("../icons/icon-128.rgba");
@@ -78,6 +74,13 @@ impl Color {
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub card: Color,
+    pub selected: Color,
+    pub track: Color,
+    pub blue: Color,
+    pub green: Color,
+    pub purple: Color,
+    pub indigo: Color,
+    pub orange: Color,
     pub edge: Color,
     pub line: Color,
     pub hover: Color,
@@ -102,7 +105,7 @@ mod design {
     include!(concat!(env!("OUT_DIR"), "/design_tokens.rs"));
 }
 pub use design::OUTER_RADIUS;
-use design::{CONTROL_H, FS_META, FS_MICRO, FS_TITLE, ROW_RADIUS};
+use design::{FS_META, FS_MICRO, FS_TITLE, ROW_GAP, ROW_H, ROW_RADIUS, SWITCH_H, SWITCH_W};
 
 impl Palette {
     pub const fn for_theme(theme: Theme) -> Self {
@@ -210,7 +213,7 @@ impl RectF {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
-    Monitor,
+    Tun,
     Shield,
     Copy,
     Window,
@@ -415,8 +418,8 @@ fn is_root_toggle(n: &Node) -> bool {
 fn icon_for_id(id: &str) -> Option<IconKind> {
     match id {
         "show" => Some(IconKind::Window),
-        "k3-proxy" => Some(IconKind::Monitor),
-        "k3-tun" => Some(IconKind::Shield),
+        "k3-proxy" => Some(IconKind::Shield),
+        "k3-tun" => Some(IconKind::Tun),
         "copy-proxy" => Some(IconKind::Copy),
         "restart" => Some(IconKind::Refresh),
         "restart-app" | "restart_app" => Some(IconKind::RotateCcw),
@@ -545,8 +548,15 @@ impl Painter {
         let quit = matches!(&target, HitTarget::SelectItem { id, .. } if id == "quit");
         let hovered = self.hit(rect, true, enabled, false, target);
         let pal = self.pal;
-        if hovered {
-            self.fill(rect, ROW_RADIUS, if quit { pal.bad_soft } else { pal.hover }, true);
+        if current {
+            // Preserve the latency colours over the selected row, even when focused.
+            self.fill(rect, ROW_RADIUS, pal.notice.with_alpha_scale(0.20), true);
+            self.shapes.push(ShapeDraw::RoundedStroke {
+                rect, radius: ROW_RADIUS, stroke: if hovered { 2.0 } else { 1.5 }, color: pal.solid, in_list: true,
+            });
+        }
+        if hovered && !current {
+            self.fill(rect, ROW_RADIUS, if quit { pal.bad_soft } else { pal.hover.with_alpha_scale(0.35) }, true);
         }
         let dim = if enabled { 1.0 } else { DISABLED };
         let ink = if hovered && quit {
@@ -559,9 +569,18 @@ impl Painter {
         .with_alpha_scale(dim);
         let mut left = rect.x + ROW_PAD;
         if let Some(kind) = icon {
-            let color = if hovered && quit { ink } else { pal.text2.with_alpha_scale(dim) };
-            self.icon(kind, left, rect, 16.0, color, true);
-            left += 26.0;
+            let color = match kind {
+                IconKind::Shield | IconKind::Tun if matches!(&trailing, Trailing::Switch(false)) => pal.switch_off,
+                IconKind::Shield => pal.green,
+                IconKind::Tun => pal.purple,
+                IconKind::Copy => pal.indigo,
+                IconKind::Window | IconKind::Refresh => pal.blue,
+                IconKind::RotateCcw => pal.orange,
+                IconKind::Power => pal.bad,
+                _ => pal.text2,
+            };
+            self.icon(kind, left, rect, 18.0, color.with_alpha_scale(dim), true);
+            left += 30.0;
         }
         if choice.is_some() {
             if current {
@@ -589,7 +608,7 @@ impl Painter {
             self.text(RectF::new(right - width, rect.y, width, rect.h), value, FS_MICRO, FontWeight::Regular, color.with_alpha_scale(dim), TextAlign::Right, true);
             right -= width + 6.0;
         }
-        self.text(RectF::new(left, rect.y, (right - left).max(40.0), rect.h), label, FS_META, FontWeight::Medium, ink, TextAlign::Left, true);
+        self.text(RectF::new(left, rect.y, (right - left).max(40.0), rect.h), label, FS_META, FontWeight::Regular, ink, TextAlign::Left, true);
     }
 }
 
@@ -667,9 +686,8 @@ impl Layout {
                 && !n.children.is_empty()
                 && n.children.iter().all(|c| c.checked.is_some() && c.children.is_empty())
             {
-                // In line with the labels and switches below, like the sidebar.
-                let track = RectF::new(x + ROW_PAD, y, w - 2.0 * ROW_PAD, CONTROL_H);
-                p.shapes.push(ShapeDraw::RoundedStroke { rect: track, radius: ROW_RADIUS, stroke: 1.0, color: pal.edge, in_list: true });
+                let track = RectF::new(x, y, w, ROW_H);
+                p.fill(track, ROW_RADIUS, pal.track, true);
                 let cell_w = track.w / n.children.len() as f32;
                 for (ci, child) in n.children.iter().enumerate() {
                     let cell = RectF::new(track.x + ci as f32 * cell_w, track.y, cell_w, track.h);
@@ -679,28 +697,25 @@ impl Layout {
                     let hovered = p.hit(cell, true, enabled, true, target);
                     let dim = if enabled { 1.0 } else { DISABLED };
                     if checked {
-                        p.fill(cell, ROW_RADIUS, pal.solid.with_alpha_scale(dim), true);
+                        p.fill(cell, ROW_RADIUS, pal.selected.with_alpha_scale(dim), true);
                         if hovered {
-                            let ring = RectF::new(cell.x + 2.0, cell.y + 2.0, cell.w - 4.0, cell.h - 4.0);
-                            p.shapes.push(ShapeDraw::RoundedStroke { rect: ring, radius: ROW_RADIUS - 2.0, stroke: 1.0, color: pal.on_solid.with_alpha_scale(0.6), in_list: true });
+                            p.shapes.push(ShapeDraw::RoundedStroke {
+                                rect: cell, radius: ROW_RADIUS, stroke: 1.5, color: pal.solid, in_list: true,
+                            });
                         }
-                    }
-                    let ink = if checked {
-                        pal.on_solid
                     } else if hovered {
-                        pal.text
-                    } else {
-                        pal.text2
-                    };
+                        p.fill(cell, ROW_RADIUS, pal.hover, true);
+                    }
+                    let ink = if checked || hovered { pal.text } else { pal.text2 };
                     p.text(cell, &child.title, FS_META, FontWeight::Medium, ink.with_alpha_scale(dim), TextAlign::Center, true);
                 }
-                y += CONTROL_H + SEG_MB;
+                y += ROW_H + SEG_MB;
                 continue;
             }
             // Policy groups: a label and one row per group
             if panel.is_none() && n.id == "groups" && !n.children.is_empty() {
                 p.text(RectF::new(x + ROW_PAD, y, w - 2.0 * ROW_PAD, LABEL_H), split_title(&n.title).0, FS_MICRO, FontWeight::Regular, pal.text3, TextAlign::Left, true);
-                y += LABEL_H;
+                y += LABEL_H + 6.0;
                 for (gi, g) in n.children.iter().enumerate() {
                     let (label, value) = split_title(&g.title);
                     p.row(Row {
@@ -919,11 +934,10 @@ fn sd_arc(px: f32, py: f32, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> f32 {
 /// Evaluate exact SDF in 24x24 icon coordinates (matching `app/src/components/Icon.tsx`).
 fn icon_sdf_24(kind: IconKind, x: f32, y: f32) -> f32 {
     match kind {
-        IconKind::Monitor => {
-            let d1 = sd_rounded_box(x, y, 12.0, 10.5, 9.0, 6.0, 2.0).abs();
-            let d2 = sd_segment(x, y, 9.0, 20.0, 15.0, 20.0);
-            let d3 = sd_segment(x, y, 12.0, 16.5, 12.0, 20.0);
-            d1.min(d2).min(d3)
+        IconKind::Tun => {
+            let chip = sd_rounded_box(x, y, 12.0, 12.0, 4.0, 4.0, 0.0).abs();
+            chip.min(sd_segment(x, y, 4.0, 12.0, 8.0, 12.0))
+                .min(sd_segment(x, y, 16.0, 12.0, 20.0, 12.0))
         }
         IconKind::Shield => {
             let d1 = sd_segment(x, y, 12.0, 3.0, 19.5, 6.0);
@@ -1216,7 +1230,7 @@ impl<'a> Canvas<'a> {
             rect.x + inset + r
         };
         let cy = rect.y + rect.h * 0.5;
-        let knob_color = pal.on_solid.with_alpha_scale(alpha_scale);
+        let knob_color = (if on { pal.on_solid } else { Color::rgb(255, 255, 255) }).with_alpha_scale(alpha_scale);
         self.fill_circle(cx, cy, r, knob_color, clip);
     }
 
@@ -1545,7 +1559,7 @@ mod win_imp {
     const TIMER_DISMISS: usize = 2;
     const DISMISS_POLL_MS: u32 = 50;
     const WM_MOUSELEAVE: u32 = 0x02A3;
-    const SCROLL_STEP_LOGICAL: f32 = 36.0;
+    const SCROLL_STEP_LOGICAL: f32 = ROW_H + ROW_GAP;
     const NOTICE_DURATION_MS: u32 = 2200;
     const CLASS_NAME: &str = "KatNativeTrayPopup\0";
     const WINDOW_TITLE: &str = "Kat 托盘菜单\0";
@@ -3277,6 +3291,75 @@ mod tests {
             .expect("notice text present");
         assert!(notice_txt.rect.y >= OUTER_PAD + HEADER_H);
         assert!(with_notice.list_rect.y >= notice_txt.rect.bottom());
+    }
+
+    #[test]
+    fn mode_selection_and_hover_are_distinct_and_toggles_have_no_selection_plate() {
+        let nodes = sample_snapshot().menu();
+        for theme in [Theme::Light, Theme::Dark] {
+            let pal = Palette::for_theme(theme);
+            let layout = Layout::compute(&nodes, &[], theme, false, None, Some(1), 0.0, 0.0, 560.0);
+            let mut pixels = vec![0; (layout.width * layout.height * 4.0) as usize];
+            Canvas::new(layout.width as usize, layout.height as usize, 1.0, &mut pixels).draw_layout_shapes(&layout, theme);
+            let sample = |i: usize| {
+                let r = layout.items[i].rect;
+                let at = ((r.y + r.h / 2.0) as usize * layout.width as usize + (r.x + r.w / 2.0) as usize) * 4;
+                Color::rgb(pixels[at + 2], pixels[at + 1], pixels[at])
+            };
+            let selected = sample(0);
+            assert_eq!(selected, pal.selected);
+            let focused = Layout::compute(&nodes, &[], theme, false, None, Some(0), 0.0, 0.0, 560.0);
+            assert!(focused.shapes.iter().any(|s| matches!(s,
+                ShapeDraw::RoundedStroke { rect, color, .. } if *rect == focused.items[0].rect && *color == pal.solid
+            )));
+            assert!(selected.b.abs_diff(sample(1).b) >= 15 || selected.r.abs_diff(sample(1).r) >= 15);
+            assert_eq!(sample(3), pal.card);
+            assert_eq!(sample(4), pal.card);
+            assert_eq!(layout.items[4].rect.y - layout.items[3].rect.bottom(), ROW_GAP);
+        }
+    }
+
+    #[test]
+    fn probe_text_is_legible_on_actual_hovered_and_selected_rows() {
+        let luminance = |color: Color| {
+            let channel = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+        };
+        let nodes = sample_snapshot().menu();
+        for theme in [Theme::Light, Theme::Dark] {
+            let pal = Palette::for_theme(theme);
+            let path = vec!["groups".into(), "k3-group-0".into()];
+            let layout = Layout::compute(&nodes, &path, theme, false, None, Some(2), 0.0, 0.0, 560.0);
+            let mut pixels = vec![0; (layout.width * layout.height * 4.0) as usize];
+            Canvas::new(layout.width as usize, layout.height as usize, 1.0, &mut pixels).draw_layout_shapes(&layout, theme);
+            for item in &layout.items[1..=2] {
+                let at = ((item.rect.y + ROW_H / 2.0) as usize * layout.width as usize + 240) * 4;
+                let bg = luminance(Color::rgb(pixels[at+2], pixels[at+1], pixels[at]));
+                for fg in [pal.ok, pal.mid, pal.latency_bad].map(luminance) {
+                    assert!((fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tray_exit_is_visible_with_five_groups_and_reachable_with_more() {
+        for count in [4, 5, 6, 8] {
+            let mut snap = sample_snapshot();
+            snap.groups.resize(count, snap.groups[0].clone());
+            let nodes = snap.menu();
+            let layout = Layout::compute(&nodes, &[], Theme::Light, false, None, None, 0.0, 0.0, 560.0);
+            assert_eq!(layout.max_scroll > 0.0, count > 5);
+            let (index, scroll) = layout.step_focus(None, -1);
+            let item = &layout.items[index.unwrap()];
+            assert!(item.is_quit);
+            assert!(item.rect.bottom() - scroll <= layout.list_rect.bottom());
+            let scrolled = Layout::compute(&nodes, &[], Theme::Light, false, None, index, scroll, 0.0, 560.0);
+            assert_eq!(scrolled.hit_test(80.0, item.rect.y + ROW_H / 2.0 - scroll), index);
+        }
     }
 
     #[test]

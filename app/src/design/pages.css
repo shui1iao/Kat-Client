@@ -221,27 +221,12 @@
   margin: 0 14px 8px;
 }
 .streams > svg { display: block; position: absolute; inset: 0; }
-.streams > svg > g { transition: opacity var(--t) var(--ease); }
-.streams > svg > g.is-dim { opacity: 0.2; }
-/* Same commands every time, so the browser can move one shape into the next. */
-.stream-band,
-.stream-cap,
-.stream-streak { transition: d 500ms var(--ease); }
-.stream-cap { stroke: currentColor; stroke-width: 4; stroke-linecap: round; }
-.stream-streak {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-dasharray: 9 131;
-  stroke-dashoffset: 9;
-  animation: kat-flow 4s linear infinite;
-}
-@keyframes kat-flow {
-  0% { stroke-dashoffset: 9; opacity: 0; }
-  15%, 80% { opacity: 0.85; }
-  100% { stroke-dashoffset: -100; opacity: 0; }
-}
+/* A policy reuses its actual bands as the mask. Only one soft sweep moves per policy. */
+.stream-band { transition: d 720ms cubic-bezier(.37, 0, .25, 1), opacity var(--t) var(--ease); }
+.stream-band.is-dim { opacity: 0.18; }
+.stream-streak { animation: kat-flow 3.8s linear infinite; }
+@keyframes kat-flow { to { transform: translateX(var(--travel)); } }
+@media (prefers-reduced-motion: reduce) { .stream-streak { display: none; } }
 /* Not in front of the user: nothing moves. */
 :root[data-native-acrylic-focus="inactive"] .stream-streak { animation-play-state: paused; }
 
@@ -256,27 +241,31 @@
   border-radius: var(--r-ctl);
   color: var(--text);
   white-space: nowrap;
-  transition: top 500ms var(--ease), opacity var(--t) var(--ease), background-color var(--t-fast) var(--ease);
+  transition: top 720ms cubic-bezier(.37, 0, .25, 1), opacity var(--t) var(--ease), background-color var(--t-fast) var(--ease);
 }
 .stream-row:disabled { opacity: 1; }
 .stream-row.is-dim { opacity: 0.35; }
-.stream-row:hover:not(:disabled) { background: var(--hover); }
+.stream-row:not(.is-policy):hover:not(:disabled) { background: var(--hover); }
 .stream-row.is-app { left: 0; }
 .stream-row.is-exit { right: 0; }
 .stream-row.is-policy {
-  gap: 7px;
-  padding: 0 13px 0 9px;
-  border-radius: 14px;
-  background: var(--panel-solid);
-  box-shadow: 0 2px 10px rgba(16, 36, 90, 0.14);
+  --policy-line: 18px;
+  line-height: var(--policy-line);
+  gap: 6px;
+  padding: 0 6px;
   transform: translateX(-50%);
 }
-.stream-row.is-policy:hover:not(:disabled) { background: var(--panel-solid); box-shadow: 0 3px 14px rgba(16, 36, 90, 0.24); }
-.stream-row.is-policy .stream-name { color: var(--text); }
+.stream-row.is-policy .stream-name { color: var(--text); font-weight: 500; }
+.stream-row.is-policy:hover:not(:disabled) .stream-name { text-decoration: underline; text-underline-offset: 3px; }
 .stream-mark { display: grid; place-items: center; flex: none; width: 24px; }
-.is-policy > .stream-mark { width: 18px; }
+.is-policy > .stream-mark,
+.is-policy > .stream-mark :is(.ov-group-icon, .pc-icon-box) {
+  width: var(--policy-line);
+  height: var(--policy-line);
+  place-content: center;
+}
+.stream-row.is-policy .stream-mark :is(svg, .pc-image) { width: 16px; height: 16px; }
 .is-policy > .stream-mark .ic { color: inherit; }
-.is-policy > .stream-mark .ov-group-icon { width: 18px; height: 18px; }
 .stream-flag { font-size: 17px; line-height: 1; }
 .stream-row.has-count { height: 46px; }
 .stream-info { display: flex; flex-direction: column; min-width: 0; text-align: left; }
@@ -1560,7 +1549,7 @@
   gap: 10px;
   padding: 12px;
   border-radius: var(--r-card);
-  background: var(--pop);
+  background: var(--floating-bg);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   animation: rule-judge-in 160ms var(--ease);

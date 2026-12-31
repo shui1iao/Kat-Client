@@ -80,11 +80,37 @@ function flowLayout(m: FlowModel, height: number) {
       y += l.width + gap(e.column);
     }
   }
-  return { columns, links: all.sort((x, y) => (x.id < y.id ? -1 : 1)) };
+  // One persistent layer per policy. Never retime a moving highlight when a sample arrives.
+  const bundles = columns[1].keys.map(policy => ({
+    policy,
+    delay: sweepDelay(policy),
+    links: all.filter(l => (l.from ? l.a : l.b) === policy),
+  }));
+  return { columns, bundles };
 }
 
-const px = (v: number) => v.toFixed(1);
-const curve = (x0: number, y0: number, x1: number, y1: number) => `C${px((x0 + x1) / 2)},${px(y0)} ${px((x0 + x1) / 2)},${px(y1)} ${px(x1)},${px(y1)}`;
+const px = (v: number) => v.toFixed(2);
+
+// Colour and phase belong to a policy, not to its transient slot in the top six.
+function sweepDelay(policy: string) {
+  let phase = 0;
+  for (let i = 0; i < policy.length; i++) phase = (phase * 31 + policy.charCodeAt(i)) % 3800;
+  return `-${(phase * 997) % 3800}ms`;
+}
+
+/** Horizontal tangents at both ends, with round outer tips instead of cut edges. */
+function ribbon(l: Link, x: number[]) {
+  const a = x[l.from], b = x[l.from + 1], r = l.width / 2;
+  const reach = (b - a) * 0.44;
+  const start = l.from ? 0 : Math.min(5, r);
+  const end = l.from ? Math.min(5, r) : 0;
+  const edge = (x0: number, y0: number, x1: number, y1: number, bend: number) =>
+    `C${px(x0 + bend)},${px(y0)} ${px(x1 - bend)},${px(y1)} ${px(x1)},${px(y1)}`;
+  const tip = (cx: number, cy: number, dx: number, dy: number) =>
+    `C${px(cx + dx * 4 / 3)},${px(cy - dy)} ${px(cx + dx * 4 / 3)},${px(cy + dy)} ${px(cx)},${px(cy + dy)}`;
+  return `M${px(a)},${px(l.y0 - r)}` + edge(a, l.y0 - r, b, l.y1 - r, reach)
+    + tip(b, l.y1, end, r) + edge(b, l.y1 + r, a, l.y0 + r, -reach) + tip(a, l.y0, -start, -r) + 'Z';
+}
 
 /** Programs, policies and exits, joined by what flows between them right now. */
 export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPick }: {
@@ -100,17 +126,15 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
 }) {
   const [ref, { w, h }] = useSize<HTMLDivElement>();
   const [hot, setHot] = useState<{ column: number; key: string } | null>(null);
-  const { columns, links } = useMemo(() => flowLayout(model, h), [model, h]);
+  const { columns, bundles } = useMemo(() => flowLayout(model, h), [model, h]);
   const exits = useMemo(() => exitLabels(model.exits, label), [model.exits, label]);
   const lit = hot ? model.paths.filter((p) => p.keys[hot.column] === hot.key) : [];
   const picked = lit.length > 0;
   const seen: readonly FlowPath[] = picked ? lit : model.paths;
 
   const id = useId().replace(/\W/g, '');
-  // Names may hold anything; a gradient is found by the row of its policy.
-  const paint = (from: number, policy: string) => `${id}-${from}-${model.slots[1].indexOf(policy)}`;
   const side = Math.min(204, Math.max(156, Math.floor(w * 0.235)));
-  // Keep room for a node name and its rate without encroaching on the policy pill.
+  // Keep room for a node name and its rate without encroaching on the policy name.
   const exitWidth = Math.min(276, Math.floor(w * 0.30));
   const x = [side + 10, (w + side - exitWidth) / 2, w - exitWidth - 10];
   const hue = (policy: string) =>
@@ -134,37 +158,50 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
     <div className="streams" ref={ref} onMouseLeave={() => setHot(null)}>
       {w > 0 && h > 0 && (
         <svg width={w} height={h} aria-hidden="true">
-          <defs>
-            {[...new Set(links.map((l) => (l.from ? l.a : l.b)))].flatMap((policy) => [0, 1].map((from) => (
-              // Densest at the policy, thinning out towards both ends.
-              <linearGradient key={from + policy} id={paint(from, policy)} gradientUnits="userSpaceOnUse" x1={x[from]} x2={x[from + 1]} y1="0" y2="0">
-                <stop offset="0" stopColor={hue(policy)} stopOpacity={from ? 0.38 : 0.14} />
-                <stop offset="1" stopColor={hue(policy)} stopOpacity={from ? 0.14 : 0.38} />
-              </linearGradient>
-            )))}
-          </defs>
-          {links.map((l) => {
-            const policy = l.from ? l.a : l.b;
-            const [x0, x1, half] = [x[l.from], x[l.from + 1], l.width / 2];
-            const on = !picked || lit.some((p) => p.keys[l.from] === l.a && p.keys[l.from + 1] === l.b);
+          {bundles.map(({ policy, links, delay }) => {
+            const index = model.slots[1].indexOf(policy);
+            const base = `${id}-p${index}`;
+            // The same fixed phase runs through both halves, even when their widths change.
+            const span = x[2] - x[0];
+            const sweep = span * 0.4;
             return (
-              <g key={l.id} className={on ? undefined : 'is-dim'} style={{ color: hue(policy) }}>
-                <path
-                  className="stream-band"
-                  fill={`url(#${paint(l.from, policy)})`}
-                  d={`M${px(x0)},${px(l.y0 - half)}${curve(x0, l.y0 - half, x1, l.y1 - half)}L${px(x1)},${px(l.y1 + half)}${curve(x1, l.y1 + half, x0, l.y0 + half)}Z`}
-                />
-                <path
-                  className="stream-cap"
-                  d={`M${px(l.from ? x1 + 2 : x0 - 2)},${px((l.from ? l.y1 : l.y0) - Math.max(0.1, half - 2))}v${px(Math.max(0.2, l.width - 4))}`}
-                />
+              <g key={policy} style={{ color: hue(policy) }}>
+                <defs>
+                  <linearGradient id={base} gradientUnits="userSpaceOnUse" x1={x[0]} x2={x[2]} y1="0" y2="0">
+                    <stop offset="0" stopColor="currentColor" stopOpacity="0.38" />
+                    <stop offset="0.26" stopColor="currentColor" stopOpacity="0.29" />
+                    <stop offset="0.44" stopColor="currentColor" stopOpacity="0.085" />
+                    <stop offset="0.50" stopColor="currentColor" stopOpacity="0.055" />
+                    <stop offset="0.56" stopColor="currentColor" stopOpacity="0.085" />
+                    <stop offset="0.74" stopColor="currentColor" stopOpacity="0.29" />
+                    <stop offset="1" stopColor="currentColor" stopOpacity="0.38" />
+                  </linearGradient>
+                  {moving && (
+                    <>
+                      <linearGradient id={`${base}-light`}>
+                        <stop offset="0" stopColor="currentColor" stopOpacity="0" />
+                        <stop offset="0.35" stopColor="currentColor" stopOpacity="0.28" />
+                        <stop offset="0.66" stopColor="currentColor" stopOpacity="0.96" />
+                        <stop offset="0.82" stopColor="currentColor" stopOpacity="0.53" />
+                        <stop offset="1" stopColor="currentColor" stopOpacity="0" />
+                      </linearGradient>
+                      <mask id={`${base}-mask`} maskUnits="userSpaceOnUse" x={x[0] - 6} width={span + 12} y="0" height={h} style={{ maskType: 'alpha' }}>
+                        <use href={`#${base}-ribbons`} />
+                      </mask>
+                    </>
+                  )}
+                </defs>
+                <g id={`${base}-ribbons`}>
+                  {links.map(l => {
+                    const on = !picked || lit.some(p => p.keys[l.from] === l.a && p.keys[l.from + 1] === l.b);
+                    return <path key={l.id} className={'stream-band' + (on ? '' : ' is-dim')} fill={`url(#${base})`} d={ribbon(l, x)} />;
+                  })}
+                </g>
                 {moving && (
-                  <path
-                    className="stream-streak"
-                    pathLength={100}
-                    style={{ animationDuration: `${(5.4 - 2.6 * Math.min(1, l.share * 2)).toFixed(2)}s`, animationDelay: `${((l.y0 * 37 + l.y1 * 11) % 5).toFixed(2)}s` }}
-                    d={`M${px(x0)},${px(l.y0)}${curve(x0, l.y0, x1, l.y1)}`}
-                  />
+                  <g mask={`url(#${base}-mask)`}>
+                    <rect className="stream-streak" x={x[0] - sweep - 6} y="0" width={sweep} height={h}
+                      fill={`url(#${base}-light)`} style={{ animationDelay: delay, '--travel': `${span + sweep + 12}px` } as React.CSSProperties} />
+                  </g>
                 )}
               </g>
             );

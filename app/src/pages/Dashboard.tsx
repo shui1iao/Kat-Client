@@ -27,6 +27,7 @@ function connectionState(c: Client): { tone: 'on' | 'wait' | 'bad' | 'off'; text
   const { system_proxy: proxy, tun } = c.network ?? {};
   if (c.kernelRestarting || c.busy.has('core') || state === 'starting') return { tone: 'wait', text: '正在处理内核', connected: false };
   if (c.coreUnreachable) return { tone: 'bad', text: '内核没有响应', connected: false };
+  if (!state && c.hasHost) return { tone: 'wait', text: '正在读取内核状态', connected: false };
   if (state === 'error') return { tone: 'bad', text: '内核出错', connected: false };
   if (state !== 'running') return { tone: 'off', text: '内核已停止', connected: false };
   // The switches are unknown for now, which is not the same as off.
@@ -89,7 +90,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   const lifetime = t?.total_down == null || t.total_up == null ? null : t.total_down + t.total_up;
 
   let { tcp, udp } = s?.connections ?? {};
-  const items = running && !c.connectionError ? s?.connections.items ?? NO_ITEMS : NO_ITEMS;
+  const items = running && !c.connectionError && c.connectionSnapshot ? s?.connections.items ?? NO_ITEMS : NO_ITEMS;
   if (items.length && (tcp == null || udp == null)) {
     const counts = activeCounts(items);
     udp ??= counts.udp;
@@ -134,7 +135,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
             empty ? (
               <button type="button" className="btn primary" onClick={onSubscriptions}><Icon name="plus" size={16} />添加订阅</button>
             ) : (
-              <button type="button" className="btn primary" disabled={connecting || c.coreUnreachable || !c.network} onClick={() => void c.intercept('proxy', true)}>
+              <button type="button" className="btn primary" disabled={connecting || !s || c.coreUnreachable || !c.network} onClick={() => void c.intercept('proxy', true)}>
                 <Icon name="power" size={16} />{connecting ? '正在连接' : '连接'}
               </button>
             )
@@ -221,7 +222,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
               onPick={onConnections}
             />
           ) : (
-            <Empty>{c.coreUnreachable ? '内核没有响应' : !running ? link.text : c.connectionError ? '连接数据已过期' : !c.connectionSnapshot ? '正在读取连接…' : '有连接后，这里显示流量去向'}</Empty>
+            <Empty>{c.coreUnreachable ? '内核没有响应' : !running ? link.text : c.connectionError ? '连接数据已过期' : c.checkingConnections || !c.connectionSnapshot ? '正在读取连接…' : '有连接后，这里显示流量去向'}</Empty>
           ))}
           {usage && (
             <div className="usage">

@@ -59,7 +59,7 @@ export function Connections({
   onSelectId?: (id: number | null) => void;
 }) {
   const running = c.status?.runtime.state === 'running';
-  const live = running || c.coreUnreachable ? c.connectionSnapshot ?? null : null;
+  const live = running || c.coreUnreachable || c.checkingConnections ? c.connectionSnapshot ?? null : null;
   const error = running || live ? c.connectionError ?? '' : '';
   const readOnly = !running || !!error || c.checkingConnections;
   const [readBack, setReadBack] = useState<{ connection_instance: string; ids: number[] } | null>(null);
@@ -446,7 +446,7 @@ export function Connections({
                 if (closeShown) setConfirmation({ ...closeShown, matched: narrowed });
               }}
             >
-              {tab === 'active' && narrowed ? `关闭 ${closeShown?.ids.length ?? (sorted.length ? '—' : 0)} 个` : '关闭全部'}
+              {c.checkingConnections && live ? '刷新中…' : tab === 'active' && narrowed ? `关闭 ${closeShown?.ids.length ?? (sorted.length ? '—' : 0)} 个` : '关闭全部'}
             </button>
           }
         />
@@ -458,6 +458,7 @@ export function Connections({
           ref={tableRef}
           className="conn-table-wrap"
           role="table"
+          aria-busy={c.checkingConnections}
           aria-label={tab === 'active' ? '活跃连接' : '已关闭连接'}
           onMouseEnter={handleTableMouseEnter}
           onMouseLeave={handleTableMouseLeave}
@@ -555,7 +556,7 @@ export function Connections({
 
           {!sorted.length && (
             <Empty>
-              {c.coreUnreachable ? '内核未响应' : !running
+              {c.coreUnreachable ? '内核未响应' : c.checkingConnections && !error ? '正在读取连接…' : !running
                 ? '内核未运行'
                 : error ? '无法读取连接' : !data || (tab === 'closed' && loadingClosed) ? '正在读取连接…'
                 : narrowed

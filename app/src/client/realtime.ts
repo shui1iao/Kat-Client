@@ -7,6 +7,7 @@ export class ReadLane {
   private issued = 0;
   private settled = 0;
   private pending = 0;
+  private onSlot?: () => void;
 
   begin() { return ++this.issued; }
   accept(id: number) {
@@ -14,12 +15,22 @@ export class ReadLane {
     this.settled = id;
     return true;
   }
-  invalidate() { return this.settled = ++this.issued; }
+  invalidate() { this.onSlot = undefined; return this.settled = ++this.issued; }
 
-  async poll(task: () => Promise<unknown>) {
-    if (this.pending >= 2) return;
+  async poll(task: () => Promise<unknown>, onSlot?: () => void) {
+    if (this.pending >= 2) {
+      // A lifecycle refresh must not be lost behind two fenced reads. Coalesce
+      // that intent only; ordinary polling still drops excess work.
+      if (onSlot) this.onSlot = onSlot;
+      return;
+    }
     this.pending++;
-    try { await task(); } finally { this.pending--; }
+    try { await task(); } finally {
+      this.pending--;
+      const resume = this.onSlot;
+      this.onSlot = undefined;
+      resume?.();
+    }
   }
 }
 

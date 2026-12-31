@@ -22,12 +22,14 @@ import { ReadLane, RATE_BEAT_MS, RATE_NOTICE_MS, closedLimit, expired, mergeFine
 export { RATE_BEAT_MS };
 type Sample = SpeedSample;
 const MAIN_WINDOW_HIDDEN_EVENT = 'main-window-hidden';
+const SUSPEND_EVENT = 'kat-main-window-suspended';
 export const MAIN_WINDOW_SHOWN_EVENT = 'kat-main-window-shown';
 export function applyMainWindowHidden(hidden: unknown, root: { dataset?: DOMStringMap | Record<string, string | undefined> } | null = typeof document !== 'undefined' ? document.documentElement : null) {
   if (typeof hidden !== 'boolean' || !root?.dataset) return;
   const wasHidden = root.dataset.katWindowHidden === 'true';
   if (hidden) root.dataset.katWindowHidden = 'true';
   else delete root.dataset.katWindowHidden;
+  if (hidden && !wasHidden && typeof window !== 'undefined') window.dispatchEvent(new Event(SUSPEND_EVENT));
   // Lets the polling loop refresh at once when the window comes back.
   if (wasHidden && root.dataset.katWindowHidden !== 'true' && typeof window !== 'undefined') window.dispatchEvent(new Event(MAIN_WINDOW_SHOWN_EVENT));
 }
@@ -242,8 +244,8 @@ export function useClient(connectionsVisible = false) {
     memoryDisplay.current = next.state;
     return next.status;
   }
-  // Metadata, rate and connection reads settle independently. Only the beat
-  // consumes the two pending slots, including after a save, probe or close.
+  // Regular updates use the display beat. Publish an initial connection list
+  // immediately, without moving the rate, memory or traffic history clocks.
   const rateApplied = useRef(0), measuredAt = useRef(0);
   const rateNotice = useRef<number | undefined>(undefined);
   function cancelRateNotice() {
@@ -262,7 +264,10 @@ export function useClient(connectionsVisible = false) {
     }
   }
   const pendingRate = useRef<{ at: number; epoch: number; status: CoreStatus } | null>(null);
-  const pendingList = useRef<{ at: number; list: ConnectionsReply; full: boolean } | null>(null);
+  type ListReading = { at: number; list: ConnectionsReply; full: boolean };
+  const pendingList = useRef<ListReading | null>(null);
+  const refreshingSince = useRef<number | null>(null);
+  const statusResumeAt = useRef<number | null>(null);
   const statusSource = useRef<DocumentSource | null>(null);
   const connectionsRef = useRef<ConnectionsReply | null>(null);
   const listAt = useRef<number | null>(null), canClose = useRef(false);
@@ -270,14 +275,15 @@ export function useClient(connectionsVisible = false) {
     statusRef.current = next;
     setStatus(next);
   }
-  function staleConnections() {
+  function staleConnections(waiting = false) {
     // Keep the last snapshot for a paused/hovered table, never as live data.
     pendingList.current = null;
     lastConnections.current = null;
     listAt.current = null;
+    refreshingSince.current = null;
     canClose.current = false;
-    setCheckingConnections(false);
-    setConnectionError('连接数据已过期，刷新前无法断开连接');
+    setCheckingConnections(waiting);
+    setConnectionError(waiting ? '' : '连接数据已过期，刷新前无法断开连接');
     setConnectionSpeeds({});
   }
   function resetRates(request: number, keepSnapshot = false) {
@@ -297,14 +303,36 @@ export function useClient(connectionsVisible = false) {
   }
   function unavailable(reason: string, request: number) {
     statusAt.current = null;
+    statusResumeAt.current = null;
     coreReachable.current = false;
     memoryDisplay.current = {value:null,at:0,pid:null};
     commitStatus(null);
     resetRates(request, true);
     setStatusError(reason);
   }
+  function beginListRefresh(now: number) {
+    // An old table may still be frozen. Keep it read-only and never use it for the flow chart.
+    staleConnections(true);
+    refreshingSince.current = now;
+  }
+  function applyList(status: CoreStatus, { at, list, full }: ListReading) {
+    const sample = { at, instance: list.connection_instance, items: list.active };
+    const baseline = lastConnections.current;
+    setConnectionSpeeds(connectionRates(baseline && !expired(baseline.at, at) ? baseline : null, sample));
+    lastConnections.current = sample;
+    listAt.current = at;
+    refreshingSince.current = null;
+    connectionsRef.current = list;
+    canClose.current = true;
+    setConnectionSnapshot(list);
+    setClosedReady(full);
+    setConnectionError('');
+    setCheckingConnections(false);
+    return withConnectionSnapshot(status, list);
+  }
   function readConnections() {
     if (statusRef.current?.runtime.state !== 'running' || mainWindowHidden()) return;
+    const owner = lifetime.current;
     void listReads.current.poll(async () => {
       const request = listReads.current.begin(), life = lifetime.current, start = Date.now();
       const limit = closedLimit(showConnections.current, mainWindowHidden());
@@ -313,9 +341,18 @@ export function useClient(connectionsVisible = false) {
         if (!raw || !Object.hasOwn(raw, 'active') || (raw.active !== null && !Array.isArray(raw.active))) throw Error('CORE_REPLY_INVALID');
         const list = normalizeConnections(raw);
         const at = list.sampled_at ?? start;
-        if (expired(at, Date.now())) throw Error('CORE_TIMEOUT');
+        const now = Date.now();
+        if (expired(at, now)) throw Error('CORE_TIMEOUT');
         if (!active(life) || !listReads.current.accept(request)) return;
-        pendingList.current = { at, list, full: limit > 1 };
+        const snapshot = { at, list, full: limit > 1 };
+        const current = statusRef.current;
+        if (!lastConnections.current && current?.runtime.state === 'running' && !mainWindowHidden() &&
+            statusAt.current !== null && !expired(statusAt.current, now)) {
+          pendingList.current = null;
+          commitStatus(applyList(current, snapshot));
+          return;
+        }
+        pendingList.current = snapshot;
         // Do not use the previous instance's capability before publication.
         if (connectionsRef.current?.connection_instance !== list.connection_instance) {
           canClose.current = false;
@@ -328,6 +365,8 @@ export function useClient(connectionsVisible = false) {
         const current = statusRef.current;
         if (current) commitStatus({ ...current, connections: { active: null, items: [] } });
       }
+    }, refreshingSince.current === null ? undefined : () => {
+      if (active(owner) && refreshingSince.current !== null) readConnections();
     });
   }
   async function closeConnections(target: { connection_instance: string; ids: number[] }) {
@@ -367,6 +406,7 @@ export function useClient(connectionsVisible = false) {
     const running = s.runtime.state === 'running';
     if (statusReads.current.accept(request)) {
       statusAt.current = at;
+      statusResumeAt.current = null;
       statusSource.current = source;
       const reconnected = !coreReachable.current;
       coreReachable.current = true;
@@ -376,7 +416,7 @@ export function useClient(connectionsVisible = false) {
         (s.runtime.uptime_ms != null && previous.runtime.uptime_ms != null && s.runtime.uptime_ms < previous.runtime.uptime_ms));
       if (fresh || previous?.runtime.state !== s.runtime.state) {
         resetRates(request, reconnected && running && !!connectionsRef.current);
-        if (running) listAt.current = at;
+        if (running) beginListRefresh(at);
       }
       const held = fresh ? null : previous;
       if (fresh) memoryDisplay.current = { value: null, at: 0, pid: null };
@@ -427,7 +467,8 @@ export function useClient(connectionsVisible = false) {
     }
   }
   function checkFreshness(now: number) {
-    if (statusAt.current !== null && expired(statusAt.current, now)) {
+    if ((statusAt.current !== null && expired(statusAt.current, now)) ||
+        (statusResumeAt.current !== null && expired(statusResumeAt.current, now))) {
       unavailable('运行数据已过期，正在重试', rateApplied.current);
     }
     if (networkAt.current !== null && expired(networkAt.current, now)) {
@@ -469,20 +510,9 @@ export function useClient(connectionsVisible = false) {
       }
     }
     if (snapshot && !expired(snapshot.at, now)) {
-      const { list, at, full } = snapshot;
-      const sample = { at, instance: list.connection_instance, items: list.active };
-      const baseline = lastConnections.current;
-      setConnectionSpeeds(connectionRates(baseline && !expired(baseline.at, at) ? baseline : null, sample));
-      lastConnections.current = sample;
-      listAt.current = at;
-      connectionsRef.current = list;
-      canClose.current = true;
-      setConnectionSnapshot(list);
-      setClosedReady(full);
-      setConnectionError('');
-      setCheckingConnections(false);
-      next = withConnectionSnapshot(next, list);
-    } else if (listAt.current !== null && expired(listAt.current, now)) {
+      next = applyList(next, snapshot);
+    } else if ((listAt.current !== null && expired(listAt.current, now)) ||
+               (refreshingSince.current !== null && expired(refreshingSince.current, now))) {
       staleConnections();
       next = { ...next, connections: { active: null, items: [] } };
     }
@@ -599,9 +629,11 @@ export function useClient(connectionsVisible = false) {
     };
     scheduleBurst();
     let lastPoll = 0;
+    let resumePending = true;
     const poll = (force = false) => {
       if (!live) return;
       const hidden = mainWindowHidden();
+      if (hidden) resumePending = true;
       if (!force && hidden && Date.now() - lastPoll < HIDDEN_POLL_MS) return;
       lastPoll = Date.now();
       void networkReads.current.poll(refreshNetwork).catch(() => {});
@@ -610,7 +642,9 @@ export function useClient(connectionsVisible = false) {
         if (!live || !coreReachable.current) return;
         if (doc.uncertain) void reconcileAccepted().catch(() => { /* retry on next poll */ });
         else if (doc.saved === null && !jobs.current.has('connect')) void connect();
-      }).catch(() => { /* status owns failure projection */ });
+      }, force ? () => {
+        if (live && !mainWindowHidden() && statusResumeAt.current !== null) poll(true);
+      } : undefined).catch(() => { /* status owns failure projection */ });
       readConnections();
       if (force || (!hidden && lastPoll - lastSpeedSync.current >= 30000)) void refreshSpeedHistory(force);
     };
@@ -633,8 +667,19 @@ export function useClient(connectionsVisible = false) {
     };
     const id = setInterval(beat, RATE_BEAT_MS);
     const shown = () => {
-      if (mainWindowHidden()) return;
+      // Tray and document notifications can describe the same wake. Only the
+      // first visible edge may invalidate the previous generation of reads.
+      if (mainWindowHidden()) { resumePending = true; return; }
+      if (!resumePending) return;
+      resumePending = false;
       const now = Date.now();
+      if (statusAt.current !== null && expired(statusAt.current, now)) {
+        // A long-hidden window has no fresh authority. Wait for the forced
+        // status read before declaring an outage, with the normal expiry bound.
+        unavailable('', statusReads.current.invalidate());
+        statusResumeAt.current = now;
+        beginListRefresh(now);
+      }
       checkFreshness(now);
       // Expire pre-hide reads (including in-flight replies) without discarding traffic.
       memoryEpoch.current++;
@@ -648,14 +693,17 @@ export function useClient(connectionsVisible = false) {
           current = { ...current, runtime: { ...current.runtime, memory_bytes: null },
             traffic: { ...current.traffic, rate_sample: null, down_rate: null, up_rate: null } };
         }
-        if (listAt.current !== null && expired(listAt.current, now)) {
-          staleConnections();
+        if (listAt.current === null || expired(listAt.current, now)) {
+          // Fence pre-hide replies before the forced read. No old instance may be closed on wake.
+          listReads.current.invalidate();
+          beginListRefresh(now);
           current = { ...current, connections: { active: null, items: [] } };
         }
         commitStatus(current);
       }
       poll(true);
     };
+    window.addEventListener(SUSPEND_EVENT, shown);
     window.addEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
     document.addEventListener('visibilitychange', shown);
     return () => {
@@ -663,6 +711,7 @@ export function useClient(connectionsVisible = false) {
       window.clearTimeout(burstTimer); window.clearTimeout(nextRead); clearInterval(id);
       cancelRateNotice();
       pendingRate.current = null; pendingList.current = null; pendingHistory.current = null;
+      window.removeEventListener(SUSPEND_EVENT, shown);
       window.removeEventListener(MAIN_WINDOW_SHOWN_EVENT, shown);
       document.removeEventListener('visibilitychange', shown);
     };

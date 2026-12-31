@@ -145,12 +145,6 @@
   background: color-mix(in srgb, var(--bad-solid) 82%, #000000 18%);
 }
 
-.btn.ghost {
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-2);
-}
-
 /* Pressed toggles keep their selection tint under the pointer (same as menu items). */
 .check-chip.on:hover:not(.is-disabled) {
   background-color: var(--chip-hover);
@@ -826,14 +820,20 @@ textarea.inp {
 }
 
 /* ---------- Modals & Forms ---------- */
-/* Floating surfaces do not inherit the blue tint of the main workspace. */
-:where(.modal, .kat-pop, .rule-judge-pop) {
-  --chip: var(--surface-field);
-  --card-2: var(--surface-field);
-  --chip-hover: var(--surface-hover);
-  --hover: var(--surface-hover);
-  --ctl-hover: var(--surface-hover);
-  --line: var(--surface-line);
+/* Light fields on the existing dialog ground. Keep focus and validation rings intact. */
+:root[data-theme="light"] :where(.modal, .rule-judge-pop, .menu-pop) {
+  --chip: rgba(255, 255, 255, 0.85);
+  --chip-hover: #fff;
+  --card-2: rgba(255, 255, 255, 0.64);
+}
+:root[data-theme="light"] :where(.modal, .rule-judge-pop, .menu-pop) .seg {
+  background-color: var(--track);
+}
+@media (forced-colors: none) {
+  :root[data-theme="light"] :where(.modal, .rule-judge-pop, .menu-pop) :where(.inp, .search, .pe-details, .pe-members, .btn:not(.primary, .danger, .is-on)):where(:not(:focus-visible, :focus-within, [aria-invalid="true"])) {
+    outline: 1px solid rgba(38, 66, 112, 0.085);
+    outline-offset: -1px;
+  }
 }
 
 .modal-mask {
@@ -866,7 +866,7 @@ textarea.inp {
 .modal {
   width: min(var(--w-modal), calc(100vw - 48px));
   max-height: calc(100vh - 48px);
-  background: var(--modal-bg);
+  background: var(--floating-bg);
   backdrop-filter: var(--blur-modal);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-modal);
@@ -1230,7 +1230,7 @@ input[type="checkbox"]:disabled {
   z-index: 1200;
   padding: 5px;
   border-radius: var(--r-card);
-  background: var(--pop);
+  background: var(--floating-bg);
   backdrop-filter: var(--blur-pop);
   box-shadow: var(--shadow-pop);
   overflow-y: auto;

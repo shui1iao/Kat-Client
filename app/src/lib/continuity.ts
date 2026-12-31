@@ -12,6 +12,8 @@ const LIST = '.node-table-scroll,.rule-table-scroll,.live-rules-body,.res-list,.
 const ROW = '.row,.conn-entry,.conn-proc-bucket,.conn-log-entry,.kernel-log-row,.safe-log,.unlock-row,.exit-row';
 const SCROLL = `${LIST},.subs-strip,.rank-list`;
 
+let snapshotId = 0;
+
 /** Preserve the view, not the data behind it. Only walk paths to scroll containers;
  * for offscreen rows keep their height, not their icons, controls or detail trees. */
 function copyOf(el: HTMLElement): HTMLElement {
@@ -55,7 +57,38 @@ function copyOf(el: HTMLElement): HTMLElement {
     return copy;
   };
   const copy = copyTree(el) as HTMLElement;
-  for (const attr of ['id', 'role', 'aria-label', 'data-group', 'data-member', 'data-action', 'autofocus']) {
+  // The live chart is unmounted during a pan. Keep the outgoing bands and
+  // masks self-contained, with no duplicate IDs when the user switches back.
+  const svgIds = new Map<string, string>();
+  for (const node of copy.querySelectorAll('[id]')) {
+    if (node.closest('.streams svg')) {
+      const id = `kat-flow-copy-${++snapshotId}`;
+      svgIds.set(node.id, id);
+      node.id = id;
+    } else node.removeAttribute('id');
+  }
+  if (svgIds.size) {
+    // Clones start CSS animations from zero. Carry the outgoing sweep forward
+    // from its current phase without adding an animation loop or a layout read.
+    const source = el.querySelectorAll<SVGElement>('.streams .stream-streak');
+    copy.querySelectorAll<SVGElement>('.streams .stream-streak').forEach((node, index) => {
+      const anim = source[index]?.getAnimations().find(a => a instanceof CSSAnimation && a.animationName === 'kat-flow');
+      const t = anim?.currentTime;
+      if (typeof t === 'number' && anim?.effect) {
+        node.style.animationDelay = `${(anim.effect.getTiming().delay ?? 0) - t}ms`;
+      }
+    });
+    for (const node of copy.querySelectorAll('.streams svg :is([fill], [mask], use)')) {
+      for (const attr of ['fill', 'mask', 'href']) {
+        const value = node.getAttribute(attr);
+        if (!value) continue;
+        const ref = attr === 'href' ? value.slice(1) : value.slice(5, -1);
+        const id = svgIds.get(ref);
+        if (id) node.setAttribute(attr, attr === 'href' ? `#${id}` : `url(#${id})`);
+      }
+    }
+  }
+  for (const attr of ['role', 'aria-label', 'data-group', 'data-member', 'data-action', 'autofocus']) {
     copy.querySelectorAll(`[${attr}]`).forEach(n => n.removeAttribute(attr));
   }
   copy.setAttribute('aria-hidden', 'true');
