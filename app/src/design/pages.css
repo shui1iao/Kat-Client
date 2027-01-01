@@ -846,13 +846,21 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--tile-min, 166px), 100%), 1fr));
+  /* Keep a numbered name and protocol beside a three-digit latency. */
+  --tile-min: 224px;
+  grid-template-columns: repeat(auto-fill, minmax(min(var(--tile-min), 100%), 1fr));
   grid-auto-rows: 56px;
   gap: 12px;
   padding: 2px 14px 14px;
 }
 
-.member-grid[data-weighted] { --tile-min: 236px; }
+/* Route labels include an arrow and flag; weighted readings need a wider last column. */
+.member-grid:has(> [data-subgroup]) { --tile-min: 244px; }
+.member-grid[data-weighted] { --tile-min: 280px; }
+.member-grid[data-weighted]:has(> [data-subgroup]) { --tile-min: 304px; }
+/* A nested Smart member shows both usage and the exit on its second line. */
+.member-grid:has(> [data-subgroup] .smart-usage) { --tile-min: 300px; }
+.member-grid[data-weighted]:has(> [data-subgroup] .smart-usage) { --tile-min: 360px; }
 .member-grid[data-weighted] .nt-test { max-width: 120px; }
 .member-grid[data-weighted] .nt-test > span { overflow: hidden; text-overflow: ellipsis; }
 
@@ -903,15 +911,11 @@
   box-shadow: none;
 }
 
-/* Give the name both text columns. Even a three-digit latency cannot hide the node number. */
-.member .row-t { grid-column: 2 / -1; padding-right: 5px; transition: color var(--t-fast) var(--ease); }
-.member .row-s { font-size: var(--fs-micro); }
-.member .nt-test { height: 24px; min-width: 32px; padding-inline: 0 6px; }
+/* Keep the latency centered on the whole tile, like the icon, even for nested groups. */
+.member .row-t { grid-area: 1 / 2; transition: color var(--t-fast) var(--ease); }
+.member .row-s { grid-area: 2 / 2; font-size: var(--fs-micro); }
+.member .nt-test { grid-area: 1 / 3 / 3 / 4; height: 24px; min-width: 32px; padding-inline: 0 6px; }
 .member .nt-test .metric-value { font-size: var(--fs-micro); }
-/* In a nested group, the second line is a route rather than a short protocol. */
-.member[data-subgroup] .row-t { grid-area: 1 / 2; padding-right: 0; }
-.member[data-subgroup] .row-s { grid-area: 2 / 2 / 3 / -1; padding-right: 5px; }
-.member[data-subgroup] .nt-test { grid-area: 1 / 3; }
 .member.on .row-t { color: var(--accent-text); }
 
 

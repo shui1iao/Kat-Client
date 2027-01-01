@@ -1,19 +1,19 @@
 {
-  "candidate": "v0.3.29-windows-core-v0.8.55",
-  "app_version": "0.3.29",
+  "candidate": "v0.3.30-windows-core-v0.8.55",
+  "app_version": "0.3.30",
   "windows_clientcore_version": "0.8.55",
-  "sequence": 1798733340,
-  "client_sequence": 1798733340,
+  "sequence": 1798773360,
+  "client_sequence": 1798773360,
   "core_sequence": 1798724180,
   "core_source_fingerprint": "72aa6eda217d206fe01ae28fb73121633645b8abbdbac7069c3f288b976477ae",
   "core_build_commit": "72aa6eda217d206fe01ae28fb73121633645b8ab",
   "core_build_commit_kind": "exact core source fingerprint first40, not a Git commit",
   "executables": {
-    "kat-desktop.exe": "c5b52d935f6c6e55270289ddb1b7442184b3893b50350d16b66dd31c92cff3f1",
-    "kat-elevate-helper.exe": "81b1df62dbbe528dc8ce03805954009d82a4fa0e3afe9df726c9a91d6274483c",
-    "kat-install-helper.exe": "84430514787a73189ca2a2dfb9c2cd1df8028994514e7dd6b2942de3a58ad548",
-    "kat-network-service.exe": "c61d032f074f5d4cbbf96704e597d2740c396ac700787bd135455656a8d849c8",
-    "kat-proxy-watchdog.exe": "cc53e01a948d0ff15a8992106a1d28eee8a338fe24946dcc28f893c9c1e541f2",
+    "kat-desktop.exe": "906052657ce89f8aaf567dcef8352064a0b47999e25d7ccc9c4a1c4aefa0d120",
+    "kat-elevate-helper.exe": "0f5c4b558a1c929b0bedc363e95ed9f4e1393b579c7a4408f0eeeb126724f481",
+    "kat-install-helper.exe": "9941970a95ec1c88b1596a11a05e0b784d016ca08dd18a37e470badba57bb88b",
+    "kat-network-service.exe": "888a502fcd55e93b99b5aba65a014d5f7288fd3d0f617e999c2f5c937e192115",
+    "kat-proxy-watchdog.exe": "dc1f240565ebed4345c012ed3b83dfd39773deeae3caa437832f9673f613c853",
     "kat-client-core.exe": "7a2dab0ef022f9ba3b4207c83d45a96bcf07e51d5206edd0e7f72b9b0faa6221"
   },
   "executable_sizes": {
@@ -26,14 +26,14 @@
   },
   "uninstaller": {
     "bytes": 162420,
-    "sha256": "07519ce07e9b83cbfd56f5ca18920a3bea8fc3db934e9d22fa76ac5537b160e1"
+    "sha256": "c6853ad962a69d2a0b748f181482b1134013318753aa4907dc363898ada99df3"
   },
   "signature_key_id": "0afa646ee76f17d8",
-  "source_manifest_sha256": "4c1f71de274a3a7a1f43bbd2325669d28d1b98e580ba4c6a87f8c83137328c09",
+  "source_manifest_sha256": "9dddf2beb474bdaf33cd7a39f264d967e66ab7a80b9e94925cec140eb7b5f506",
   "source_manifest_members": 1937,
-  "package_auth_sha256": "5ac95c6d0dfc5c5a5c36199b41757a6387a61498746a25d3a5791ddc9477ff22",
-  "package_auth_signature_sha256": "fd54d4c673969ad2ab174d7d03df4fdf3305335b740e9325232a1047c8d589c9",
-  "setup_auth_sha256": "2a98e2dbaca511cc57ec596a9ce7902fe5cc05aa195741f8b1ebc858b9d80a19",
-  "setup_auth_signature_sha256": "bf018f7e1b6d6809bb470c548366856b19d9b0aa77d498c7ce677eaef70a28ff",
+  "package_auth_sha256": "38bd3f8f7cfb9c65fbda5a763993e7c1a37a6a923a03fa8f76a496d76f749f25",
+  "package_auth_signature_sha256": "29bc5c95ea89aa642bbedf90fb34f6fbaab2cc8deb882a7f58c051a867ab600d",
+  "setup_auth_sha256": "e1312c14a3ee5fc061ffa2f485ec88313a3167ce57d6da874f635d5266a09de7",
+  "setup_auth_signature_sha256": "240dc0ba5b02c2043b22af968ea9f99f94389627387e7ed4792eeea79fe6e3dc",
   "setup_verifier_gate": "passed (schema1 + schema2, 22 files)"
 }

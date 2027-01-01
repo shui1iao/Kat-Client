@@ -559,6 +559,49 @@ try {
     await head.press('Enter');
     await vp.waitForTimeout(380);
     assert.ok(await card.locator('.pc-reveal.open .pc-reveal-inner > *').count());
+    // Outer overflow checks miss ellipsized text. Exercise the real grid at column breaks
+    // with representative labels, without changing the live selection or the rules fixture.
+    const tileIssues = await card.locator('.member-grid').evaluate(async grid => {
+      await document.fonts.ready;
+      const issues = [];
+      const centerY = el => { const r = el.getBoundingClientRect(); return (r.top + r.bottom) / 2; };
+      const sample = grid.cloneNode(false);
+      sample.style.cssText = 'position:absolute;visibility:hidden;inset:0 auto auto 0';
+      grid.after(sample);
+      try {
+        for (const kind of ['node', 'subgroup', 'smart-subgroup']) {
+          const nested = kind !== 'node';
+          const tile = grid.querySelector(nested ? '.member[data-subgroup]' : '.member:not([data-subgroup])').cloneNode(true);
+          tile.querySelector('.row-t').textContent = nested ? 'US' : '美国 洛杉矶 01';
+          const subtitle = tile.querySelector('.row-s');
+          subtitle.textContent = nested ? '→ 🇺🇸 美国 洛杉矶 01' : 'Shadowsocks';
+          if (kind === 'smart-subgroup') {
+            const usage = document.createElement('span');
+            usage.className = 'smart-usage';
+            usage.textContent = '最常使用';
+            subtitle.prepend(usage, ' ');
+          }
+          sample.replaceChildren(tile);
+          const latency = tile.querySelector('.nt-test');
+          for (const weighted of [false, true]) {
+            sample.toggleAttribute('data-weighted', weighted);
+            latency.innerHTML = `<span><span class="metric-value">148 <span class="metric-unit">ms</span>${weighted ? ' × 1.25' : ''}</span></span>`;
+            for (const width of [564, 640, 682, 730, 760, 784, 850, 904, 964, 1100]) {
+              sample.style.width = `${width}px`;
+              const tag = `member ${width}px ${kind} weighted=${weighted}`;
+              for (const el of tile.querySelectorAll('.row-t, .row-s, .nt-test, .nt-test > span')) {
+                if (el.scrollWidth > el.clientWidth + 1) issues.push(`${tag} clipped ${el.textContent}`);
+              }
+              for (const el of [latency, tile.querySelector('.lead, .pc-icon-box')]) {
+                if (Math.abs(centerY(el) - centerY(tile)) > 0.5) issues.push(`${tag} off center: ${el.className}`);
+              }
+            }
+          }
+        }
+      } finally { sample.remove(); }
+      return issues;
+    });
+    failures.push(...tileIssues);
     await head.press('Enter');
     await vp.waitForFunction(() => document.querySelector('.pcard') && !document.querySelector('.pcard .pc-reveal-inner > *'));
     await vp.click('[data-page="connections"]');
