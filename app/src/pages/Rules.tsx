@@ -1,6 +1,7 @@
 import { metric } from '../components/metric';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../lib/toast';
+import { detachedSaveError } from '../lib/formDraft';
 import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useEntityRawToggle } from '../client/entityRawToggle';
@@ -13,7 +14,7 @@ import { GroupEditor } from './Policies';
 import { LocalChanges, LocalChangesTool } from '../components/LocalChanges';
 import { ToolPopover } from '../components/ToolPopover';
 import { subscriptionRule } from '../client/subscription';
-import { policyColor, ruleType, ruleKeys, moveItem, reorderRule, ruleKindLabel } from '../client/presentation';
+import { policyColor, ruleType, ruleKeys, reorderRule, ruleKindLabel } from '../client/presentation';
 import { KState, PolicyPill, RuleTag } from '../components/labels';
 import { BarTool, PageBar, filterClass } from '../components/PageBar';
 import { Icon } from '../components/Icon';
@@ -304,22 +305,47 @@ export function Rules({
     }
   };
 
-  const move = (i: number, dir: number) =>
-    unmoved() && void c.edit((d) => {
-      if (!d.kernel.routing?.rules) return;
-      d.kernel.routing.rules = moveItem(d.kernel.routing.rules, i, dir as -1 | 1);
+  // document.apply releases doc.saving before the save lane finishes readback.
+  const sortingLocked = c.doc.saving || c.busy.has('save') || c.doc.uncertain;
+  const sortingHint = c.doc.uncertain ? '正在重新核对配置，请稍后重试' : '正在保存，请稍后重试';
+  const move = async (from: number, to: number) => {
+    if (to < 0 || to >= rules.length || from === to) return;
+    if (!unmoved()) return void toast.note('规则刚刚有变化，请重试');
+    if (sortingLocked || c.doc.saving || c.doc.uncertain) return void toast.note(sortingHint);
+    let reported = false;
+    const ok = await c.edit((d) => {
+      if (!unmoved() || !d.kernel.routing?.rules) throw Error('规则刚刚有变化，请重试');
+      reorderRule(d.kernel.routing.rules, from, to);
+    }, e => {
+      reported = true;
+      c.reportOperationError(detachedSaveError(e));
     });
+    if (!ok && !reported) toast.note('正在保存，请稍后重试');
+  };
 
   const menu = useContextMenu(c.source);
-  const removeRule = (i: number) => void c.undoable('规则已删除', (commits) =>
-    c.edit((d) => { d.kernel.routing!.rules!.splice(i, 1); }, c.reportOperationError, commits));
+  const removeRule = (i: number) => {
+    // A move can already own the save lane while waiting for a node choice.
+    // Never enqueue an index-based deletion behind that pending move.
+    if (sortingLocked || c.doc.saving || c.doc.uncertain) return void toast.note(sortingHint);
+    if (!unmoved()) return void toast.note('规则刚刚有变化，请重试');
+    void c.undoable('规则已删除', (commits) =>
+      c.edit((d) => { d.kernel.routing!.rules!.splice(i, 1); }, c.reportOperationError, commits));
+  };
   const { types, keys, indexedRules } = useMemo(() => {
     const rTypes = rules.map(ruleType);
     const uniqTypes = [...new Set(rTypes)];
     const rKeys = ruleKeys(rules);
-    const indexed = rules.map((r, i) => ({
-      r, i, type: rTypes[i], tgt: targetOf(r), searchText: ruleSearchText(r, rTypes[i]),
-    }));
+    // Keep the focused DOM node (including a dialog's opener) with the rule
+    // actually accepted, even if apply failed and only a later get reordered it.
+    // Statistics keys omit some fields. Count full duplicates before filtering.
+    const occurrences = new Map<string, number>();
+    const indexed = rules.map((r, i) => {
+      const identity = JSON.stringify(r);
+      const occurrence = occurrences.get(identity) ?? 0;
+      occurrences.set(identity, occurrence + 1);
+      return { r, i, rowKey: `${occurrence}:${identity}`, type: rTypes[i], tgt: targetOf(r), searchText: ruleSearchText(r, rTypes[i]) };
+    });
     return { types: uniqTypes, keys: rKeys, indexedRules: indexed };
   }, [rules]);
   // A type that has left the list no longer filters it, and does not come back by itself.
@@ -341,6 +367,18 @@ export function Rules({
   visibleRef.current = visible;
   indexedRulesRef.current = indexedRules;
   const vRules = useVirtualRows(ruleScrollRef, visible.length, 44);
+  // Moving a keyed row keeps its focus but doesn't scroll the browser.
+  // Follow only the live handle; don't refocus an index or a dismissed dialog.
+  useLayoutEffect(() => {
+    const sc = ruleScrollRef.current, grip = document.activeElement;
+    if (!sc || !grip?.matches('.rule-grip') || !sc.contains(grip)) return;
+    const row = grip.closest('[data-rule]');
+    if (!row) return;
+    const bounds = sc.getBoundingClientRect(), rect = row.getBoundingClientRect();
+    const top = sc.querySelector(':scope > .flow-head')?.getBoundingClientRect().bottom ?? bounds.top;
+    if (rect.top < top) sc.scrollTop += Math.floor(rect.top - top);
+    else if (rect.bottom > bounds.bottom) sc.scrollTop += Math.ceil(rect.bottom - bounds.bottom);
+  }, [rules]);
   const dragVisIdx = dragging !== null ? visible.findIndex((item) => item.i === dragging) : -1;
   const pinnedBefore = vRules.virtual && dragVisIdx >= 0 && dragVisIdx < vRules.start ? visible[dragVisIdx] : null;
   const pinnedAfter = vRules.virtual && dragVisIdx >= vRules.end ? visible[dragVisIdx] : null;
@@ -450,7 +488,7 @@ export function Rules({
               </div>
               <div className="live-rules-body">
                 {(() => {
-                  const renderRuleRow = ({ r, i }: { r: SourceObject; i: number }) => {
+                  const renderRuleRow = ({ r, i, rowKey }: typeof indexedRules[number]) => {
                     const match = simpleMatch(r);
                     const isHit = hitRuleIdx === i;
                     const subOwn = subscriptionRule(c.source, r, i);
@@ -458,15 +496,15 @@ export function Rules({
                     return (
                       <div
                         className={'row flow-row is-cols is-rules' + (isHit ? ' on' : '')}
-                        key={i}
+                        key={rowKey}
                         data-rule={i}
                         onContextMenu={menu.on(String(i), `第 ${i + 1} 条规则`, () => (
                             <>
                               <MenuItem icon="edit" disabled={c.doc.saving} onClick={() => setDraft({ index: i, value: r })}>编辑</MenuItem>
-                              <MenuItem icon="chevUp" disabled={c.doc.saving || i === 0} onClick={() => move(i, -1)}>上移</MenuItem>
-                              <MenuItem icon="chevDown" disabled={c.doc.saving || i === rules.length - 1} onClick={() => move(i, 1)}>下移</MenuItem>
+                              <MenuItem icon="chevUp" disabled={sortingLocked || i === 0} onClick={() => void move(i, i - 1)}>上移</MenuItem>
+                              <MenuItem icon="chevDown" disabled={sortingLocked || i === rules.length - 1} onClick={() => void move(i, i + 1)}>下移</MenuItem>
                               <CopyButton variant="menu" text={match ? String(r[match]) : JSON.stringify(r)} label="复制匹配内容" />
-                              <MenuItem icon="trash" disabled={c.doc.saving} onClick={() => removeRule(i)}>删除</MenuItem>
+                              <MenuItem icon="trash" disabled={sortingLocked} onClick={() => removeRule(i)}>删除</MenuItem>
                             </>
                         ))}
                         onDragOver={(e) => {
@@ -479,10 +517,7 @@ export function Rules({
                           if (dragging !== null && isRuleDrag(e.dataTransfer)) {
                             e.preventDefault();
                             if (!unmoved()) toast.note('配置已刷新，请重新拖动');
-                            else if (!c.doc.saving && dragging !== i) {
-                              const from = dragging;
-                              void c.edit((d) => reorderRule(d.kernel.routing?.rules ?? [], from, i));
-                            }
+                            else void move(dragging, i);
                             setDragging(null);
                           }
                         }}
@@ -493,18 +528,21 @@ export function Rules({
                             role="button"
                             tabIndex={0}
                             aria-label={`调整第 ${i + 1} 条规则的顺序`}
-                            draggable={!c.doc.saving}
-                            {...tip('拖动排序，或按 ↑ ↓ 移动')}
+                            draggable={!sortingLocked}
+                            aria-disabled={sortingLocked}
+                            {...tip(sortingLocked ? sortingHint : '拖动排序，或按 ↑ ↓ 移动')}
                             onKeyDown={(e) => {
                               const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
                               if (!dir) return;
                               e.preventDefault();
-                              const next = i + dir;
-                              if (c.doc.saving || !unmoved() || next < 0 || next >= rules.length) return;
-                              move(i, dir);
-                              ruleScrollRef.current?.querySelector<HTMLElement>(`[data-rule="${next}"] .rule-grip`)?.focus();
+                              void move(i, i + dir);
                             }}
                             onDragStart={(e) => {
+                              if (sortingLocked || c.doc.saving || c.doc.uncertain) {
+                                e.preventDefault();
+                                toast.note(sortingHint);
+                                return;
+                              }
                               setDragging(i);
                               e.dataTransfer.effectAllowed = 'move';
                               e.dataTransfer.setData('application/x-kat-rule', String(i));
@@ -531,7 +569,7 @@ export function Rules({
                             icon="trash"
                             label="删除规则"
                             danger
-                            disabled={c.doc.saving}
+                            disabled={sortingLocked}
                             onClick={() => removeRule(i)}
                           />
                         </div>

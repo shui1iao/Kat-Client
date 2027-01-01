@@ -1,6 +1,6 @@
 import { Icon } from './Icon';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useFormDraft } from '../lib/formDraft';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { detachedSaveError, useFormDraft, useFormError } from '../lib/formDraft';
 import { Card, SettingRow, CopyButton, Empty, MoveButtons, Select, SettingSwitch, StableText, IconButton } from './ui';
 import { LocalError } from './Editors';
 import {
@@ -72,12 +72,34 @@ export function NetworkSettings({
   );
 }
 
+// Keep errors inline only while the submitted input is still on screen. An
+// older receipt belongs to the operation, not to a new edit or a remounted form.
+function useNetworkSaveError(c: Client, action: string) {
+  const [error, setError] = useFormError(c.doc);
+  const revision = useRef(0);
+  useLayoutEffect(() => () => { revision.current++; }, []);
+  const clear = () => { revision.current++; setError(''); };
+  const begin = () => {
+    clear();
+    const submitted = revision.current;
+    return (e: unknown) => {
+      if (revision.current === submitted && c.doc.source === c.source) setError(errorText(e));
+      else c.reportOperationError(`上次${action}：${detachedSaveError(e)}`);
+    };
+  };
+  return { error, clear, begin };
+}
+
+const customFields = ['servers', 'respect_rules'] as const;
+
 function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
   const accepted = useMemo(() => networkDraft(c.source!), [c.source]);
-  const draft = useFormDraft(accepted, c.doc.formDrafts, section);
+  const inactive = section === 'dns' && accepted.dns_mode !== 'custom' ? customFields : undefined;
+  const draft = useFormDraft(accepted, c.doc.formDrafts, section, inactive);
   const saving = c.doc.saving || c.busy.has('save');
-  const { value, changed, set } = draft;
-  const [error, setError] = useState('');
+  const { value, changed } = draft;
+  const { error, clear, begin } = useNetworkSaveError(c, section === 'dns' ? '保存 DNS' : '保存网络参数');
+  const set: typeof draft.set = (key, next) => { clear(); draft.set(key, next); };
   const [lanIps, setLanIps] = useState<string[]>([]);
   const [lanLoading, setLanLoading] = useState(false);
 
@@ -105,12 +127,16 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
     };
   }, [section, value.allow_lan, c.hasHost]);
 
+  // Another page may have switched to system DNS while this form was away.
+  // Only an explicit local mode change may discard custom-only edits on save.
+  const hiddenCustom = value.dns_mode !== 'custom' && inactive?.some(key => changed.has(key));
   const save = async () => {
-    setError('');
+    if (hiddenCustom) return;
+    const onError = begin();
     try {
-      await draft.save((val, ch) => c.edit((d) => patchNetwork(d, val, ch), (e) => setError(errorText(e))));
+      await draft.save((val, ch) => c.edit((d) => patchNetwork(d, val, ch), onError));
     } catch (e) {
-      setError(errorText(e));
+      onError(e);
     }
   };
   const move = (i: number, dir: -1 | 1) => {
@@ -298,6 +324,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
         </>
       )}
 
+      {hiddenCustom && <LocalError text="自定义 DNS 有未保存的更改，请选择自定义 DNS 或取消更改" raw />}
       <LocalError text={dnsCacheError(value) || error} />
       {c.doc.dirty && <LocalError text="配置草稿尚未保存" raw />}
 
@@ -308,12 +335,12 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
           disabled={!changed.size || saving}
           onClick={() => {
             draft.reset();
-            setError('');
+            clear();
           }}
         >
           取消更改
         </button>
-        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty}>
+        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty || hiddenCustom}>
           <StableText
             current={changed.size && saving ? '保存中…' : section === 'dns' ? '保存 DNS' : '保存网络参数'}
             items={section === 'dns' ? ['保存 DNS', '保存中…'] : ['保存网络参数', '保存中…']}
@@ -341,7 +368,7 @@ function TunExcludeForm({ c }: { c: Client }) {
   const saving = c.doc.saving || c.busy.has('save');
   const { value, changed, set } = draft;
   const dirty = changed.size > 0;
-  const [error, setError] = useState('');
+  const { error, clear, begin } = useNetworkSaveError(c, '保存排除网段');
   const parsed = useMemo(() => parseTunExcludeCidrs(value.text), [value.text]);
   // Only the fixed local validation message can bypass host error filtering.
   const validation = parsed.error.split('：', 1)[0];
@@ -351,12 +378,12 @@ function TunExcludeForm({ c }: { c: Client }) {
       className="set-form bypass-settings"
       onSubmit={async (e) => {
         e.preventDefault();
-        setError('');
         if (parsed.error) return;
+        const onError = begin();
         try {
-          await draft.save((val) => c.edit((d) => patchTunExcludeCidrs(d, val.text), (err) => setError(errorText(err))));
+          await draft.save((val) => c.edit((d) => patchTunExcludeCidrs(d, val.text), onError));
         } catch (err) {
-          setError(errorText(err));
+          onError(err);
         }
       }}
     >
@@ -376,7 +403,7 @@ function TunExcludeForm({ c }: { c: Client }) {
           value={value.text}
           onChange={(e) => {
             set('text', e.target.value);
-            if (error) setError('');
+            clear();
           }}
         />
       </div>
@@ -391,7 +418,7 @@ function TunExcludeForm({ c }: { c: Client }) {
           disabled={!dirty || saving}
           onClick={() => {
             draft.reset();
-            setError('');
+            clear();
           }}
         >
           取消更改

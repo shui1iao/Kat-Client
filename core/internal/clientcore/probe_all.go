@@ -11,10 +11,31 @@ import (
 )
 
 type probeOutcome struct {
-	ID     string `json:"id"`
-	Failed int    `json:"failed"`
-	Error  string `json:"error,omitempty"`
+	ID               string   `json:"id"`
+	Failed           int      `json:"failed"`
+	Error            string   `json:"error,omitempty"`
+	Interrupted      int      `json:"interrupted,omitempty"`
+	InterruptedNames []string `json:"interrupted_names,omitempty"`
 }
+
+func summarizeProbeRound(id string, results []kernel.ProbeResult) probeOutcome {
+	outcome := probeOutcome{ID: id, InterruptedNames: []string{}}
+	for _, r := range results {
+		if r.ErrorCode != "" || r.Error != "" || r.ProbeMS == nil {
+			outcome.Failed++
+		}
+		// A target timeout is a measurement; interrupted attempts leave the
+		// previous reading in place. Bound the examples carried on every status.
+		if !isTargetProbe(r) {
+			outcome.Interrupted++
+			if len(outcome.InterruptedNames) < 3 {
+				outcome.InterruptedNames = append(outcome.InterruptedNames, r.Name)
+			}
+		}
+	}
+	return outcome
+}
+
 type probeRound struct {
 	id          string
 	ctx         context.Context
@@ -146,12 +167,7 @@ func (h *Host) startProbeBatch(ctx context.Context, groupName, overrideURL strin
 		} else {
 			results, err = s.ProbeNodesWithPolicy(roundCtx, names, url, policy, workers, budget, progress)
 		}
-		outcome := probeOutcome{ID: round.id}
-		for _, r := range results {
-			if r.ErrorCode != "" || r.Error != "" || r.ProbeMS == nil {
-				outcome.Failed++
-			}
-		}
+		outcome := summarizeProbeRound(round.id, results)
 		if roundCtx.Err() != nil {
 			outcome.Error = "测速已取消"
 		} else if err != nil {

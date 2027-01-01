@@ -53,9 +53,28 @@ export function releaseReview(review: SubscriptionReview) {
   return issued?.token;
 }
 
+// ID-less preview reuses a matching URL in the core. Adding must not turn
+// into an edit with the new form's default interval and download mode.
+const duplicateLink = '此链接已添加，请编辑已有订阅';
+function hasSubscription(source: DocumentSource | null, field: 'url' | 'id', value: string) {
+  // Go matches JSON field names case-insensitively. Keep the values exact:
+  // changing case in a path, token or subscription ID can change its identity.
+  return Object.entries(source ?? {}).some(([key, list]) =>
+    key.toLowerCase() === 'subscriptions' && Array.isArray(list) && list.some(s =>
+      s && Object.entries(s).some(([name, v]) => name.toLowerCase() === field && v === value)));
+}
+export function duplicateSubscription(source: DocumentSource | null, url: unknown) {
+  const link = typeof url === 'string' ? url.trim() : '';
+  if (link && hasSubscription(source, 'url', link)) return duplicateLink;
+}
+
 export async function backgroundSubscription(doc: DocumentSession, api: SubscriptionTransport,
   params: Record<string, unknown>, approved?: SubscriptionReview) {
   const request = Object.freeze(structuredClone(params));
+  // Only a refresh of an existing remote profile depends on it still being
+  // remote. Explicit imports, edits and approved reviews have their own inputs.
+  const refresh = !approved && request.id && request.url === undefined && request.text === undefined &&
+    doc.source?.subscriptions?.some(s => s.id === request.id && s.url);
   const issued = approved && reviews.get(approved);
   const token = approved && releaseReview(approved);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -67,11 +86,20 @@ export async function backgroundSubscription(doc: DocumentSession, api: Subscrip
     try {
       if (attempt === 0 && token && !authorized) await api.cancel(token).catch(() => {});
       if (doc.saved === null || doc.installing || doc.uncertain) throw new Error('请先连接并完成当前安装或配置核对');
+      // Recheck after queueing, waiting for a save or retrying a stale preview.
+      if (refresh && !source?.subscriptions?.some(s => s.id === request.id && s.url)) return {skipped: true};
+      if (!request.id) {
+        const duplicate = duplicateSubscription(doc.source, request.url);
+        if (duplicate) return {error: duplicate};
+      }
       p ??= await api.preview(request);
       if (doc.revision !== revision || doc.source !== source) {
         if (attempt === 0) continue;
         throw new Error('配置再次变化，请重新更新订阅；原配置已保留');
       }
+      // Even a no-confirmation candidate may resolve to an existing ID. Leave
+      // the token with finally rather than passing it to a review or apply.
+      if (!request.id && request.url && p.id && hasSubscription(source, 'id', p.id)) return {error: duplicateLink};
       if (p.kind === 'native') throw {code:'subscription_native_config'};
       if (p.kind && p.kind !== 'full') throw {code:'subscription_format_unsupported'};
       if (p.issues?.length) throw new Error(p.issues[0]);

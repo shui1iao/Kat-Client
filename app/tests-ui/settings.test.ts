@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDocument, editDocument } from '../src/client/document.ts';
 import { DocumentSession } from '../src/client/session.ts';
-import { formDraft } from '../src/lib/formDraft.ts';
+import { detachedSaveError, formDraft, formErrorText } from '../src/lib/formDraft.ts';
+import { errorText } from '../src/lib/errors.ts';
+import { extractCoreJSON, formatCoreJSON } from '../src/client/configProjection.ts';
 import { networkDraft, patchNetwork, updatePreferences } from '../src/client/daily.ts';
 import { probeDraft, patchProbe, displaySorted, probeTime, desktopExtras, validateBypass, durationMS } from '../src/client/settings.ts';
 const text=' {"schema_version":1,"client":{"mode":"rule","http_port":17890,"probe_url":"http://127.0.0.1/probe","future":9007199254740993},"kernel":{"dns":{"server":"system","cache_entries":0},"groups":[{"name":"g","type":"smart","members":["B","A"],"fixed":"B","priority":{"A":0.8},"use":["p"],"probe":{"url":"http://127.0.0.1/background","timeout":"4s"}}],"providers":[{"name":"p","type":"http","url":"http://127.0.0.1/sub","headers":{"X-Fixture":"test-only-secret"},"timeout":"90s","via":"direct","path":"/loopback/cache","unknown":9007199254740993}]}}\n';
@@ -74,6 +76,123 @@ test('settings remount overlays dirty fields only; reverting, saving and resetti
   probe.reset();
   assert.equal(d.hasFormDrafts, false);
 });
+
+test('system DNS defaults cannot acknowledge edits made under custom DNS while that form was away', async () => {
+  const cache = new Map<string, unknown>();
+  const custom = networkDraft(parseDocument(text.replace('"server":"system"', '"servers":["1.1.1.1"],"respect_rules":true')));
+  const system = networkDraft(parseDocument(text));
+  const dns = () => formDraft<typeof system>(cache, 'dns');
+  const first = dns();
+  first.set(custom, 'servers', []);
+  first.set(custom, 'respect_rules', false);
+  first.set(custom, 'cache_entries', '100');
+  const restored = dns();
+  const inactive = ['servers', 'respect_rules'] as const;
+  restored.reconcile({ ...system, cache_entries:'100' }, inactive);
+  assert.deepEqual([...restored.snapshot().keys()], ['servers', 'respect_rules']);
+  restored.set(system, 'dns_mode', 'custom');
+  await assert.rejects(restored.save(system, async (value, changed) => {
+    patchNetwork(parseDocument(text), value, changed);
+    return true;
+  }, inactive), /请填写 DNS 服务器/);
+  assert.deepEqual([...restored.snapshot().keys()], ['servers', 'respect_rules', 'dns_mode']);
+  restored.set(system, 'servers', ['9.9.9.9']);
+  const d = parseDocument(text);
+  await restored.save(system, async (value, changed) => {
+    patchNetwork(d, value, changed);
+    return true;
+  }, inactive);
+  assert.deepEqual(d.kernel.dns?.servers, ['9.9.9.9']);
+  assert.equal(cache.size, 0);
+});
+
+test('legacy DNS migration is a configuration draft, independent of DNS settings and scoped to the editor input', async () => {
+  const legacy = text.replace('"dns":{', '"dns":{"hosts":{},');
+  const doc = new DocumentSession({ validate: async () => ({}), apply: async text => ({ text }) });
+  doc.load({ text: legacy });
+  const settings = formDraft<{ cache: string }>(doc.formDrafts, 'dns');
+  settings.set({ cache: '0' }, 'cache', '88');
+  const servers = ' 1.1.1.1\n8.8.8.8\n';
+  const revision = doc.revision;
+  doc.setDNSMigration('custom', servers);
+  assert.ok(doc.revision > revision);
+  assert.equal(doc.dirty, true);
+  assert.equal(doc.saved, legacy);
+  assert.deepEqual(doc.dnsMigration, { choice: 'custom', servers });
+  doc.cancel();
+  assert.equal(doc.dnsMigration, null);
+  assert.equal(doc.dirty, false);
+  assert.equal(settings.read({ cache: '0' }).cache, '88');
+  doc.setDNSMigration('system', '');
+  doc.setDraft(legacy, 'json', 'another.json');
+  assert.equal(doc.dnsMigration, null);
+  doc.setDNSMigration('custom', servers);
+  const core = extractCoreJSON(legacy, 'json');
+  const changedPort = core.replace('17890', '18900');
+  doc.setCoreDraft(changedPort);
+  assert.deepEqual(doc.dnsMigration, { choice: 'custom', servers });
+  doc.setCoreDraft('{');
+  assert.equal(doc.dnsMigration, null, 'do not expose an unverified decision');
+  const logged = extractCoreJSON(editDocument(legacy, d => { d.kernel.log = { level: 'warn' }; }), 'json');
+  doc.setCoreDraft(logged);
+  assert.deepEqual(doc.dnsMigration, { choice: 'custom', servers });
+  doc.setCoreDraft(JSON.stringify(JSON.parse(logged)));
+  doc.setCoreDraft(formatCoreJSON(doc.coreDraft!));
+  assert.deepEqual(doc.dnsMigration, { choice: 'custom', servers });
+  doc.setCoreDraft(null);
+  assert.deepEqual(doc.dnsMigration, { choice: 'custom', servers });
+  doc.setCoreDraft(core.replace('"hosts": {}', '"hosts": {"a.invalid":"127.0.0.1"}'));
+  assert.equal(doc.dnsMigration, null);
+  doc.setCoreDraft(core);
+  assert.equal(doc.dnsMigration, null, 'a replaced DNS does not resurrect its choice');
+  doc.setDNSMigration('system', '');
+  doc.setCoreDraft(core.replace('"client": {', '"client": {"tun_dns":{"remote":"system"},'));
+  assert.equal(doc.dnsMigration, null);
+  doc.cancel();
+  doc.setDraft(text);
+  await doc.save();
+  assert.equal(doc.dirty, false);
+  assert.equal(doc.dnsMigration, null);
+});
+
+test('DNS binding compares numeric tokens exactly, independently of object key ordering', () => {
+  const doc = new DocumentSession({ validate: async () => ({}), apply: async text => ({ text }) });
+  doc.load({ text });
+  const core = '{"client":{},"kernel":{"dns":{"hosts":{},"future":9007199254740993}}}';
+  doc.setCoreDraft(core);
+  doc.setDNSMigration('system', '');
+  doc.setCoreDraft('{"client":{},"kernel":{"dns":{"future":9007199254740993,"hosts":{}}}}');
+  assert.deepEqual(doc.dnsMigration, { choice: 'system', servers: '' });
+  doc.setCoreDraft(core.replace('9007199254740993', '9007199254740992'));
+  assert.equal(doc.dnsMigration, null);
+});
+
+for (const code of ['CORE_MUTATION_UNCERTAIN', 'DOCUMENT_REPLY_INVALID', 'CORE_ENTRY_NOT_READY', 'EGRESS_RELOAD_LOST']) {
+  test(code + ': accept ends transient wait but preserves post-commit warning', async () => {
+    let accepted = text;
+    const doc = new DocumentSession({ validate: async () => ({}), apply: async t => {
+      accepted = t;
+      if (code === 'DOCUMENT_REPLY_INVALID') return { text: '{' };
+      throw { code };
+    } });
+    doc.load({ text });
+    const receipt = await doc.edit(d => { d.client.http_port = 18900; }).then(() => assert.fail(), e => e);
+    const notice = errorText(receipt);
+    assert.equal(doc.uncertain, true);
+    assert.match(formErrorText(notice, doc.uncertain), /重新读取|重新核对|尚未确认/);
+    assert.equal(doc.reconcileAccepted({ text: accepted }), true);
+    assert.equal(doc.source!.client.http_port, 18900);
+    const resolved = formErrorText(notice, doc.uncertain);
+    if (code === 'CORE_ENTRY_NOT_READY' || code === 'EGRESS_RELOAD_LOST') {
+      assert.match(resolved, /配置已提交/);
+      assert.match(resolved, new RegExp(code));
+      assert.equal(detachedSaveError(receipt), resolved);
+    } else assert.equal(resolved, '');
+    assert.match(detachedSaveError(receipt), new RegExp(code));
+    assert.doesNotMatch(resolved + detachedSaveError(receipt), /重新读取|重新核对|尚未确认/);
+    assert.equal(formErrorText(errorText({code:'save_failed'}), false), errorText({code:'save_failed'}));
+  });
+}
 
 test('a late receipt after remount clears only submitted fields that were not edited again', async () => {
   const cache = new Map<string, unknown>();

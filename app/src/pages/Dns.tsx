@@ -14,7 +14,7 @@ import { CopyButton, Empty, SearchInput, Segmented, Select, StableText, Swap } f
 import { KState, KTag } from '../components/labels';
 import { tip } from '../components/Tooltip';
 import { core } from '../client/ipc';
-import { parseDnsQueryInput } from '../client/dnsInput';
+import { dnsQueryFeedback, parseDnsQueryInput } from '../client/dnsInput';
 import { normalizeDNSLogs, normalizeDNSQuery } from '../client/normalize';
 import { clockStr, showDuration } from '../client/display';
 import { errorText } from '../lib/errors';
@@ -621,14 +621,15 @@ function DnsQueryPopover({
             type: a.type || inferRecordType(a.addr.trim()),
           }));
         const resolvedName = res?.name || parsed.domain;
+        const { skipped, detail } = dnsQueryFeedback(type, res.server, records.length);
         const meta = `${formatServer(res?.server)}${res?.cached ? ' · 缓存命中' : ` · ${Math.round(res?.duration_ms ?? 0)} ms`}`;
         setNotice({
           id: ++noticeSeq.current,
           tone: records.length ? 'ok' : 'empty',
           title: resolvedName,
-          meta,
+          meta: skipped ? undefined : meta,
           records,
-          detail: records.length ? undefined : '上游未返回此类型的地址',
+          detail,
           fromUrl: parsed.fromUrl,
         });
         onQueried?.();

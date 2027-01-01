@@ -53,7 +53,7 @@ export interface ResourceReadReply {
 }
 interface ProbeProgress {id?:string;done:number;total:number;names:string[]}
 interface GroupProbeProgress extends ProbeProgress {id:string}
-interface ProbeOutcome {id:string;failed:number;error?:string}
+interface ProbeOutcome {id:string;failed:number;error?:string;interrupted?:number;interrupted_names?:string[]}
 export interface MemoryReading { at: number; bytes: number | null; gap?: boolean }
 export interface CoreStatus {
   memory_recent?: MemoryReading[];

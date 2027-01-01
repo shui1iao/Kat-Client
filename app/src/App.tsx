@@ -88,7 +88,7 @@ export default function App() {
 
   const [theme, setTheme] = useTheme();
   const [motion, setMotion] = useMotion();
-  const c = useClient(page === 'connections');
+  const c = useClient(page === 'connections', page === 'overview');
   const connectionInstance = c.connectionSnapshot?.connection_instance;
   const diagnostics = useNetworkDiagnostics();
   const sidebar = useSidebar();

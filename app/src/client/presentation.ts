@@ -24,7 +24,10 @@ function sameMembers(a?: number[], b?: number[]) {
   return ids.size === a.length && b.every(id => ids.delete(id));
 }
 function comparable(p: ConnectionInfo | undefined, c: ConnectionInfo): p is ConnectionInfo {
+  // SOCKS UDP can change its route without changing the association ID.
+  // The delta straddling a change cannot be attributed to either path.
   return !!p && p.start === c.start && sameMembers(p.member_ids, c.member_ids) &&
+    p.chain?.length === c.chain?.length && (p.chain === c.chain || !!c.chain?.every((hop, i) => hop === p.chain[i])) &&
     Number.isFinite(c.up) && Number.isFinite(c.down) && Number.isFinite(p.up) && Number.isFinite(p.down) &&
     c.up >= p.up && c.down >= p.down;
 }
@@ -40,11 +43,8 @@ export function resumeConnectionRates(before: ConnectionsReply, after: Connectio
   for (const row of after.active ?? []) {
     const value = displayed[row.id];
     const prior = old.get(row.id);
-    // A UDP association can keep its ID while switching from direct to a
-    // different route. Never charge the old reading to the new owner.
     if (value != null && Number.isFinite(value) && value >= 0 && row.start && row.member_ids?.length &&
-        comparable(prior, row) && prior.process_name === row.process_name && prior.process_path === row.process_path &&
-        prior.chain?.length === row.chain?.length && row.chain?.every((hop, i) => hop === prior.chain[i])) {
+        comparable(prior, row) && prior.process_name === row.process_name && prior.process_path === row.process_path) {
       result[row.id] = value;
     }
   }

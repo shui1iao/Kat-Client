@@ -262,3 +262,15 @@ test('distribution uses only actual cumulative group up+down, no daily inference
   assert.deepEqual(trafficSlices(undefined),[]);assert.deepEqual(trafficSlices([]),[]);
   assert.deepEqual(trafficSlices([{name:'unknown',up:null,down:100},{name:'zero',up:0,down:0},{name:'bad',up:-1,down:2}]),[]);
 });
+
+test('an interval crossing a UDP exit change is unknown; subsequent stable deltas remain measurable', () => {
+  const sample = (at:number, chain:string[]) => ({at, instance:'s', items:normalizeConnections({
+    active:[{id:9, member_ids:[9], start:'t', network:'udp', chain, up:at, down:0}]
+  }).active});
+  for (const chain of [['G','HK'],['dns'],['reject']]) {
+    const next=sample(3000,chain);
+    assert.equal(connectionRates(sample(1000,['direct']),next)[9],null);
+    assert.equal(connectionRates(next,sample(5000,[...chain]))[9],1000);
+    assert.equal(connectionRates(next,sample(5000,['G','JP']))[9],null);
+  }
+});

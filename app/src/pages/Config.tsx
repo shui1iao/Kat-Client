@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
 import { SubscriptionImport } from '../components/SubscriptionImport';
 import { importKind } from '../client/subscription';
@@ -7,6 +7,7 @@ import { CodeWorkbench, type CodeWorkbenchHandle } from '../components/CodeWorkb
 import { KState } from '../components/labels';
 import { CopyButton, MenuItem, Segmented, Select } from '../components/ui';
 import { errorText, errorLocation } from '../lib/errors';
+import { detachedSaveError, useFormError } from '../lib/formDraft';
 import { useConfirmation } from '../components/Confirm';
 import { host } from '../client/ipc';
 import { toMihomoYAML } from '../client/mihomo';
@@ -45,7 +46,7 @@ export function Config({ c }: { c: Client }) {
   const { confirm, dialog } = useConfirmation();
   const [viewMode, setViewMode] = useState<ConfigViewMode>(() => c.doc.dirty || c.doc.draftFilename ? 'json' : 'mihomo');
   const [fullText, setFullText] = useState<string | null>(null);
-  const [saveError, setSaveError] = useState('');
+  const [saveError, setSaveError] = useFormError(c.doc);
   const filesBusy = c.busy.has('files');
   const mounted = useRef(false);
 
@@ -119,8 +120,9 @@ export function Config({ c }: { c: Client }) {
   const editorRef = useRef<CodeWorkbenchHandle>(null);
   const [hl, setHl] = useState<number | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>('client');
-  const [dnsChoice, setDNSChoice] = useState<'' | 'system' | 'custom'>('');
-  const [dnsServers, setDNSServers] = useState('');
+  const migration = c.doc.dnsMigration;
+  const dnsChoice = migration?.choice ?? '';
+  const dnsServers = migration?.servers ?? '';
   const [dnsError, setDNSError] = useState('');
 
   const resetFeedback = () => {
@@ -128,8 +130,12 @@ export function Config({ c }: { c: Client }) {
     setActiveKey(null);
     setSaveError('');
     setDNSError('');
-    setDNSChoice('');
-    setDNSServers('');
+  };
+  const changeDNS = (choice: 'system' | 'custom', servers: string) => {
+    if (c.doc.revision !== revision || deferredCore !== coreDraft) return;
+    c.doc.setDNSMigration(choice, servers);
+    setDNSError('');
+    setSaveError('');
   };
   const onEditCore = (next: string) => {
     setActiveKey(null);
@@ -142,7 +148,7 @@ export function Config({ c }: { c: Client }) {
     // Edit the visible JSON, not an older full draft. The session owns the
     // complete file and merges only when the user explicitly saves.
     const projected = mergeCoreJSON('', 'json', coreDraft);
-    onEditCore(extractCoreJSON(editDocument(projected, edit), 'json'));
+    return extractCoreJSON(editDocument(projected, edit), 'json');
   };
 
   const advancedDNS = !!v && networkDraft(v).advanced_dns;
@@ -156,6 +162,7 @@ export function Config({ c }: { c: Client }) {
     const latest = current ? parsed : parseCore(coreDraft);
     if (!latest.ok) return;
     const resolveDNS = networkDraft(latest.doc).advanced_dns;
+    const original = c.doc.coreDraft, source = c.doc.source;
     setSaveError('');
     setDNSError('');
     try {
@@ -166,7 +173,7 @@ export function Config({ c }: { c: Client }) {
         value.dns_mode = dnsChoice;
         value.servers = dnsServers.split('\n').map((s) => s.trim()).filter(Boolean);
         const changed = new Set<keyof typeof value>(['dns_mode', 'servers', 'advanced_dns']);
-        editCore((d) => patchNetwork(d, value, changed));
+        c.doc.setCoreDraft(editCore((d) => patchNetwork(d, value, changed)));
       } else if (legacyYAML && c.doc.coreDraft === null) {
         c.doc.setCoreDraft(coreDraft);
       }
@@ -174,13 +181,24 @@ export function Config({ c }: { c: Client }) {
       (resolveDNS ? setDNSError : setSaveError)(errorText(e, coreDraft));
       return;
     }
-    await c.save((e) => setSaveError(errorText(e)));
+    const submitted = c.doc.revision;
+    const stillCurrent = () => c.doc.revision === submitted && c.doc.source === source;
+    const ok = await c.save((e) => {
+      if (mounted.current && stillCurrent()) setSaveError(errorText(e));
+      else c.reportOperationError(`上次保存配置：${detachedSaveError(e)}`);
+    });
+    // Restore the exact pre-migration input on a rejected write, but never
+    // overwrite later typing or roll back a possibly committed document.
+    if (!ok && resolveDNS && migration && stillCurrent() && !c.doc.uncertain) {
+      c.doc.setCoreDraft(original);
+      c.doc.setDNSMigration(migration.choice, migration.servers);
+    }
   };
 
   const saveFnRef = useRef<() => void>(() => {});
   saveFnRef.current = () => void saveDraft();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -198,9 +216,9 @@ export function Config({ c }: { c: Client }) {
   const updateLogLevel = (level: string) => {
     if (!current || !parsed.ok || c.doc.revision !== revision || c.doc.installing) return;
     try {
-      editCore((o) => {
+      onEditCore(editCore((o) => {
         o.kernel.log = { ...(o.kernel.log ?? {}), level };
-      });
+      }));
     } catch (e) {
       setSaveError(errorText(e));
     }
@@ -388,8 +406,8 @@ export function Config({ c }: { c: Client }) {
                 id="legacy-dns-choice"
                 ariaLabel="DNS 模式"
                 value={dnsChoice}
-                disabled={c.doc.saving || filesBusy}
-                onChange={(val) => setDNSChoice(val as 'system' | 'custom')}
+                disabled={!current || c.doc.saving || filesBusy}
+                onChange={(val) => changeDNS(val as 'system' | 'custom', dnsServers)}
                 options={[
                   { value: '', label: '请选择 DNS', disabled: true },
                   { value: 'system', label: '系统 DNS' },
@@ -403,7 +421,8 @@ export function Config({ c }: { c: Client }) {
                 <textarea
                   className="inp"
                   value={dnsServers}
-                  onChange={(e) => setDNSServers(e.target.value)}
+                  disabled={!current || c.doc.saving || filesBusy}
+                  onChange={(e) => changeDNS('custom', e.target.value)}
                   aria-label="自定义 DNS 服务器"
                 />
               </label>

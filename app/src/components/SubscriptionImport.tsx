@@ -3,7 +3,7 @@ import { ConfirmModal } from './Confirm';
 import { Modal, Field, LocalError, Secret } from './Editors';
 import { Segmented, Select } from './ui';
 import { host } from '../client/ipc';
-import { intervalLabel, routeLabel, subscriptionFieldErrors, type SubscriptionReview } from '../client/subscription';
+import { duplicateSubscription, intervalLabel, routeLabel, subscriptionFieldErrors, type SubscriptionReview } from '../client/subscription';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
 import { parseDocument } from '../client/document';
@@ -48,8 +48,7 @@ export function SubscriptionImport({
   );
   const [error, setError] = useState(refresh && id && !review ? c.subscriptionNotices[id] ?? '' : '');
   const [showURL, setShowURL] = useState(false);
-  // The server may derive the name, reuse an existing URL, or adopt the
-  // server-provided interval. Show the result, not the form's fallback values.
+  // Show the derived name and server-provided interval, not form defaults.
   const candidate = useMemo(() => {
     if (!review) return;
     const p = review.preview;
@@ -125,6 +124,8 @@ export function SubscriptionImport({
     if (review && !candidate) return;
     if (!review) {
       const errors = subscriptionFieldErrors({ mode, text, name, interval });
+      const duplicate = !id && mode === 'remote' && duplicateSubscription(c.doc.source, text);
+      if (duplicate) errors.url = duplicate;
       setFields(errors);
       if (Object.keys(errors).length) return;
     }

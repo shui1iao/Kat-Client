@@ -1,7 +1,38 @@
 import { cachedIcon, validCachedImage } from './iconCache';
-import { normalizeNetworkDiagnostic } from './normalize';
+import { normalizeDiagnostics, normalizeNetworkDiagnostic } from './normalize';
 import { ReadLane } from './realtime';
-import type { DiagnosticKind, NetworkDiagnosticReply } from './types';
+import type { DiagnosticKind, DiagnosticReply, NetworkDiagnosticReply } from './types';
+import type { Client } from './useClient';
+import { errorText } from '../lib/errors';
+
+type DiagnosticRead = { data: DiagnosticReply | null; error: string };
+// The client wrapper changes on render, but its document session owns one window's jobs.
+// Join only the in-flight read; reopening after completion must collect a fresh snapshot.
+const reads = new WeakMap<object, Promise<DiagnosticRead | null>>();
+
+export function readDiagnostics(
+  { doc, run }: { doc: object; run: Client['run'] },
+  load: () => Promise<unknown>,
+  automatic: boolean,
+): Promise<DiagnosticRead | null> {
+  const pending = reads.get(doc);
+  if (pending) return pending;
+
+  let result: DiagnosticRead | null = null; // run may decline without starting a job
+  // Automatic failures stay inline; explicit refresh retains run's global error handling.
+  const request = run('diagnostics', async () => {
+    try {
+      result = { data: normalizeDiagnostics(await load()), error: '' };
+    } catch (e) {
+      result = { data: null, error: errorText(e) };
+      throw e;
+    }
+  }, automatic ? () => {} : undefined)
+    .then(() => result)
+    .finally(() => reads.delete(doc));
+  reads.set(doc, request);
+  return request;
+}
 
 export const networkChecks = ['unlock', 'exit'] as const satisfies readonly DiagnosticKind[];
 export type Check = (typeof networkChecks)[number];

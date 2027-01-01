@@ -4,7 +4,7 @@ import { Icon } from './Icon';
 import { Segmented, Select, Switch } from './ui';
 import { MODE_LABEL, type Mode } from '../client/types';
 import { resolveGroupPath } from '../client/groupDisplay';
-import { tunControl, tunPhase } from '../client/tray';
+import { tunControl, tunPhase, tunPhaseLabel } from '../client/tray';
 import { errorText } from '../lib/errors';
 import type { Client } from '../client/useClient';
 
@@ -37,10 +37,7 @@ export const NetToggles = memo(function NetToggles({ c, collapsed = false }: { c
   const tunDisabled = !tun || busy || !!netPending || cleaning || (!tun.error && !tunOn && (!(tunReady || startable) || !service?.installed));
   const cleanupHint = cleaning ? '正在清理 TUN，请稍后再切换' : '';
   const tunTransition = !!tunState && tunState !== 'error';
-  const tunLabel = tunState ? `TUN ${{
-    waiting_network: '等待网络', recovering: '恢复中', starting: '启动中', stopping: '关闭中',
-    cleanup_pending: '清理中', error: '异常',
-  }[tunState]}` : 'TUN';
+  const tunLabel = tunState ? `TUN ${tunPhaseLabel[tunState]}` : 'TUN';
 
   const sysError = sys?.error ? errorText({ code: sys.error }) : '';
   const tunError = tunState !== 'error' ? '' : tun?.error ? errorText({ code: tun.error })

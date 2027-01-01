@@ -47,6 +47,36 @@ func encodeReply(method string, r Response, limit int) ([]byte, error) {
 			return b, err
 		}
 	}
+	// Optional interruption details must not push a previously valid status
+	// past the IPC limit. The all-round pointer belongs to the host; copy it.
+	// The group map is already a per-reply clone (statusLocked).
+	for _, countsOnly := range []bool{true, false} {
+		changed := false
+		trim := func(v probeOutcome) probeOutcome {
+			if len(v.InterruptedNames) != 0 || (!countsOnly && v.Interrupted != 0) {
+				changed = true
+				v.InterruptedNames = []string{}
+				if !countsOnly {
+					v.Interrupted = 0
+				}
+			}
+			return v
+		}
+		if all, _ := status["probe_round_result"].(*probeOutcome); all != nil {
+			copy := trim(*all)
+			status["probe_round_result"] = &copy
+		}
+		rounds, _ := status["probe_group_results"].(map[string]probeOutcome)
+		for group, result := range rounds {
+			rounds[group] = trim(result)
+		}
+		if changed {
+			b, err = json.Marshal(r)
+			if err != nil || len(b) <= limit {
+				return b, err
+			}
+		}
+	}
 	groups, _ := status["groups"].([]any)
 	removed := false
 	for _, rawGroup := range groups {

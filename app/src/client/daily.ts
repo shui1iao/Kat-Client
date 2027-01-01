@@ -324,6 +324,8 @@ export function diagnosticEvents(data: DiagnosticReply | null, level: string, se
     .filter(
       (e) =>
         (level === 'all' || e.level === level) &&
+        // Routine observations are opt-in, but a failed observation is a real warning.
+        !(level === 'all' && e.event === 'runtime.observation' && e.level === 'debug') &&
         (!search || [e.event ?? '', eventName(e.event ?? ''), e.group ?? '', e.code ?? '', tunDiagnosticText(e)].some((s) => String(s).toLowerCase().includes(search.toLowerCase()))),
     );
 }

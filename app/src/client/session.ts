@@ -1,5 +1,5 @@
 import { documentPostcheck, isMutationUncertain } from '../lib/errors';
-import { editDocument, parseDocument } from './document';
+import { editDocument, jsonTree, parseDocument } from './document';
 import { extractCoreJSON, mergeCoreJSON } from './configProjection';
 import type { DocumentFormat, DocumentReply, DocumentSource } from './types';
 export const replyFormat = (format?: DocumentFormat): DocumentFormat => {
@@ -13,6 +13,24 @@ export interface Commit { before: Version; after: Version }
 export const sameVersion = (a: Version, b: Version) => a.text === b.text && a.format === b.format;
 interface EditorSave { draft: string; format: DocumentFormat; core: string | null }
 interface DocumentAPI { validate(text: string, format: DocumentFormat): Promise<unknown>; apply(text: string, format: DocumentFormat): Promise<DocumentReply> }
+// Migration replaces these two subtrees only. Ignore layout and object order,
+// but compare number tokens exactly and distinguish a missing key from null.
+function migrationSource(overlay: string | null, draft: string, format: DocumentFormat) {
+  try {
+    const core = overlay ?? (format === 'json' ? draft : extractCoreJSON(draft, format));
+    const root = jsonTree(core);
+    const key = (n: typeof root | undefined): string => {
+      if (!n) return '';
+      if (n.children) return '{' + [...n.children.keys()].sort().map(k => JSON.stringify(k) + ':' + key(n.children!.get(k))).join(',') + '}';
+      if (n.entries) return '[' + n.entries.map(key).join(',') + ']';
+      return typeof n.value === 'number' ? core.slice(n.start, n.end) : JSON.stringify(n.value);
+    };
+    return key(root.children?.get('kernel')?.children?.get('dns')) + '\n' + key(root.children?.get('client')?.children?.get('tun_dns'));
+  } catch {
+    return undefined; // An incomplete keystroke is not a replacement DNS configuration.
+  }
+}
+
 // Ordinary runtime refreshes never enter this object. Only an uncertain mutation
 // may adopt a stable public document.get reply through reconcileAccepted(). Accepted source and text/format
 // drafts are separate; revision guards include typing-and-undo and format-only
@@ -34,6 +52,17 @@ export class DocumentSession {
   private coreText: string | null = null;
   private lastCoreRevision = -1;
   get coreDraft() { return this.coreText; }
+  // Bind the choice to this file's DNS, not unrelated edits in the same draft.
+  private migration: { source: string; readable: boolean; input: { choice: 'system' | 'custom'; servers: string } } | null = null;
+  get dnsMigration() { return this.migration?.readable ? this.migration.input : null; }
+  setDNSMigration(choice: 'system' | 'custom', servers: string) {
+    if (this.installing || this.saved === null || this.migration?.readable === false) return;
+    const source = this.migration?.source ?? migrationSource(this.coreText, this.draft, this.draftFormat);
+    if (source === undefined) return;
+    this.migration = { source, readable: true, input: { choice, servers } };
+    this.lastCoreRevision = ++this.revision;
+    this.changed();
+  }
   // Until the first background acceptance `draft` itself is the editing base.
   // Freeze its projection before advancing draft, even for incomplete input.
   private coreOrigin: string | undefined;
@@ -84,11 +113,12 @@ export class DocumentSession {
     this.uncertain = false; this.changed(); return true;
   }
   constructor(private api: DocumentAPI, private changed: () => void = () => {}) {}
-  get dirty() { return this.saved !== null && (this.coreText !== null || this.draft !== this.saved || this.draftFormat !== this.savedFormat); }
+  get dirty() { return this.saved !== null && (this.migration !== null || this.coreText !== null || this.draft !== this.saved || this.draftFormat !== this.savedFormat); }
   private accept(reply: DocumentReply, preserve: boolean, parsed?: DocumentSource, submitted?: EditorSave) {
     if (typeof reply?.text !== 'string' || (reply.path !== undefined && typeof reply.path !== 'string')) throw new Error('配置文档返回格式无效');
     const format = replyFormat(reply.format), source = parsed ?? parseDocument(reply.text, format);
     if (!preserve) {
+      this.migration = null;
       this.draft = reply.text; this.draftFormat = format; this.draftFilename = '';
       this.coreText = null; this.coreOrigin = undefined; this.fullConflict = false; this.revision++;
     } else {
@@ -143,6 +173,11 @@ export class DocumentSession {
   }
   setCoreDraft(text: string | null) {
     if (this.installing || this.saved === null || this.coreText === text) return;
+    if (this.migration) {
+      const source = migrationSource(text, this.draft, this.draftFormat);
+      if (source !== undefined && source !== this.migration.source) this.migration = null;
+      else this.migration.readable = source !== undefined;
+    }
     this.coreText = text;
     if (text === null) this.coreOrigin = undefined;
     this.lastCoreRevision = ++this.revision;
@@ -151,6 +186,7 @@ export class DocumentSession {
   setDraft(text: string, format: DocumentFormat = this.draftFormat, filename = format === this.draftFormat ? this.draftFilename : '') {
     if (this.installing) return;
     this.draftFormat = replyFormat(format); this.draft = text; this.draftFilename = filename;
+    this.migration = null;
     this.coreText = null; this.coreOrigin = undefined; this.fullConflict = false; this.revision++; this.changed();
   }
   cancel() { if (this.saved !== null && !this.saving) this.setDraft(this.saved, this.savedFormat, ''); }

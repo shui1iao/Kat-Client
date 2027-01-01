@@ -9,7 +9,7 @@ import { Icon } from './Icon';
 import { Card, SettingRow, Empty, SearchInput, Select } from './ui';
 import { LocalError } from './Editors';
 import { host } from '../client/ipc';
-import { normalizeDiagnostics } from '../client/normalize';
+import { readDiagnostics } from '../client/diagnostics';
 import { formatHostPort } from '../lib/netAddr';
 import { errorText } from '../lib/errors';
 import { fullDateTimeStr, showDuration } from '../client/display';
@@ -50,25 +50,20 @@ export function Diagnostics({
     }
   };
 
-  const refresh = (automatic = false) =>
-    c.run(
-      'diagnostics',
-      async () => {
-        setError('');
-        try {
-          setData(normalizeDiagnostics(await host<unknown>('diagnostics_get')));
-        } catch (e) {
-          setData(null);
-          setError(errorText(e));
-          throw e;
-        }
-      },
-      automatic ? (e) => setError(errorText(e)) : undefined,
-    );
+  const readId = useRef(0);
+  const refresh = async (automatic = false) => {
+    const id = ++readId.current;
+    setError('');
+    const reply = await readDiagnostics(c, () => host<unknown>('diagnostics_get'), automatic);
+    if (id !== readId.current || !reply) return;
+    setData(reply.data);
+    setError(reply.error);
+  };
 
   useEffect(() => {
     if (c.hasHost) void refresh(true);
-  }, []);
+    return () => { readId.current++; };
+  }, [c.hasHost, c.doc]);
 
   const shanghai = (s?: string) => {
     if (!s) return '—';
@@ -78,7 +73,7 @@ export function Diagnostics({
 
   // diagnosticEvents already sorts by descending time and sequence.
   const events = useMemo(
-    () => (showEvents ? diagnosticEvents(data, level, search).filter((e) => level === 'debug' || e.event !== 'runtime.observation') : []),
+    () => (showEvents ? diagnosticEvents(data, level, search) : []),
     [data, level, search, showEvents],
   );
   const eventList = useRef<HTMLDivElement>(null);

@@ -1,10 +1,13 @@
 package clientcore
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -124,6 +127,32 @@ func TestProbeResultsOverridesAndGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEmpty()
+}
+
+func TestProbeRoundInterruptedMembers(t *testing.T) {
+	empty := summarizeProbeRound("empty", nil)
+	if data, err := json.Marshal(empty); err != nil || empty.InterruptedNames == nil || bytes.Contains(data, []byte(":null")) {
+		t.Fatalf("empty probe summary must not contain null: %s, %v", data, err)
+	}
+	at := time.Now()
+	results := []kernel.ProbeResult{
+		{Name: "ok", At: at, ProbeMS: new(float64)},
+		{Name: "timeout", At: at, ErrorStage: "target", ErrorCode: "PROBE_TARGET_TIMEOUT"},
+		{Name: "failed", At: at, ErrorStage: "target", ErrorCode: "PROBE_FAILED"},
+	}
+	if got := summarizeProbeRound("all", results); got.Failed != 2 || got.Interrupted != 0 || len(got.InterruptedNames) != 0 {
+		t.Fatalf("target failures must stay visible as measurements: %+v", got)
+	}
+	results = append(results,
+		kernel.ProbeResult{Name: "queued", At: at, ErrorStage: "queue", ErrorCode: "PROBE_QUEUE_TIMEOUT"},
+		kernel.ProbeResult{Name: "via", At: at, ErrorStage: "dependency", ErrorCode: "PROBE_DEPENDENCY_UNREADY"},
+		kernel.ProbeResult{Name: "canceled", At: at, ErrorStage: "target", ErrorCode: "PROBE_CANCELED"},
+		kernel.ProbeResult{Name: "waiting", At: at, ErrorStage: "queue", ErrorCode: "PROBE_QUEUE_TIMEOUT"},
+	)
+	got := summarizeProbeRound("group", results)
+	if got.ID != "group" || got.Failed != 6 || got.Interrupted != 4 || !slices.Equal(got.InterruptedNames, []string{"queued", "via", "canceled"}) {
+		t.Fatalf("wrong interrupted count or examples: %+v", got)
+	}
 }
 
 func TestProbeResultsOnlyTargetObservations(t *testing.T) {

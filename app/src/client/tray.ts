@@ -43,6 +43,11 @@ export function tunPhase(tun?: NetworkStatus['tun']) {
   return undefined;
 }
 
+export const tunPhaseLabel = {
+  waiting_network: '等待网络', recovering: '恢复中', starting: '启动中', stopping: '关闭中',
+  cleanup_pending: '清理中', error: '异常',
+} as const;
+
 export function traySnapshot(
   d: DocumentSource | null,
   s: CoreStatus | null,

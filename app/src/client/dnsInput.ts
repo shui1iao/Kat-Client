@@ -15,6 +15,15 @@ function isValidDomain(domain: string): boolean {
   return true;
 }
 
+// QueryDNS returns this exact server marker before consulting the resolver.
+// Use the reply, not a preference which may have changed during the request.
+export function dnsQueryFeedback(type: 'A' | 'AAAA' | 'both', server: string, recordCount: number) {
+  if (!recordCount && type === 'AAAA' && server === 'IPv6 已关闭') {
+    return { skipped: true, detail: 'Kat 已关闭 IPv6，未向上游查询 AAAA 记录' };
+  }
+  return { skipped: false, detail: recordCount ? undefined : '上游未返回此类型的地址' };
+}
+
 export function parseDnsQueryInput(raw: string): ParsedDnsInput {
   const trimmed = raw.trim();
   if (!trimmed) {

@@ -2,7 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseDnsQueryInput } from '../src/client/dnsInput.ts';
+import { dnsQueryFeedback, parseDnsQueryInput } from '../src/client/dnsInput.ts';
+
+test('a locally skipped AAAA query is not an empty upstream answer', () => {
+  assert.deepEqual(dnsQueryFeedback('AAAA', 'IPv6 已关闭', 0), {
+    skipped: true, detail: 'Kat 已关闭 IPv6，未向上游查询 AAAA 记录',
+  });
+  for (const type of ['A', 'AAAA', 'both'] as const) {
+    assert.deepEqual(dnsQueryFeedback(type, 'system', 0), { skipped: false, detail: '上游未返回此类型的地址' });
+    assert.deepEqual(dnsQueryFeedback(type, 'system', 1), { skipped: false, detail: undefined });
+  }
+  assert.equal(dnsQueryFeedback('both', 'IPv6 已关闭', 0).skipped, false);
+});
 
 test('parseDnsQueryInput extracts clean hostnames from domains, URLs, ports, paths and IDN', () => {
   assert.deepEqual(parseDnsQueryInput('api.github.com'), {

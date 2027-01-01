@@ -145,6 +145,11 @@ function mutationCode(error: unknown): string {
   }
   return /^([A-Z][A-Z0-9_]+)(?::|：|$)/.exec(raw)?.[1] ?? /（诊断码：([A-Z][A-Z0-9_]+)）$/.exec(raw)?.[1] ?? '';
 }
+// Only idempotent telemetry reads may retry these transient failures.
+export function transientReadFailure(error: unknown): boolean {
+  const code = mutationCode(error) || (error instanceof Error ? error.message : error);
+  return code === 'CORE_BUSY' || code === 'CORE_TIMEOUT' || code === 'busy' || code === 'request_canceled';
+}
 export function isMutationUncertain(error: unknown): boolean {
   return mutationCode(error) === 'CORE_MUTATION_UNCERTAIN';
 }

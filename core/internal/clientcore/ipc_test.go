@@ -47,6 +47,25 @@ func TestIPCRejectAmbiguousControlParams(t *testing.T) {
 	}
 }
 
+func TestProbeRoundFrameBudget(t *testing.T) {
+	original := probeOutcome{ID: "r", Failed: 4, Interrupted: 2, InterruptedNames: []string{"a", "b"}}
+	makeReply := func(result *probeOutcome) Response {
+		return Response{ID: "h1", OK: true, Result: map[string]any{
+			"probe_round_result": result, "probe_group_results": map[string]probeOutcome{"g": *result},
+		}}
+	}
+	for _, want := range []probeOutcome{original, {ID: "r", Failed: 4, Interrupted: 2}, {ID: "r", Failed: 4}} {
+		wire, err := json.Marshal(makeReply(&want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := encodeReply("status", makeReply(&original), len(wire))
+		if err != nil || !bytes.Equal(got, wire) || bytes.Contains(got, []byte(":null")) || original.Interrupted != 2 || len(original.InterruptedNames) != 2 {
+			t.Fatalf("unexpected budget fallback: %s, %v, host %+v", got, err, original)
+		}
+	}
+}
+
 func TestSmartUsageFrameFallback(t *testing.T) {
 	makeReply := func(usage bool) Response {
 		p, q := map[string]any{"name": "p"}, map[string]any{"name": "q"}

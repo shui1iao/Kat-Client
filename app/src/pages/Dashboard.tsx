@@ -6,6 +6,7 @@ import { WeekBars } from '../charts/WeekBars';
 import { countStr, showBytes, showDuration, showRate, trafficClock } from '../client/display';
 import { activeCounts, flowModel, type FlowSlots } from '../client/flow';
 import { diagnosticIcon } from '../client/diagnostics';
+import { tunPhase, tunPhaseLabel } from '../client/tray';
 import type { ConnectionInfo } from '../client/types';
 import type { Client } from '../client/useClient';
 import { PolicyMiniIcon } from '../components/EntityIcons';
@@ -34,8 +35,11 @@ function connectionState(c: Client): { tone: 'on' | 'wait' | 'bad' | 'off'; text
   if (!c.network) return { tone: 'wait', text: c.networkStale ? '无法读取代理状态' : '正在读取代理状态', connected: true };
   // A fault on one side is said even while the other one carries the traffic.
   const connected = !!(proxy?.enabled || tun?.enabled);
-  if (proxy?.error || tun?.error) return { tone: 'bad', text: proxy?.error ? '系统代理异常' : 'TUN 异常', connected };
-  if (tun?.state === 'waiting_network') return { tone: 'wait', text: '等待网络恢复', connected: true };
+  const phase = tunPhase(tun);
+  if (proxy?.error || phase === 'error') return { tone: 'bad', text: proxy?.error ? '系统代理异常' : 'TUN 异常', connected: connected || !!phase };
+  // The overview action starts the system proxy. Do not offer it as a way to
+  // complete an already pending TUN transition.
+  if (phase) return { tone: 'wait', text: phase === 'waiting_network' ? '等待网络恢复' : `TUN ${tunPhaseLabel[phase]}`, connected: true };
   if (connected) return { tone: 'on', text: '已连接', connected };
   return { tone: 'off', text: '系统代理和 TUN 未开启', connected: false };
 }

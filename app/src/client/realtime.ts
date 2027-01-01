@@ -6,16 +6,21 @@ import type { CoreStatus, SpeedSample } from './types';
 export class ReadLane {
   private issued = 0;
   private settled = 0;
+  private fence = 0;
   private pending = 0;
   private onSlot?: () => void;
 
   begin() { return ++this.issued; }
+  latest(id: number) { return id === this.issued; }
+  // A native event or action read-back may be in flight outside poll().
+  get busy() { return this.pending > 0 || this.issued !== this.settled; }
   accept(id: number) {
     if (id <= this.settled) return false;
     this.settled = id;
     return true;
   }
-  invalidate() { this.onSlot = undefined; return this.settled = ++this.issued; }
+  inGeneration(id: number) { return id > this.fence; }
+  invalidate() { this.onSlot = undefined; return this.fence = this.settled = ++this.issued; }
 
   async poll(task: () => Promise<unknown>, onSlot?: () => void) {
     if (this.pending >= 2) {
@@ -59,6 +64,43 @@ export function memoryPlot(recent: CoreStatus['memory_recent'], legacy: readonly
 
 export function expired(at: number, now: number) {
   return !Number.isFinite(at) || now < at || now - at >= FRESH_MS;
+}
+
+/** Validity for reads and for actions are separate. Only a successful read
+ * resets a wake allowance. Hiding again cannot grant another six seconds. */
+export class ReadClock {
+  at: number | null = Date.now();
+  hold: number | null = null;
+  recovering = false;
+
+  settle(at: number | null) {
+    this.at = at;
+    this.hold = null;
+    this.recovering = false;
+  }
+  blocked(now: number, hidden: boolean) {
+    return this.recovering || (!hidden && this.at !== null && expired(this.at, now));
+  }
+  wake(now: number) {
+    // Even a valid tray heartbeat may expire between visibility and the
+    // first foreground reply. Keep the old action deadline independent.
+    if (this.at !== null) this.hold ??= this.recovering ? this.at : now;
+  }
+  overdue(now: number) {
+    const since = this.hold ?? this.at;
+    return since !== null && expired(since, now);
+  }
+  // The ten-second tray heartbeat is slower than the foreground validity
+  // window. Allow one retry there too, without refreshing the sample time.
+  beginRecovery(now: number, hidden: boolean) {
+    if (this.at === null) return false;
+    if (this.overdue(now)) {
+      if (!hidden || this.recovering || this.hold !== null) return false;
+      this.hold = now;
+    }
+    this.recovering = true;
+    return true;
+  }
 }
 
 /** Only an old core without a measurement clock may use the request time.
