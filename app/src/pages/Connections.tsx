@@ -1,7 +1,7 @@
 import { metric } from '../components/metric';
 import { useVirtualRows } from '../lib/virtualRows';
 import { useResetHover } from '../lib/useResetHover';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Component, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { tip } from '../components/Tooltip';
 import { processCounts } from '../client/flowRule';
 import { FlowEntry, flowToggleProps, useFlowEntries } from '../components/FlowEntry';
@@ -13,8 +13,9 @@ import { LocalError, Modal } from '../components/Editors';
 import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
 import { Empty, SearchInput, Segmented, Select, StableText, Swap, IconButton, MenuItem, CopyButton } from '../components/ui';
 import { useContextMenu } from '../components/Menu';
+import { connectionOrder, pressedIntent, retainedOrder, type CloseIntent, type ConnectionPress, type DisplayOrder } from '../client/connectionOrder';
 import { captureCloseTargets } from '../client/normalize';
-import { confirmedClosures } from '../client/presentation';
+import { checkFrozenClosures } from '../client/presentation';
 import { errorText } from '../lib/errors';
 import { clockStr, showBytes, showRate } from '../client/display';
 import type { ClosedConnection, ConnectionInfo, ConnectionsReply } from '../client/types';
@@ -35,11 +36,13 @@ interface ProcessBucket {
 }
 
 interface FrozenSnapshot {
-  paused: boolean;
+  pending: number[];
   awaitingClosed: boolean;
   rates: Record<number, number | null>;
   data: ConnectionsReply;
 }
+
+type CloseTarget = CloseIntent['target'];
 
 export function Connections({
   c,
@@ -63,7 +66,6 @@ export function Connections({
   const live = running || c.coreUnreachable || c.checkingConnections ? c.connectionSnapshot ?? null : null;
   const error = running || live ? c.connectionError ?? '' : '';
   const readOnly = !running || !!error || c.checkingConnections;
-  const [readBack, setReadBack] = useState<{ connection_instance: string; ids: number[] } | null>(null);
   const [q, setQ] = useState('');
   const [pickedProcess, setProcess] = useState('*');
   const [preferredSort, setSortBy] = useState<ConnSort>('rate');
@@ -74,42 +76,42 @@ export function Connections({
   const { entryProps, editor } = useFlowEntries(c);
   const [closing, setClosing] = useState(false);
   const [frozenSnap, setFrozenSnap] = useState<FrozenSnapshot | null>(null);
-  const [confirmation, setConfirmation] = useState<{ connection_instance: string; ids: number[]; label?: string; matched: boolean } | null>(null);
+  const [hovering, setHovering] = useState(false);
+  const lastOrder = useRef<DisplayOrder | null>(null);
+  const [confirmation, setConfirmation] = useState<CloseTarget & { label?: string; matched: boolean } | null>(null);
   const tableRef = useRef<HTMLDivElement>(null);
   const menu = useContextMenu(`${tab} ${live?.connection_instance}`);
+  const menuTarget = useRef<CloseTarget | null>(null);
+  const pressed = useRef<ConnectionPress | null>(null);
 
-  // Freeze the list, its measured rates and the exact close capability as
-  // one snapshot. A different kernel instance invalidates all three.
+  // Only an explicit pause owns a snapshot, its rates and close capability.
   const instance = live?.connection_instance;
   const frozen = live && frozenSnap?.data.connection_instance === instance ? frozenSnap : null;
-  const paused = !!frozen?.paused;
-  const hoverFrozen = !paused && tab === 'active' && !!frozen;
-  const data = (paused || hoverFrozen) && frozen ? frozen.data : live;
+  const paused = !!frozen;
+  const data = frozen?.data ?? live;
+  const canHover = tab === 'active';
   const active = data?.active ?? [];
   const loadingClosed = (running || !!live || c.checkingConnections || c.coreUnreachable) &&
     (c.closedReady === false || !!frozen?.awaitingClosed);
   const closed = loadingClosed ? [] : data?.closed ?? [];
   const list: (ConnectionInfo | ClosedConnection)[] = tab === 'active' ? active : closed;
   const closeReply = readOnly ? null : data;
-  const rates = (paused || hoverFrozen) && frozen ? frozen.rates : c.connectionSpeeds;
+  const rates = frozen?.rates ?? c.connectionSpeeds;
   const rateOf = (id: number) => rates?.[id] ?? null;
 
   useEffect(() => {
-    if (!live || !frozen || (!paused && tab !== 'active')) setFrozenSnap(null);
+    if (!frozen) setFrozenSnap(null);
+    if (!canHover) setHovering(false);
     if (readOnly || !live || confirmation?.connection_instance !== instance) setConfirmation(null);
-  }, [!!live, instance, tab, frozen, paused, confirmation, readOnly]);
+  }, [!!live, instance, canHover, frozen, confirmation, readOnly]);
 
+  // A close can return before the core unregisters the last member. Recheck
+  // pending groups against ordinary publications, never add live rows here.
   useEffect(() => {
-    if (!readBack || readOnly) return;
-    if (live && live.connection_instance === readBack.connection_instance) {
-      setFrozenSnap(prev => {
-        if (!prev) return prev;
-        const data = confirmedClosures(prev.data, live, readBack.ids);
-        return data.active.length || prev.paused ? { ...prev, data } : null;
-      });
-    }
-    setReadBack(null);
-  }, [readBack, live, readOnly]);
+    if (!live || readOnly || !frozen?.pending.length) return;
+    const next = checkFrozenClosures(frozen, live);
+    if (next !== frozen) setFrozenSnap(prev => prev === frozen ? next : prev);
+  }, [frozen, live, readOnly]);
 
   // A freeze taken just after navigation may only have the one-row overview.
   // Fill the closed tab once without changing any captured active flows.
@@ -121,22 +123,23 @@ export function Connections({
   }, [live, frozen, c.closedReady]);
 
   const setPaused = (next: boolean) => {
-    setFrozenSnap(next && data ? { data, rates, paused: true, awaitingClosed: loadingClosed } : null);
+    setFrozenSnap(next && data ? {
+      data, rates, pending: [], awaitingClosed: loadingClosed,
+    } : null);
   };
   const handleTableMouseEnter = () => {
-    if (tab === 'active' && !frozen && live?.active?.length) {
-      setFrozenSnap({ data: live, rates: c.connectionSpeeds, paused: false, awaitingClosed: loadingClosed });
-    }
+    if (canHover) setHovering(true);
   };
-  const handleTableMouseLeave = () => {
-    setFrozenSnap(prev => prev?.paused ? prev : null);
-  };
-  useResetHover(handleTableMouseLeave);
+  const handleTableMouseLeave = () => setHovering(false);
+  useResetHover(() => {
+    handleTableMouseLeave();
+    pressed.current = null;
+    menuTarget.current = null;
+  });
 
   const localId = localSelection && localSelection.instance === instance ? localSelection.id : null;
-  const activeSelectedId = selectedId !== undefined ? selectedId : localId;
-  const toggleConn = (id: number) => {
-    const next = activeSelectedId === id ? null : id;
+  const selected = selectedId !== undefined ? selectedId : localId;
+  const selectConn = (next: number | null) => {
     if (selectedId === undefined) setLocalSelection(next === null ? null : { instance, id: next });
     onSelectId?.(next);
   };
@@ -154,12 +157,66 @@ export function Connections({
     });
   };
 
-  async function closeCaptured(target: { connection_instance: string; ids: number[] } | null) {
+  // A tick can replace a button under the pointer or add members to a group
+  // between press and click. Never transfer the gesture to the new targets.
+  useEffect(() => {
+    const cancel = () => { pressed.current = null; };
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); };
+    const outside = (e: PointerEvent) => {
+      if (!(e.target instanceof Node) || !pressed.current?.element.contains(e.target)) cancel();
+    };
+    window.addEventListener('pointerdown', cancel, true);
+    window.addEventListener('pointercancel', cancel, true);
+    window.addEventListener('pointerup', outside, true);
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      window.removeEventListener('pointerdown', cancel, true);
+      window.removeEventListener('pointercancel', cancel, true);
+      window.removeEventListener('pointerup', outside, true);
+      window.removeEventListener('keydown', escape, true);
+    };
+  }, []);
+  const blurPress = (ev: React.FocusEvent<HTMLElement>) => {
+    if (pressed.current?.element === ev.currentTarget) pressed.current = null;
+  };
+  const closeButton = (target: CloseTarget | null, prompt?: CloseIntent['prompt']) => {
+    const intent = target && { target, prompt };
+    return {
+      disabled: closing || !target,
+      onBlur: blurPress,
+      onPointerDown: (ev: React.PointerEvent<HTMLButtonElement>) => {
+        if (ev.button === 0) pressed.current = { element: ev.currentTarget, kind: 'pointer', intent };
+      },
+      onKeyDown: (ev: React.KeyboardEvent<HTMLButtonElement>) => {
+        if (ev.key !== ' ' && ev.key !== 'Enter') return;
+        if (ev.repeat) return ev.preventDefault();
+        pressed.current = { element: ev.currentTarget, kind: 'keyboard', intent };
+      },
+      onKeyUp: (ev: React.KeyboardEvent<HTMLButtonElement>) => {
+        // A cancelled Space must not turn into a fresh zero-detail click.
+        const down = pressed.current;
+        if (ev.key === ' ' && (down?.kind !== 'keyboard' || down.element !== ev.currentTarget)) ev.preventDefault();
+      },
+      onClick: (ev: React.MouseEvent<HTMLButtonElement>) => {
+        if (prompt) ev.stopPropagation(); // Process rows also toggle on click.
+        const down = pressed.current;
+        pressed.current = null;
+        const action = pressedIntent(down, ev.currentTarget, ev.detail ? 'pointer' : 'keyboard', intent, !ev.detail);
+        if (closing || !action || action.target.connection_instance !== instance) return;
+        if (action.prompt) setConfirmation({ ...action.target, ...action.prompt });
+        else void closeCaptured(action.target);
+      },
+    };
+  };
+
+  async function closeCaptured(target: CloseTarget | null) {
     if (readOnly || closing || !target || !target.connection_instance || !target.ids.length || target.connection_instance !== instance) return;
     setClosing(true);
     try {
       await c.closeConnections(target);
-      setReadBack(target);
+      setFrozenSnap(prev => !prev || prev.data.connection_instance !== target.connection_instance ? prev : {
+        ...prev, pending: [...new Set([...prev.pending, ...target.ids])],
+      });
       setConfirmation(null);
     } catch (e) {
       c.setError(errorText(e));
@@ -191,7 +248,15 @@ export function Connections({
       )
     : byProcess;
 
-  const sorted = [...shown].sort((a, b) => {
+  // A deliberate change of view starts with its own normal sort. Never carry
+  // an ID or a process position across kernel instances.
+  const scope = JSON.stringify([tab, sortBy, groupByProc, needle, process, pick?.column, pick?.key]);
+  const previous = canHover && (paused || hovering) ? lastOrder.current : null;
+  const moved = previous ? new Map<number, number>() : undefined;
+  const order = retainedOrder(previous, instance, scope, shown, selected, moved);
+  const activeSelectedId = order.selected;
+  const toggleConn = (id: number) => selectConn(activeSelectedId === id ? null : id);
+  const sorted = connectionOrder(shown, order.ids, x => x.id, (a, b) => {
     if (sortBy === 'rate') {
       const diff = (rateOf(b.id) ?? -1) - (rateOf(a.id) ?? -1);
       if (diff !== 0) return diff;
@@ -209,7 +274,7 @@ export function Connections({
   const closeShown = tab === 'active' ? captureCloseTargets(closeReply, sorted) : null;
 
   // Build process buckets when "按进程" mode is active
-  const procBuckets: ProcessBucket[] = [];
+  let procBuckets: ProcessBucket[] = [];
   if (groupByProc) {
     const map = new Map<string, ProcessBucket>();
     for (const x of sorted) {
@@ -237,8 +302,7 @@ export function Connections({
       const ts = Date.parse(tab === 'closed' ? (x as ClosedConnection).end : x.start) || 0;
       if (ts > b.latestAt) b.latestAt = ts;
     }
-    procBuckets.push(...map.values());
-    procBuckets.sort((a, b) => {
+    procBuckets = connectionOrder([...map.values()], order.groups, b => b.key, (a, b) => {
       if (sortBy === 'rate' && b.totalRate !== a.totalRate) {
         return (b.totalRate ?? -1) - (a.totalRate ?? -1);
       }
@@ -252,23 +316,46 @@ export function Connections({
     });
   }
 
-  const prevViewRef = useRef({ tab, groupByProc });
+  // One committed order even while paused: changing view retires the old
+  // positions for good, and a hovered resume starts from the frozen display.
   useLayoutEffect(() => {
-    if (prevViewRef.current.tab !== tab || prevViewRef.current.groupByProc !== groupByProc) {
-      prevViewRef.current = { tab, groupByProc };
+    lastOrder.current = canHover ? {
+      instance, scope, rows: sorted, groups: procBuckets.map(b => b.key),
+    } : null;
+    if (pressed.current && (readOnly || !pressed.current.element.isConnected)) pressed.current = null;
+    if (readOnly || !menu.element) menuTarget.current = null;
+    if (selected !== activeSelectedId) selectConn(activeSelectedId);
+  });
+
+  const prevViewRef = useRef({ instance, tab, groupByProc });
+  useLayoutEffect(() => {
+    const prev = prevViewRef.current;
+    if (prev.instance !== instance) {
+      setOpenProcs(keys => keys.size ? new Set<string>() : keys);
+      setLocalSelection(null);
+    }
+    if (prev.instance !== instance || prev.tab !== tab || prev.groupByProc !== groupByProc) {
+      pressed.current = null;
+      menuTarget.current = null;
+      prevViewRef.current = { instance, tab, groupByProc };
       if (tableRef.current) tableRef.current.scrollTop = 0;
     }
-  }, [tab, groupByProc]);
+  }, [instance, tab, groupByProc]);
 
   const scrolledKeyRef = useRef<string | null>(null);
   const hasLoadedList = data !== null;
+  const scrollKey = (id: number) => `${instance}:${tab}:${groupByProc ? 'proc' : 'flat'}:${id}:${hasLoadedList ? '1' : '0'}`;
   useEffect(() => {
     if (selectedId == null) {
       scrolledKeyRef.current = null;
       return;
     }
-    const targetKey = `${tab}:${groupByProc ? 'proc' : 'flat'}:${selectedId}:${hasLoadedList ? '1' : '0'}`;
-    if (scrolledKeyRef.current === targetKey) return;
+    const targetKey = scrollKey(selectedId);
+    if (scrolledKeyRef.current === targetKey) {
+      // A new representative isn't a new request to scroll or reopen a bucket.
+      if (activeSelectedId != null) scrolledKeyRef.current = scrollKey(activeSelectedId);
+      return;
+    }
     const selector = `[data-conn-id="${CSS.escape(String(selectedId))}"]`;
     const sc = tableRef.current;
     if (!sc) return;
@@ -318,15 +405,33 @@ export function Connections({
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!reveal()) requestAnimationFrame(reveal);
     }));
-  }, [selectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, openProcs, needle]);
+  }, [instance, selectedId, activeSelectedId, tab, groupByProc, hasLoadedList, sorted, procBuckets, openProcs, needle]);
 
   const renderConnRow = (x: ConnectionInfo | ClosedConnection, omitProcessCol: boolean) => {
     const name = x.dest_host || x.host || x.target;
     const spd = tab === 'active' ? rateOf(x.id) : null;
     const spdStr = spd == null ? '—' : spd === 0 ? '0 B/s' : showRate(spd);
     const isSel = activeSelectedId === x.id;
-    const disconnect = (captured: ReturnType<typeof captureCloseTargets>) =>
+    const disconnect = (captured: CloseTarget | null) =>
       captured && captured.ids.length > 1 ? `断开 ${captured.ids.length} 个连接` : '断开连接';
+    const rowIntent = () => {
+      const target = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
+      return target && { target };
+    };
+    const menuItems = () => {
+      // The menu refreshes with this row, but its close action belongs to the
+      // members selected when the menu opened, not later arrivals.
+      const captured = closeReply ? menuTarget.current : null;
+      return (
+        <>
+          <MenuItem icon="info" onClick={() => toggleConn(x.id)}>{isSel ? '收起详情' : '查看详情'}</MenuItem>
+          <CopyButton variant="menu" text={name || x.target} label="复制目标" />
+          <MenuItem icon="rules" disabled={!entryProps.canCreateRule} onClick={() => entryProps.onCreateRule(x)}>添加规则</MenuItem>
+          {tab === 'active' && <MenuItem icon="x" {...closeButton(captured)}>{disconnect(captured)}</MenuItem>}
+        </>
+      );
+    };
+    const openMenu = menu.on(String(x.id), name || '连接', menuItems);
 
     return (
       <FlowEntry
@@ -337,25 +442,38 @@ export function Connections({
         nested={omitProcessCol}
         open={isSel}
         onToggle={() => toggleConn(x.id)}
-        onContextMenu={menu.on(String(x.id), name || '连接', () => {
-          const captured = tab === 'active' ? captureCloseTargets(closeReply, [x]) : null;
-          return (
-            <>
-              <MenuItem icon="info" onClick={() => toggleConn(x.id)}>{isSel ? '收起详情' : '查看详情'}</MenuItem>
-              <CopyButton variant="menu" text={name || x.target} label="复制目标" />
-              <MenuItem icon="rules" disabled={!entryProps.canCreateRule} onClick={() => entryProps.onCreateRule(x)}>添加规则</MenuItem>
-              {tab === 'active' && <MenuItem icon="x" disabled={closing || !captured} onClick={() => void closeCaptured(captured)}>{disconnect(captured)}</MenuItem>}
-            </>
-          );
-        })}
+        context={{
+          onBlur: blurPress,
+          onPointerDown: ev => {
+            if (ev.button === 2 || ev.ctrlKey || ev.pointerType === 'touch') {
+              pressed.current = { element: ev.currentTarget, kind: 'menu', intent: rowIntent() };
+            }
+          },
+          onKeyDownCapture: ev => {
+            if (ev.key !== 'ContextMenu' && !(ev.shiftKey && ev.key === 'F10')) return;
+            ev.preventDefault();
+            if (ev.repeat) return;
+            pressed.current = null;
+            menuTarget.current = rowIntent()?.target ?? null;
+            const { left, bottom } = ev.currentTarget.getBoundingClientRect();
+            menu.open(String(x.id), name || '连接', { x: left, y: bottom }, ev.currentTarget, menuItems);
+          },
+          onContextMenu: ev => {
+            const down = pressed.current;
+            pressed.current = null;
+            const assistive = ev.button === 0 && !ev.ctrlKey && !ev.detail;
+            if (down ? down.element !== ev.currentTarget || down.kind !== 'menu' : !assistive) return ev.preventDefault();
+            menuTarget.current = pressedIntent(down, ev.currentTarget, 'menu', rowIntent(), assistive)?.target ?? null;
+            openMenu(ev);
+          },
+        }}
         extraActions={tab === 'active' ? () => {
           const captured = captureCloseTargets(closeReply, [x]);
           return (
             <button
               type="button"
               className="btn sm danger"
-              disabled={closing || !captured}
-              onClick={() => void closeCaptured(captured)}
+              {...closeButton(captured)}
             >
               {disconnect(captured)}
             </button>
@@ -438,17 +556,14 @@ export function Connections({
                   setGroupByProc(!groupByProc);
                 }}
               />
-              <PauseTool paused={paused} held={hoverFrozen} disabled={!data} onToggle={() => setPaused(!paused)} />
+              <PauseTool paused={paused} disabled={!data} onToggle={() => setPaused(!paused)} />
             </>
           }
           action={
             <button
               type="button"
               className="btn"
-              disabled={!running || closing || !closeShown}
-              onClick={() => {
-                if (closeShown) setConfirmation({ ...closeShown, matched: narrowed });
-              }}
+              {...closeButton(closeShown, { matched: narrowed })}
             >
               {c.checkingConnections && live ? '刷新中…' : tab === 'active' && narrowed ? `关闭 ${closeShown?.ids.length ?? (sorted.length ? '—' : 0)} 个` : '关闭全部'}
             </button>
@@ -457,6 +572,7 @@ export function Connections({
         <Swap id={tab} order={tab === 'active' ? 0 : 1}>
 
         <LocalError text={error} inset raw />
+        <RowFocus table={tableRef} moved={moved} />
 
         <div
           ref={tableRef}
@@ -465,7 +581,7 @@ export function Connections({
           aria-busy={c.checkingConnections}
           aria-label={tab === 'active' ? '活跃连接' : '已关闭连接'}
           onMouseEnter={handleTableMouseEnter}
-          onMouseMove={frozen ? undefined : handleTableMouseEnter}
+          onMouseMove={canHover && !hovering ? handleTableMouseEnter : undefined}
           onMouseLeave={handleTableMouseLeave}
         >
           {!groupByProc ? (
@@ -493,7 +609,7 @@ export function Connections({
                 const summaryText =
                   uniqHosts.join('、') + (count > uniqHosts.length ? ` 等 ${count} 条${tab === 'active' ? '连接' : '记录'}` : '');
                 return (
-                  <div className={'conn-proc-bucket' + (isOpen ? ' is-open' : '')} key={b.key}>
+                  <div className={'conn-proc-bucket' + (isOpen ? ' is-open' : '')} key={`${instance ?? ''}:${b.key}`}>
                     <div
                       className={'conn-proc-group-grid conn-proc-group-row' + (tab === 'active' ? ' has-action' : '')}
                       {...flowToggleProps(isOpen, () => toggleProcGroup(b))}
@@ -526,16 +642,10 @@ export function Connections({
                             xs
                             danger
                             className="row-more"
-                            disabled={closing || !captured}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              if (!captured) return;
-                              setConfirmation({
-                                ...captured,
-                                label: `${b.name} 的 ${captured.ids.length} 个活跃连接`,
-                                matched: true,
-                              });
-                            }}
+                            {...closeButton(captured, {
+                              label: `${b.name} 的 ${count} 个活跃连接`,
+                              matched: true,
+                            })}
                           />
                         </span>
                       )}
@@ -599,6 +709,30 @@ export function Connections({
       )}
     </div>
   );
+}
+
+/** Read focus before React retires a representative. Restore only the row,
+ * never a destructive button, menu or pending gesture, and never steal focus. */
+class RowFocus extends Component<{
+  table: React.RefObject<HTMLDivElement | null>;
+  moved?: ReadonlyMap<number, number>;
+}> {
+  getSnapshotBeforeUpdate() {
+    const { table, moved } = this.props;
+    if (!moved?.size || !document.hasFocus()) return null;
+    const entry = document.activeElement?.closest('.conn-entry');
+    if (!entry || !table.current?.contains(entry)) return null;
+    const id = entry.querySelector<HTMLElement>(':scope > [data-conn-id]')?.dataset.connId;
+    return id ? moved.get(Number(id)) ?? null : null;
+  }
+
+  componentDidUpdate(_: unknown, __: unknown, id: number | null) {
+    if (id == null || document.activeElement !== document.body || !document.hasFocus()) return;
+    const row = this.props.table.current?.querySelector<HTMLElement>(`[data-conn-id="${id}"]`);
+    if (row && !row.closest('[inert]')) row.focus({ preventScroll: true });
+  }
+
+  render() { return null; }
 }
 
 function FlatConnRows<T>({

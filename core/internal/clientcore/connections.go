@@ -254,10 +254,15 @@ func mergeClosedConns(in []kernel.ClosedConn) []kernel.ClosedConn {
 		}
 		dst := &out[i]
 		addConnection(&dst.ConnInfo, c.ConnInfo)
-		dst.DurationMS += c.DurationMS
-		if c.End.After(dst.End) {
+		// A grouped row shows one wall-clock interval, not the sum of
+		// overlapping lifetimes. Use the same clock as the displayed times.
+		if c.Start.UTC().Before(dst.Start.UTC()) {
+			dst.Start = c.Start
+		}
+		if c.End.UTC().After(dst.End.UTC()) {
 			dst.End = c.End
 		}
+		dst.DurationMS = max(0, dst.End.UTC().Sub(dst.Start.UTC()).Milliseconds())
 	}
 	return out
 }

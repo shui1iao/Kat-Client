@@ -387,6 +387,7 @@ type flow struct {
 	dnsFailure    string              // controlled DNS only: a later datagram cannot erase it
 	seen          map[string]struct{} // UDP: targets already counted as a rule hit
 	socksUDP      *udpAssociation     // live proxy sessions, independent of the display chain
+	switchRoute   *switchRoute        // immutable decision inputs; never exported
 }
 
 // newFlow registers a flow for inbound traffic. network is "tcp" or "udp".

@@ -239,17 +239,40 @@ func (s *Server) ClientCloseConnections(ids []uint64) int {
 // during/after commit are not accidentally closed. Matching includes nested
 // strategy chains, not just their first group, and never closes other groups.
 func (s *Server) ClientGroupConnectionIDs(groups []string) []uint64 {
-	if len(groups) == 0 {
+	return s.ClientGroupConnectionIDsContext(context.Background(), groups)
+}
+
+func (s *Server) ClientGroupConnectionIDsContext(ctx context.Context, groups []string) []uint64 {
+	if len(groups) == 0 || ctx.Err() != nil {
 		return nil
 	}
-	wanted := map[string]bool{}
+	changed := map[string]bool{}
 	for _, g := range groups {
-		wanted[g] = true
+		changed[g] = true
 	}
-	s.flowMu.Lock()
-	defer s.flowMu.Unlock()
+	// A retained flow may have traversed an ordinary node whose name is
+	// now used by a group. Check the namespace of the actual flow, including
+	// provider-expanded groups, before matching any part of its chain.
+	byGeneration := map[*Server]map[string]bool{}
+	list, _ := s.snapshotFlows(0)
 	ids := []uint64{}
-	for id, f := range s.flows {
+	for _, f := range list {
+		if ctx.Err() != nil {
+			return nil
+		}
+		wanted, ok := byGeneration[f.s]
+		if !ok {
+			wanted = map[string]bool{}
+			for _, g := range f.s.cfg.Groups {
+				if changed[g.Name] {
+					wanted[g.Name] = true
+				}
+			}
+			byGeneration[f.s] = wanted
+		}
+		if len(wanted) == 0 {
+			continue
+		}
 		f.mu.Lock()
 		a := f.socksUDP
 		match := a == nil && matchesGroup(f.chain, wanted)
@@ -258,7 +281,7 @@ func (s *Server) ClientGroupConnectionIDs(groups []string) []uint64 {
 			match = a.matchesGroup(wanted)
 		}
 		if match && !f.ended.Load() {
-			ids = append(ids, id)
+			ids = append(ids, f.id)
 		}
 	}
 	return ids

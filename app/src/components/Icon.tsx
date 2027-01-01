@@ -20,6 +20,7 @@ const P = {
   trash: <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" />,
   grip: (<><circle cx="9" cy="6" r=".9" /><circle cx="15" cy="6" r=".9" /><circle cx="9" cy="12" r=".9" /><circle cx="15" cy="12" r=".9" /><circle cx="9" cy="18" r=".9" /><circle cx="15" cy="18" r=".9" /></>),
   pause: <path d="M8.5 5.5v13M15.5 5.5v13" />,
+  play: <path d="M7 5.5v13l11-6.5z" fill="currentColor" />,
   more: (<><circle cx="5.5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="18.5" cy="12" r="1.2" /></>),
   keyboard: (<><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" /></>),
   search: (<><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></>),

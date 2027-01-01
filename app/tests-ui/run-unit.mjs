@@ -41,6 +41,7 @@ const suite = [
   "tests-ui/ipc-null-fuzz.test.ts",
   "tests-ui/net-addr-format.test.ts",
   "tests-ui/controlled-input-and-race.test.ts",
+  "tests-ui/connection-order.test.ts",
   "tests-ui/round2-recheck-regressions.test.ts",
   "tests-ui/features-20261128.test.ts",
   "tests-ui/flow.test.ts",

@@ -614,6 +614,10 @@
   min-width: 0;
 }
 
+/* The active list owns its pause state. Show it beside the title without moving any rows. */
+.list-pause-status { display: none; margin-left: 12px; color: var(--accent-text); font-size: var(--fs-meta); }
+.workspace:has(.page-bar .pb-pause[aria-pressed="true"]) > .titlebar .list-pause-status { display: inline; }
+
 .titlebar-spacer {
   flex: 1;
   height: 100%;
@@ -706,11 +710,14 @@
 
 @container kat-workspace (max-width: 830px) {
   .pb-select { width: 98px; }
-  .pb-tool:has(> svg) { width: var(--h-ctl); padding: 0; }
-  .pb-tool:has(> svg) > span { display: none; }
+  .pb-tool:where(:not(.pb-pause)):has(> svg) { width: var(--h-ctl); padding: 0; }
+  .pb-tool:where(:not(.pb-pause)):has(> svg) > span { display: none; }
+  .page-bar:has(.pb-pause), .pb-filter:has(.pb-pause) { gap: 6px; }
+  .pb-pause { gap: 4px; padding-inline: 6px; }
 }
 @container kat-workspace (max-width: 740px) {
   .pb-select { width: 88px; }
+  .page-bar:has(.pb-pause) .pb-search { min-width: 86px; }
   @media (forced-colors: none) {
     .pb-select.kat-select { padding: 0 22px 0 8px; background-position: right 4px center; }
   }

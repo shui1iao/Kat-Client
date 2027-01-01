@@ -76,14 +76,16 @@ export function BarTool({ icon, label, hint = label, text, on, spin = false, cla
   );
 }
 
-/** Pause for live lists. `held` marks the automatic pause while a row is being read. */
-export function PauseTool({ paused, held = false, disabled, onToggle }: { paused: boolean; held?: boolean; disabled?: boolean; onToggle: () => void }) {
+/** Only an explicit pause stops updates; keeping the row order stable is not a pause. */
+export function PauseTool({ paused, disabled, onToggle }: { paused: boolean; disabled?: boolean; onToggle: () => void }) {
   return (
     <BarTool
-      icon="pause"
-      label="暂停刷新"
-      hint={paused ? '已暂停，点击继续刷新' : held ? '查看时自动暂停' : '暂停刷新'}
-      on={paused || held}
+      className="pb-pause"
+      icon={paused ? 'play' : 'pause'}
+      label={paused ? '继续刷新' : '暂停刷新'}
+      text={paused ? '继续' : '暂停'}
+      hint={paused ? '已暂停，点击继续刷新' : '暂停刷新'}
+      on={paused}
       aria-pressed={paused}
       disabled={disabled}
       onClick={onToggle}

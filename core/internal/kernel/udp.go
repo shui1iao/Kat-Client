@@ -52,6 +52,9 @@ type queuedPacket struct {
 type udpAssociation struct {
 	// TUN uses the existing bounded queue/sniffer, never its proxy codec/socket lifecycle.
 	tunSend func(context.Context, packet, time.Duration)
+	// The sender must retire ambiguous peer-only visits even if a datagram
+	// is held for reassembly or dropped before invoking tunSend.
+	tunState *tunUDPState
 
 	server                       *Server
 	ctx                          context.Context
@@ -425,6 +428,11 @@ func (a *udpAssociation) sendLoop() {
 	// Proxy sessions never outlive the association's sender.
 	defer a.closeProxies()
 	sn := a.newUDPSniffer()
+	if sn == nil && a.tunSend != nil {
+		// Even when initially disabled, publish one stable CID table before
+		// starting any mapping readers. Only the sender changes policy.
+		sn = &udpSniffer{}
+	}
 	if sn != nil {
 		a.outputMu.Lock()
 		a.replySniffer = sn
@@ -461,11 +469,6 @@ func (a *udpAssociation) sendLoop() {
 			}
 		drained:
 			a.queuedBytes.Add(-drainedBytes)
-			if sn != nil {
-				sn.packet(a, batch[0], idle)
-				batch[0] = packet{}
-				continue
-			}
 			if n > 1 && a.rcValid {
 				allSame := true
 				for i := 0; i < n; i++ {
@@ -492,8 +495,24 @@ func (a *udpAssociation) sendLoop() {
 	}
 }
 
-// sendOwned consumes one queued payload, including those held for sniffing.
+// sendOwned transfers a queued payload to the sniffer or directly to the writer.
 func (a *udpAssociation) sendOwned(ctx context.Context, p packet, idle time.Duration) {
+	sn := a.replySniffer
+	if sn == nil && a.tunSend != nil {
+		// No running sender: a synchronous send cannot leave a timer or
+		// publish a new reply table behind already-running readers.
+		sn = &udpSniffer{}
+		defer sn.close()
+	}
+	if sn != nil && sniffOf(ctx) == nil {
+		sn.packet(a, p, idle)
+		return
+	}
+	a.forwardOwned(ctx, p, idle)
+}
+
+// forwardOwned consumes exactly one payload, including a released hold.
+func (a *udpAssociation) forwardOwned(ctx context.Context, p packet, idle time.Duration) {
 	a.send(ctx, p, idle)
 	releaseUDPPayload(p.payload)
 }
@@ -522,12 +541,14 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 		return
 	}
 	if a.server.controlledDNS(p.target) {
+		a.flow.noteSwitchRoute(nil)
 		a.sendDNS(ctx, p, idle)
 		return
 	}
 	a.flow.scheduleDetails(ctx, p.target)
 	a.flow.sniffHost(ctx, p.target)
-	candidates, proxy, host, rule, e := a.server.routeUDP(ctx, p.target, a.source)
+	var chosen switchRoute
+	candidates, proxy, host, rule, e := a.server.routeUDP(ctx, p.target, a.source, &chosen)
 	if e != nil {
 		if errors.Is(e, errRouteReject) {
 			a.flow.udpDecided(p.target, rule, []string{"reject"})
@@ -539,6 +560,7 @@ func (a *udpAssociation) send(ctx context.Context, p packet, idle time.Duration)
 		a.server.resolutionFailure(e)
 		return
 	}
+	a.flow.noteSwitchRoute(&chosen)
 	overridden := sniffOf(ctx).target(p.target) != p.target
 	if proxy != "" {
 		dst := Address{host, p.target.Port}

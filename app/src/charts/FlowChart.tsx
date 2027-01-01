@@ -136,7 +136,13 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
   useResetHover(() => setHover(null));
   const hot = hover ?? focus;
   const { columns, bundles } = useMemo(() => flowLayout(model, h), [model, h]);
-  const exits = useMemo(() => exitLabels(model.exits, label), [model.exits, label]);
+  const { exits, policies } = useMemo(() => {
+    const display = (key: string) => key === 'direct' ? '直连' : label(key);
+    return {
+      exits: exitLabels(model.exits, display),
+      policies: exitLabels(model.paths.map(p => p.keys[1]).filter(k => k !== FLOW_REST), display),
+    };
+  }, [model, label]);
   const lit = hot ? model.paths.filter((p) => p.keys[hot.column] === hot.key) : [];
   const picked = lit.length > 0;
   const seen: readonly FlowPath[] = picked ? lit : model.paths;
@@ -147,7 +153,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
       : `var(${HUES[Math.max(0, groups.indexOf(policy)) % HUES.length]})`;
   const text = (column: number, key: string) =>
     key === FLOW_REST ? REST[column]
-      : key === 'direct' ? 'Direct'
+      : key === 'direct' ? '直连'
         : key === 'reject' ? 'Reject'
           : !key ? (column === 0 ? '未知程序' : '未知')
             : column === 0 ? key.replace(/\.exe$/i, '')
@@ -218,7 +224,7 @@ export function FlowChart({ model, groups, groupIcon, label, paths, moving, onPi
           const { middle, detailed } = columns[column];
           const alias = text(column, key);
           const iso = column === 2 && key !== FLOW_REST && key ? (regionOf(alias) ?? regionOf(key))?.iso : undefined;
-          const name = column === 2 ? exits.get(key) ?? alias : alias;
+          const name = column === 2 ? exits.get(key) ?? alias : column === 1 ? policies.get(key) ?? alias : alias;
           const display = nodeBesideFlag(name, iso);
           const own = seen.filter(p => p.keys[column] === key);
           const dim = !own.length;

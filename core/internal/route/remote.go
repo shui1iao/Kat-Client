@@ -360,7 +360,7 @@ func (e *Engine) updateWithCommit(ctx context.Context, s *source, commit func(fu
 			live, key = promoteToMmap(s, fi, b, v)
 		}
 		cachePutWithStat(s.path, key, statKey, len(b), mtime, live)
-		s.swap(live)
+		e.swapResource(s, live)
 		s.loaded(live, len(b), e.now())
 		return nil
 	}

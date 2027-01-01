@@ -233,7 +233,10 @@ func forwardSniffed(ctx context.Context, out io.Writer, b []byte) error {
 // Never reuse SNI on the basis of the remote endpoint alone. Keep only a
 // bounded number of CID tuples and hold only identifiable handshake traffic.
 type udpSniffer struct {
-	opt *SniffOptions
+	opt           *SniffOptions // sender only; nil when TUN sniffing is disabled
+	tunGeneration uint64
+	tunContext    context.Context
+	freshInitial  *udpSniffState // sender only: one self-contained decision, not cached attribution
 	// Reply readers share only CID lookup, last and the published decision
 	// with sendLoop. Never hold mu during sniffing or forwarding.
 	mu      sync.Mutex
@@ -244,10 +247,15 @@ type udpSniffer struct {
 }
 
 type udpSniffState struct {
-	key       quicConnectionID
-	serverCID string // observed on a uniquely attributable subsequent long header
+	key            quicConnectionID
+	serverCID      string // observed on a uniquely attributable subsequent long header
+	tunFlow        uint64 // mapping that sent this visit; no reference to its socket or generation
+	scidReused     bool   // another untracked Initial precludes matching on the client SCID alone
+	ambiguousReply bool   // the same mapping also sent that other Initial
 
-	res     *sniffResult // decided; nil while sniffing
+	res     *sniffResult // immutable CID/visit identity; nil while sniffing
+	current *sniffResult // sender only: decision input under the current TUN policy
+	rawHost string       // sender only: reapply skip_domain and override after reload
 	q       *sniff.QUIC
 	quic    bool // at least one Initial was decrypted
 	held    []packet
@@ -278,7 +286,13 @@ func quicIDs(p []byte) (quicConnectionID, bool) {
 // A server Initial or Handshake echoes the client's SCID as its DCID,
 // possibly empty. Learn its nonempty SCID only for a unique live connection.
 func (u *udpSniffer) observeReply(peer Address, p []byte, idle time.Duration) {
-	if u == nil || !u.opt.udp.Contains(peer.Port) {
+	u.observeMappedReply(peer, p, idle, 0) // SOCKS has no TUN mapping.
+}
+
+func (u *udpSniffer) observeMappedReply(peer Address, p []byte, idle time.Duration, flowID uint64) {
+	// A retained connection may learn a server CID on its own mapping even
+	// after sniffing was disabled. A reply on another mapping proves nothing.
+	if u == nil {
 		return
 	}
 	id, ok := quicIDs(p)
@@ -297,10 +311,13 @@ func (u *udpSniffer) observeReply(peer Address, p []byte, idle time.Duration) {
 	now := time.Now()
 	var found *udpSniffState
 	for _, st := range u.targets[peer] {
+		if flowID != 0 && st.tunFlow != flowID {
+			continue
+		}
 		if st.key.version != id.version || st.key.scid != id.dcid || now.Sub(st.last) > idle {
 			continue
 		}
-		if found != nil {
+		if st.ambiguousReply || found != nil {
 			return
 		}
 		found = st
@@ -336,7 +353,11 @@ func (u *udpSniffer) connection(peer Address, p []byte, id quicConnectionID, lon
 			// Unconfirmed Initials still get independent reassembly state.
 			match = id == k || st.serverCID != "" && id.dcid == st.serverCID && id.scid == k.scid && id.version == k.version
 		case long:
-			match = id.version == k.version && id.scid == k.scid && (id.scid != "" || id.dcid == k.dcid || id.dcid == st.serverCID)
+			exact := id.dcid == k.dcid || st.serverCID != "" && id.dcid == st.serverCID
+			// The TUN source may outlive both policy and owner. A client SCID
+			// alone (including an early 0-RTT flight) is not a destination CID.
+			proxyHint := u.tunContext == nil && st.tunFlow == 0 && id.scid != "" && !st.scidReused
+			match = id.version == k.version && id.scid == k.scid && (exact || proxyHint)
 		case short:
 			match = bytes.HasPrefix(p[1:], []byte(k.dcid)) || st.serverCID != "" && bytes.HasPrefix(p[1:], []byte(st.serverCID))
 		}
@@ -361,14 +382,27 @@ const (
 
 // newUDPSniffer returns nil when the association is not sniffed.
 func (a *udpAssociation) newUDPSniffer() *udpSniffer {
-	im := inboundMetaOf(a.ctx)
-	if im == nil || im.sniff == nil || !im.sniff.Enabled || len(im.sniff.udp) == 0 {
+	var o *SniffOptions
+	if a.tunSend != nil {
+		o = a.server.current().tunUDPOptions()
+	} else if im := inboundMetaOf(a.ctx); im != nil {
+		o = a.server.udpOptions(im.sniff)
+	}
+	if o == nil {
 		return nil
 	}
-	if !im.sniff.OverrideDestination && !a.server.networkPolicy() {
+	return &udpSniffer{opt: o, targets: map[Address][]*udpSniffState{}}
+}
+
+func (s *Server) udpOptions(o *SniffOptions) *SniffOptions {
+	if o == nil || !o.Enabled || len(o.udp) == 0 || !o.OverrideDestination && !s.networkPolicy() {
 		return nil
 	}
-	return &udpSniffer{opt: im.sniff, targets: map[Address][]*udpSniffState{}}
+	return o
+}
+
+func (u *udpSniffer) wants(port uint16) bool {
+	return u.opt != nil && u.opt.udp.Contains(port)
 }
 
 func (u *udpSniffer) timerC() <-chan time.Time {
@@ -382,12 +416,15 @@ func (u *udpSniffer) timerC() <-chan time.Time {
 func (u *udpSniffer) close() {
 	if u.timer != nil {
 		u.timer.Stop()
+		u.timer = nil
 	}
 	for st := range u.states() {
 		for _, p := range st.held {
 			releaseUDPPayload(p.payload)
 		}
+		st.held, st.q = nil, nil
 	}
+	u.held = 0
 }
 
 func (u *udpSniffer) packetState(p packet, key quicConnectionID, long, initial bool, now time.Time, idle time.Duration) *udpSniffState {
@@ -397,7 +434,7 @@ func (u *udpSniffer) packetState(p packet, key quicConnectionID, long, initial b
 	if st == nil {
 		// Only a client Initial starts sniffing: anything else (a QUIC
 		// connection that predates the association, other UDP) is not held.
-		if !initial {
+		if !initial || !u.wants(p.target.Port) {
 			return nil
 		}
 		if u.count >= maxUDPSniffTargets {
@@ -405,6 +442,9 @@ func (u *udpSniffer) packetState(p packet, key quicConnectionID, long, initial b
 		}
 		if u.count >= maxUDPSniffTargets {
 			return nil
+		}
+		if u.targets == nil {
+			u.targets = make(map[Address][]*udpSniffState)
 		}
 		st = &udpSniffState{key: key, q: &sniff.QUIC{}, expires: now.Add(u.opt.Timeout.value()), last: now}
 		u.targets[p.target] = append(u.targets[p.target], st)
@@ -415,28 +455,53 @@ func (u *udpSniffer) packetState(p packet, key quicConnectionID, long, initial b
 }
 
 func (u *udpSniffer) packet(a *udpAssociation, p packet, idle time.Duration) {
-	if !u.opt.udp.Contains(p.target.Port) {
-		a.sendOwned(a.ctx, p, idle)
+	now := time.Now()
+	ctx := u.refreshTUN(a, now, idle)
+	wanted := u.wants(p.target.Port)
+	// Fence address-only visits before the packet can be held or dropped
+	// (including a full CID table). Disabled ports never inspect the SNI.
+	if a.tunState != nil && sniff.IsLongHeader(p.payload) {
+		a.tunState.markMixed(p.target)
+	}
+	if !wanted && (a.tunSend == nil || len(u.targets[p.target]) == 0) {
+		a.forwardOwned(ctx, p, idle)
 		return
 	}
-	now := time.Now()
 	key, long := quicIDs(p.payload)
 	long = long && key.dcid != "" // never index an empty client DCID as a short-header prefix
 	initial := long && sniff.IsInitial(p.payload)
 	st := u.packetState(p, key, long, initial, now, idle)
 	if st == nil {
-		a.sendOwned(a.ctx, p, idle)
+		if initial && wanted && a.tunSend != nil {
+			// Retained CIDs can fill the bounded table. Don't turn a new
+			// Initial into plain UDP merely because we can't track it.
+			a.server.counters.Dropped.Add(1)
+			releaseUDPPayload(p.payload)
+			return
+		}
+		a.forwardOwned(ctx, p, idle)
 		return
 	}
 	if st.res != nil {
-		a.sendOwned(withSniff(a.ctx, st.res), p, idle)
+		a.forwardOwned(st.context(ctx), p, idle)
 		return
 	}
 	if initial {
 		_, rawHost, status := st.q.AddRaw(p.payload)
 		switch status {
 		case sniff.Done:
-			u.decide(a, st, u.opt.applyResult(sniff.ProtoQUIC, rawHost), p, idle)
+			r := u.opt.applyResult(sniff.ProtoQUIC, rawHost)
+			if a.tunSend != nil {
+				st.rawHost = tunSniffName(rawHost)
+				if len(rawHost) > 256 {
+					r.host = strings.Clone(r.host)
+				}
+			}
+			if a.tunSend != nil && len(st.held) == 0 {
+				u.freshInitial = st
+			}
+			u.decide(a, st, r, p, idle)
+			u.freshInitial = nil
 			return
 		case sniff.NeedMore:
 			st.quic = true
@@ -462,26 +527,48 @@ func (u *udpSniffer) fallback(st *udpSniffState) *sniffResult {
 // decide fixes the target's result and sends the held datagrams, then p.
 func (u *udpSniffer) decide(a *udpAssociation, st *udpSniffState, r *sniffResult, p packet, idle time.Duration) {
 	u.mu.Lock()
-	st.res, st.q = r, nil
+	st.res, st.current, st.q = r, r, nil
 	u.mu.Unlock()
 	held := st.held
 	st.held = nil
-	ctx := withSniff(a.ctx, r)
-	for _, h := range held {
+	ctx := a.ctx
+	if u.tunContext != nil {
+		ctx = u.tunContext
+	}
+	ctx = withSniff(ctx, r)
+	for i, h := range held {
 		u.held -= len(h.payload)
-		a.sendOwned(ctx, h, idle)
+		a.forwardOwned(ctx, h, idle)
+		// Owner revocation discards the table, but this batch has already
+		// detached from it. Do not release a previous owner's queue twice.
+		if a.tunSend != nil && u.tunContext == nil {
+			for _, rest := range held[i+1:] {
+				releaseUDPPayload(rest.payload)
+			}
+			dropped := int64(len(held) - i - 1)
+			if p.payload != nil {
+				releaseUDPPayload(p.payload)
+				dropped++
+			}
+			a.server.counters.Dropped.Add(dropped)
+			return
+		}
 	}
 	if p.payload != nil {
-		a.sendOwned(ctx, p, idle)
+		a.forwardOwned(ctx, p, idle)
 	}
 }
 
 // expire gives up sniffing on targets past their timeout.
 func (u *udpSniffer) expire(a *udpAssociation, now time.Time, idle time.Duration) {
 	u.timer = nil
+	u.refreshTUN(a, now, idle)
 	for st := range u.states() {
 		if st.res == nil && !now.Before(st.expires) {
 			u.decide(a, st, u.fallback(st), packet{}, idle)
+			if a.tunSend != nil && u.tunContext == nil {
+				return
+			}
 		}
 	}
 	u.arm(now)
@@ -509,11 +596,21 @@ func (u *udpSniffer) arm(now time.Time) {
 	u.timer.Reset(next.Sub(now))
 }
 
-// gc drops decided targets idle for longer than udp_idle.
-func (u *udpSniffer) gc(now time.Time, idle time.Duration) {
+// gc runs under mu. A pending Initial whose port is no longer sniffed
+// must not time out into a new, unsniffed route after publication.
+func (u *udpSniffer) gc(now time.Time, idle time.Duration) (dropped int64) {
 	for k, bucket := range u.targets {
 		keep := bucket[:0]
 		for _, st := range bucket {
+			if st.res == nil && !u.wants(k.Port) {
+				for _, p := range st.held {
+					u.held -= len(p.payload)
+					releaseUDPPayload(p.payload)
+					dropped++
+				}
+				u.count--
+				continue
+			}
 			if st.res != nil && now.Sub(st.last) > idle {
 				u.count--
 				continue
@@ -527,7 +624,7 @@ func (u *udpSniffer) gc(now time.Time, idle time.Duration) {
 			u.targets[k] = keep
 		}
 	}
-
+	return dropped
 }
 
 // sniffTCP sniffs a TCP stream before its destination is dialed. early, when

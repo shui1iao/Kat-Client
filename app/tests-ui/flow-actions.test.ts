@@ -47,6 +47,14 @@ test('same-name exits stay distinct through the filter and capture all and only 
   assert.deepEqual([...exitLabels(['direct', 'alias'], () => 'Direct').values()], ['Direct（direct）', 'Direct（alias）']);
 });
 
+test('a qualified node alias cannot collide with built-in direct, in either order', () => {
+  for (const keys of [['direct', '内置'], ['内置', 'direct'], ['内置', 'direct', '直连（direct）', '直连（direct 2）']]) {
+    const names = exitLabels(keys, k => k === '内置' || k === 'direct' ? '直连' : k);
+    assert.equal(names.get('内置'), '直连（内置）');
+    assert.equal(new Set(names.values()).size, keys.length);
+  }
+});
+
 test('legacy and malformed lists retain visible rows, but cannot grant partial disconnects', () => {
   const list = normalizeConnections({ connection_instance: 'old', active: [
     { id: 1, chain: null }, { id: 2, member_ids: [2, -1], chain: ['direct'] },

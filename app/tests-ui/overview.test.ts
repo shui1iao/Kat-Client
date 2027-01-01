@@ -109,6 +109,12 @@ test('policy counters follow raw group identities, even for identical display la
   assert.equal(policyDistribution(legacy, [], x => x).total, 5);
 });
 
+test('a group named 直连 stays separate from the built-in route', () => {
+  const t = trafficOf({ groups: [{ name: '直连', up: 1, down: 9 }], direct_down: 5, direct_up: 0 });
+  const { slices } = policyDistribution(t, [], key => key);
+  assert.deepEqual(slices.map(s => [s.id, s.label, s.value]), [['直连', '直连', 10], ['direct', '直连（内置）', 5]]);
+});
+
 test('the domain count and ranking include only sites with recorded traffic', () => {
   const date = '2026-12-05';
   const t = trafficOf({ daily: [{ date, up: 4, down: 1, domains: [null, { name: 'empty', up: 0, down: 0 }, { name: 'site', up: 4, down: 1 }] }] });

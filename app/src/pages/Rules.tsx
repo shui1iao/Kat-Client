@@ -1,6 +1,7 @@
 import { metric } from '../components/metric';
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '../lib/toast';
+import { latestRead } from '../lib/epochGuard';
 import { detachedSaveError } from '../lib/formDraft';
 import { ruleValueParts } from '../lib/ruleSetValue';
 import { useVirtualRows } from '../lib/virtualRows';
@@ -29,6 +30,8 @@ import { countStr, SERIES_COLORS, shortDateTimeStr, showBytes } from '../client/
 import { updateResources } from '../client/resources';
 import type { Client } from '../client/useClient';
 import type { DocumentReply, Group, ResourceItem, ResourceReadReply, SourceObject } from '../client/types';
+
+const previewReads = latestRead();
 
 // Placeholder examples for the single-field rule editor (purely a typing hint).
 const RULE_EXAMPLE: Record<string, string> = {
@@ -114,6 +117,7 @@ export function Rules({
   const [judgeResult, setJudgeResult] = useState<TargetPreview | null>(null);
   const [judgeError, setJudgeError] = useState('');
   const judgeReq = useRef(0);
+  const judgePending = useRef(false);
   const judgeInputRef = useRef<HTMLInputElement>(null);
   const judgeBtnRef = useRef<HTMLButtonElement>(null);
   const ruleScrollRef = useRef<HTMLDivElement>(null);
@@ -128,9 +132,14 @@ export function Rules({
   const resGen = useRef(0);
   const resLocked = useRef(false);
 
+  const setJudgePending = (value: boolean) => {
+    judgePending.current = value;
+    setJudgeBusy(value);
+  };
   const resetJudge = () => {
+    previewReads.discard();
     judgeReq.current++;
-    setJudgeBusy(false);
+    setJudgePending(false);
     setJudgeResult(null);
     setJudgeError('');
   };
@@ -141,8 +150,8 @@ export function Rules({
   useLayoutEffect(() => {
     if (activeView !== 'rules') closeJudge();
     else resetJudge();
-    return () => { judgeReq.current++; };
-  }, [activeView, c.source]);
+    return () => { judgeReq.current++; previewReads.discard(); };
+  }, [activeView, c.source, c.connected, c.hasHost]);
 
   // An index cannot survive a document refresh, even when the visible rows look identical.
   useLayoutEffect(() => {
@@ -285,24 +294,27 @@ export function Rules({
     requestAnimationFrame(() => reveal(0));
   };
 
-  const runPreview = async () => {
+  const runPreview = () => {
     const input = judgeTarget.trim();
-    if (!input || judgeBusy || !c.hasHost) return;
+    if (!judgeOpen || !input || judgeBusy || judgePending.current || !c.hasHost || !c.connected) return;
     const id = ++judgeReq.current;
-    setJudgeBusy(true);
+    setJudgePending(true);
     setJudgeError('');
     setJudgeResult(null);
-    try {
-      const reply = normalizeTargetPreview<TargetPreview>(await core<unknown>('routing.previewTarget', { target: input }));
-      if (judgeReq.current === id) {
-        setJudgeResult(reply);
-        scrollToHitRow(reply);
+    void previewReads.run(async () => {
+      if (judgeReq.current !== id) return;
+      try {
+        const reply = normalizeTargetPreview<TargetPreview>(await core<unknown>('routing.previewTarget', { target: input }));
+        if (judgeReq.current === id) {
+          setJudgeResult(reply);
+          scrollToHitRow(reply);
+        }
+      } catch (e) {
+        if (judgeReq.current === id) setJudgeError(errorText(e));
+      } finally {
+        if (judgeReq.current === id) setJudgePending(false);
       }
-    } catch (e) {
-      if (judgeReq.current === id) setJudgeError(errorText(e));
-    } finally {
-      if (judgeReq.current === id) setJudgeBusy(false);
-    }
+    });
   };
 
   // document.apply releases doc.saving before the save lane finishes readback.
@@ -695,7 +707,7 @@ export function Rules({
                     autoComplete="off"
                     spellCheck={false}
                     value={judgeTarget}
-                    disabled={judgeBusy || !c.connected}
+                    disabled={!c.connected}
                     onChange={(e) => {
                       setJudgeTarget(e.target.value);
                       resetJudge();

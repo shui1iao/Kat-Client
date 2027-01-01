@@ -177,20 +177,37 @@ func TestConnectionGroupOrderMembersAndEmptyLists(t *testing.T) {
 		}
 		c.ProcessName = name
 		active = append(active, c)
-		closed = append(closed, kernel.ClosedConn{ConnInfo: c, End: time.Unix(int64(i), 0)})
+		end := time.Unix(int64(i), 0)
+		c.Start = end.Add(-time.Duration(c.DurationMS) * time.Millisecond)
+		closed = append(closed, kernel.ClosedConn{ConnInfo: c, End: end})
 	}
 	a := mergeActiveConns(active)
 	b := mergeClosedConns(closed)
 	if len(a) != 2 || len(b) != 2 || a[0].Target != "192.168.0.0/16:80" || a[0].Chain == nil || b[1].Chain == nil || a[0].ProcessName != "alpha" || b[1].ProcessName != "beta" {
 		t.Fatalf("grouping mismatch: %+v / %+v", a, b)
 	}
-	if !slices.Equal(a[0].MemberIDs, []uint64{1, 2, 4, 6}) || !slices.Equal(a[1].MemberIDs, []uint64{3, 5}) || a[0].DurationMS != 6 || b[0].DurationMS != 13 || b[0].Down != 4 || b[0].End.Unix() != 5 {
+	if !slices.Equal(a[0].MemberIDs, []uint64{1, 2, 4, 6}) || !slices.Equal(a[1].MemberIDs, []uint64{3, 5}) || a[0].DurationMS != 6 || b[0].DurationMS != 5001 || !b[0].Start.Equal(closed[0].Start) || b[0].Down != 4 || b[0].End.Unix() != 5 {
 		t.Fatalf("lost group members: %+v / %+v", a, b)
 	}
 	active[0].Chain = []string{"a|b"}
 	active[1].Chain = []string{"a", "b"}
 	if len(mergeActiveConns(active[:2])) != 2 {
 		t.Fatal("ambiguous chain key")
+	}
+}
+
+func TestClosedConnectionSpanWithParallelMembers(t *testing.T) {
+	start := time.Date(2027, 1, 1, 21, 22, 30, 0, time.UTC)
+	end := start.Add(2 * time.Minute)
+	var rows []kernel.ClosedConn
+	for i, lag := range []time.Duration{time.Second, 0, 0} {
+		c := kernel.ConnInfo{ID: uint64(i + 1), Network: "tcp", Target: "example.com:443", Start: start.Add(lag), Up: 2, Down: 3}
+		c.DurationMS = end.Sub(c.Start).Milliseconds()
+		rows = append(rows, kernel.ClosedConn{ConnInfo: c, End: end})
+	}
+	got := mergeClosedConns(rows)
+	if len(got) != 1 || !got[0].Start.Equal(start) || !got[0].End.Equal(end) || got[0].DurationMS != 120000 || got[0].Up != 6 || got[0].Down != 9 {
+		t.Fatalf("expected one two-minute interval with all bytes: %+v", got)
 	}
 }
 

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { copyNodeName } from '../src/client/nodeRows.ts';
 import { nodeFormValue } from '../src/client/entityValidation.ts';
-import { createEpochGuard } from '../src/lib/epochGuard.ts';
+import { createEpochGuard, latestRead } from '../src/lib/epochGuard.ts';
 import { createLogCursor } from '../src/client/seqLogStream.ts';
 import { locatePath, extractEntityRawJson, attachRawEntityJson, editDocument } from '../src/client/document.ts';
 import { networkDraft, patchNetwork } from '../src/client/daily.ts';
@@ -41,6 +41,24 @@ test('NodeEditor binds raw n.name (never c.label) and preserves filter_name whil
   const cEmoji = copyNodeName(emojiName, taken);
   assert.equal(enc.encode(cEmoji).length <= 64, true);
   assert.equal(cEmoji.includes('\ufffd'), false);
+});
+
+test('a busy preview admits only the newest replacement and discards work on close', async () => {
+  const lane = latestRead();
+  const seen: string[] = [];
+  const slow = Promise.withResolvers<void>();
+  const drained = lane.run(async () => { seen.push('both'); await slow.promise; });
+  void lane.run(async () => { seen.push('A'); });
+  void lane.run(async () => { seen.push('AAAA'); });
+  assert.deepEqual(seen, ['both']);
+  slow.resolve();
+  await drained;
+  assert.deepEqual(seen, ['both', 'AAAA']);
+  const last = lane.run(async () => { seen.push('explicit'); });
+  void lane.run(async () => { seen.push('abandoned'); });
+  lane.discard();
+  await last;
+  assert.deepEqual(seen, ['both', 'AAAA', 'explicit']);
 });
 
 test('createEpochGuard discards stale in-flight poll responses after disconnect/clear/pause', async () => {

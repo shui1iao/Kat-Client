@@ -1,3 +1,4 @@
+import { parseInstant } from '../lib/instant';
 import type { DocumentFormat, DocumentSource, DesktopSettingsReply, DesktopPreferences, SaveReply, DiagnosticReply, LogEntry } from './types';
 import { replyFormat, type DocumentSession } from './session';
 import { setField } from './document';
@@ -49,42 +50,55 @@ export function dnsCacheError(v: NetworkDraft): string {
   return '';
 }
 
+export const PORT_KEYS = ['http_port', 'socks_port', 'mixed_port'] as const;
+type PortKey = typeof PORT_KEYS[number];
+
+// Both the form and the final edit must check the proposed combination against
+// the latest accepted values, not against untouched fields of an older draft.
+export function networkPorts(client: DocumentSource['client'], v: NetworkDraft, changed: ReadonlySet<keyof NetworkDraft>) {
+  const ports: Record<PortKey, number | undefined> = {
+    http_port: client.http_port ?? 7890,
+    socks_port: client.socks_port ?? 7891,
+    mixed_port: client.mixed_port,
+  };
+  const errors: Partial<Record<PortKey, string>> = {};
+  for (const key of PORT_KEYS) {
+    if (!changed.has(key)) continue;
+    const raw = v[key].trim();
+    if (key === 'mixed_port' && (raw === '' || raw === '0')) {
+      ports[key] = undefined;
+      continue;
+    }
+    const n = Number(raw);
+    if (!/^[0-9]+$/.test(raw) || n < 1 || n > 65535) {
+      errors[key] = key === 'mixed_port' ? '混合端口须为 1–65535，留空或填 0 关闭' : '请输入 1–65535 之间的整数';
+      ports[key] = undefined;
+    } else {
+      ports[key] = n;
+    }
+  }
+  function conflict(a: PortKey, b: PortKey, message: string) {
+    if (!ports[a] || ports[a] !== ports[b]) return;
+    if (changed.has(a)) errors[a] ??= message;
+    if (changed.has(b)) errors[b] ??= message;
+  }
+  conflict('http_port', 'socks_port', 'HTTP 与 SOCKS5 端口不能相同');
+  conflict('mixed_port', 'http_port', '混合端口不能与 HTTP 端口相同');
+  conflict('mixed_port', 'socks_port', '混合端口不能与 SOCKS5 端口相同');
+  return { ports, errors, firstError: errors.http_port || errors.socks_port || errors.mixed_port };
+}
+
 export function patchNetwork(d: DocumentSource, v: NetworkDraft, changed: ReadonlySet<keyof NetworkDraft>) {
   if (changed.has('cache_entries') || changed.has('dns_mode') || changed.has('servers')) {
     const error = dnsCacheError(v);
     if (error) throw new Error(error);
   }
-  const nextPorts: { http_port?: number; socks_port?: number; mixed_port?: number } = {
-    http_port: d.client.http_port,
-    socks_port: d.client.socks_port,
-    mixed_port: d.client.mixed_port,
-  };
-  for (const key of ['http_port', 'socks_port'] as const) {
-    if (changed.has(key)) {
-      const n = v[key] === '' ? undefined : Number(v[key]);
-      if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 65535)) throw new Error('端口须为 1–65535');
-      nextPorts[key] = n;
+  if (PORT_KEYS.some(key => changed.has(key))) {
+    const { ports, firstError } = networkPorts(d.client, v, changed);
+    if (firstError) throw new Error(firstError);
+    for (const key of PORT_KEYS) {
+      if (changed.has(key)) setField(d.client, key, ports[key]);
     }
-  }
-  if (changed.has('mixed_port')) {
-    const raw = v.mixed_port.trim();
-    const n = raw === '' || raw === '0' ? undefined : Number(raw);
-    if (n !== undefined && (!Number.isInteger(n) || n < 1 || n > 65535)) throw new Error('混合端口须为 1–65535（留空或 0 为关闭）');
-    nextPorts.mixed_port = n;
-  }
-  if (
-    (changed.has('http_port') || changed.has('socks_port') || changed.has('mixed_port')) &&
-    nextPorts.mixed_port !== undefined &&
-    nextPorts.mixed_port > 0
-  ) {
-    const effHttp = nextPorts.http_port ?? 7890;
-    const effSocks = nextPorts.socks_port ?? 7891;
-    if (nextPorts.mixed_port === effHttp || nextPorts.mixed_port === effSocks) {
-      throw new Error('混合端口不能与 HTTP 或 SOCKS 端口相同');
-    }
-  }
-  for (const key of ['http_port', 'socks_port', 'mixed_port'] as const) {
-    if (changed.has(key)) setField(d.client, key, nextPorts[key]);
   }
   if (changed.has('allow_lan')) setField(d.client, 'allow_lan', v.allow_lan);
   if (changed.has('ipv6')) setField(d.client, 'ipv6', v.ipv6);
@@ -279,19 +293,6 @@ export function tunDiagnosticText(e: LogEntry): string {
     .join(' · ');
 }
 
-// Go trims trailing zeroes in RFC3339Nano. Parse the offset at whole-second
-// precision and keep the fraction separate: epoch nanoseconds would lose bits.
-function diagnosticTime(value: string) {
-  const match = /^(\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(value);
-  if (!match) return null;
-  const [, whole, fraction = '', zone] = match;
-  const ms = Date.parse(whole + zone);
-  // Date.parse can silently carry an impossible day into the next month.
-  const day = Number(whole.slice(8, 10));
-  if (!Number.isFinite(ms) || (day > 28 && new Date(whole + 'Z').getUTCDate() !== day)) return null;
-  return { ms, nanos: Number(fraction.padEnd(9, '0')) };
-}
-
 export function diagnosticEvents(data: DiagnosticReply | null, level: string, search: string) {
   const source = (e: LogEntry, fallback: string) => ({
     ...e,
@@ -312,7 +313,7 @@ export function diagnosticEvents(data: DiagnosticReply | null, level: string, se
       seen.add(key);
       return true;
     })
-    .map(event => ({ event, at: diagnosticTime(event.time) }))
+    .map(event => ({ event, at: parseInstant(event.time) }))
     .sort((a, b) => {
       const seq = (b.event.seq ?? 0) - (a.event.seq ?? 0);
       if (a.at && b.at) return b.at.ms - a.at.ms || b.at.nanos - a.at.nanos || seq;

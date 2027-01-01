@@ -115,7 +115,7 @@ export function WeekBars({
                 data-day={d.label}
                 className="wb-col"
                 role="img"
-                aria-label={`${name} 代理 ${showBytes(d.proxy)}，Direct ${showBytes(d.direct)}，下载 ${showBytes(d.down)}，上传 ${showBytes(d.up)}`}
+                aria-label={`${name} 代理 ${showBytes(d.proxy)}，直连 ${showBytes(d.direct)}，下载 ${showBytes(d.down)}，上传 ${showBytes(d.up)}`}
                 onMouseMove={(e) => setHover({ index: i, anchor: { target: e.currentTarget, x: e.clientX, y: e.clientY } })}
                 opacity={hover && !isHovered ? 0.56 : 1}
               >
@@ -189,7 +189,7 @@ export function WeekBars({
               </div>
               <div>
                 <i style={{ background: 'var(--direct)' }} />
-                <span>Direct</span>
+                <span>直连</span>
                 <b>{metric(showBytes(active.direct))}</b>
               </div>
             </>

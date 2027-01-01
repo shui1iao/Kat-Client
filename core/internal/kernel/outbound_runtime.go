@@ -352,7 +352,8 @@ func (s *Server) router() (*route.Engine, error) {
 // decide applies the existing destination checks (zero port, DNS name
 // syntax) and then the rule engine. Reject is returned as errRouteReject;
 // Direct carries the dialable candidates; host is the normalized target host.
-func (s *Server) decide(ctx context.Context, network string, a Address, src netip.Addr) (d route.Decision, host string, err error) {
+func (s *Server) decide(ctx context.Context, network string, a Address, src netip.Addr, capture ...*switchRoute) (d route.Decision, host string, err error) {
+	original := a
 	if a.Port == 0 {
 		return d, "", errors.New("zero destination port")
 	}
@@ -442,6 +443,22 @@ func (s *Server) decide(ctx context.Context, network string, a Address, src neti
 	if e != nil {
 		return d, "", e
 	}
+	var revision uint64
+	var proof switchProcess
+	record := len(capture) > 0 && capture[0] != nil && s.connectionSink != nil
+	if record {
+		// Observe only a lookup the router actually asks for. The independent
+		// best-effort display worker may be saturated or still running.
+		revision = r.ResourceRevision()
+		m.ProcessLookup = func() (string, string) {
+			name, status := lookup()
+			proof.queried = true
+			if status == "known" {
+				proof.name = name
+			}
+			return name, status
+		}
+	}
 	if s.tunDNSActive() {
 		d, e = r.DecideClientDNS(ctx, m, s.lookup, s.directLookup, s.strictRuleDNS(host))
 	} else {
@@ -477,6 +494,13 @@ func (s *Server) decide(ctx context.Context, network string, a Address, src neti
 				host = name
 			}
 		}
+	}
+	if record {
+		// Only normal router decisions reach here (not DNS or a diagnostic
+		// override). Never retain contexts, lookup closures or event hooks.
+		m.ProcessLookup, m.ProcessCause, m.ProcessSkipped = nil, nil, nil
+		m.SkipUnavailableProcess = false
+		*capture[0] = switchRoute{target: original, meta: m, head: decisionHead(d), revision: revision, process: proof}
 	}
 	return d, host, nil
 }

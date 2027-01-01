@@ -393,8 +393,17 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if ctx.Err() != nil {
 		return nil, requestCanceled()
 	}
+	var acceptedSwitch *kernel.ClientRouteSwitch
+	var appliedGeneration uint64
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		h.mu.Unlock()
+		// Finish synchronously, but never hold up other host requests for
+		// rule replay. CloseChanged fences a superseding publication itself.
+		if acceptedSwitch != nil {
+			acceptedSwitch.CloseChanged(appliedGeneration)
+		}
+	}()
 	if ctx.Err() != nil {
 		return nil, requestCanceled()
 	}
@@ -433,7 +442,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if e := legacyDelta(h.doc, d); e != nil {
 		return nil, e
 	}
-	selection := pendingID == "" && selectionOnly(h.doc, d)
+	selection := pending == nil && selectionOnly(h.doc, d)
 	if pending == nil {
 		normalized, err := recordSubscriptionEdits(h.doc, d)
 		if err != nil {
@@ -538,7 +547,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		changed := manualSelectionChanges(h.doc.config, d.config)
 		var ids []uint64
 		if d.client.CloseOnSwitch == nil || *d.client.CloseOnSwitch {
-			ids = h.server.ClientGroupConnectionIDs(changed)
+			ids = h.server.ClientGroupConnectionIDsContext(ctx, changed)
 		}
 		changes := []kernel.GroupConfig{}
 		for _, gc := range d.config.Groups {
@@ -573,10 +582,14 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	}
 	applied := h.server != nil && applyRuntime
 	var switchedIDs []uint64
+	var routeSwitch *kernel.ClientRouteSwitch
 	// Subscription refresh is not a user selection. Failed/canceled writes do
 	// not close anything; commit first, then close the captured old flows only.
-	if applied && pendingID == "" && (d.client.CloseOnSwitch == nil || *d.client.CloseOnSwitch) {
-		switchedIDs = h.server.ClientGroupConnectionIDs(manualSelectionChanges(h.doc.config, d.config))
+	if applied && pending == nil && (d.client.CloseOnSwitch == nil || *d.client.CloseOnSwitch) {
+		switchedIDs = h.server.ClientGroupConnectionIDsContext(ctx, manualSelectionChanges(h.doc.config, d.config))
+		if manualRouteSwitch(h.doc.client, d.client) {
+			routeSwitch = h.server.ClientCaptureRouteSwitchContext(ctx)
+		}
 	}
 	tunExcludeUpdated := false
 	if h.tun != nil && !prefixesEqual(h.doc.tunExcludeCIDRs, d.tunExcludeCIDRs) {
@@ -600,7 +613,8 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 		// The saved candidate is still reversible until the kernel admits
 		// commit. After that call succeeds, finish acceptance even if the
 		// caller cancels: never report cancellation for a committed change.
-		if _, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d)); err != nil {
+		reload, err := h.server.ApplyConfigContext(ctx, h.runtimeConfig(d))
+		if err != nil {
 			lostSOCKS := !h.ownsSOCKSLocked()
 			if failure := h.rollbackApplyLocked(tx, tunExcludeUpdated, lostSOCKS); failure != nil {
 				return nil, failure
@@ -614,6 +628,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 			applyFailure = fail("apply_failed", "kernel", "Previous file and running generation restored")
 			return nil, applyFailure
 		}
+		appliedGeneration = reload.Generation
 		if sameHTTPPortHostSwap {
 			old := h.bridge
 			old.retire()
@@ -727,6 +742,7 @@ func (h *Host) applyContext(ctx context.Context, text string, formats ...Documen
 	if applied && len(switchedIDs) > 0 {
 		h.server.ClientCloseConnections(switchedIDs)
 	}
+	acceptedSwitch = routeSwitch
 	previous := h.doc
 	acceptedDir := ""
 	isSubscription := pending != nil
@@ -1015,6 +1031,14 @@ func (h *Host) Close() error {
 		return e
 	}
 	return nil
+}
+
+// Both the sidebar and tray edit the document. A stored global preference
+// is inert in rule mode; direct-mode transitions are not selection changes.
+func manualRouteSwitch(before, after Client) bool {
+	return before.Mode == "rule" && after.Mode == "global" ||
+		before.Mode == "global" && after.Mode == "rule" ||
+		before.Mode == "global" && after.Mode == "global" && before.GlobalGroup != after.GlobalGroup
 }
 
 func manualSelectionChanges(before, after kernel.Config) []string {

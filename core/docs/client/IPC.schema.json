@@ -2729,7 +2729,7 @@
         "close_on_switch": {
           "type": "boolean",
           "default": true,
-          "description": "After a committed manual selected/fixed change, close only captured existing flows whose strategy chain contains the changed group. Automatic switches never close flows."
+          "description": "After a successful manual selected/fixed change, close captured flows that used the changed group. Switching rule/global or changing the active global group also closes captured flows with a confirmed policy change. Keep uncertain routes. Automatic selections and subscription refreshes do not trigger this cleanup."
         }
       },
       "additionalProperties": true

@@ -78,6 +78,20 @@ func (e *Engine) Resources() []ResourceView {
 	}
 	return out
 }
+
+// ResourceRevision is local to this engine. Zero denotes the original loaded
+// data; an odd value is never a stable snapshot. A caller comparing several
+// decisions must check the same even revision before and after the work.
+func (e *Engine) ResourceRevision() uint64 { return e.resourceRevision.Load() }
+
+// Both local and background publications already serialize on e.mu. Bracket
+// only the live swap, not downloads, parsing, disk I/O or failed attempts.
+func (e *Engine) swapResource(s *source, value any) {
+	e.resourceRevision.Add(1)
+	s.swap(value)
+	e.resourceRevision.Add(1)
+}
+
 func (e *Engine) RefreshResource(ctx context.Context, kind, name string) error {
 	return e.RefreshResourceWith(ctx, kind, name, nil, nil)
 }
@@ -154,7 +168,7 @@ func (e *Engine) reloadLocal(ctx context.Context, s *source, read func(string, i
 			return ErrResourceRefresh
 		}
 		cachePut(s.path, cacheKey(s, b), v)
-		s.swap(v)
+		e.swapResource(s, v)
 		s.loaded(v, len(b), e.now())
 		return nil
 	}

@@ -80,6 +80,7 @@ export const TitleBar = memo(function TitleBar({
       <div className="titlebar-heading">
         {title && <h1 className="page-title">{title}</h1>}
       </div>
+      <span className="list-pause-status" role="status">已暂停</span>
       <div className="titlebar-spacer" />
       {onTheme && (
         // The style sheet shows the glyph for the theme in use, also when Windows changes it.

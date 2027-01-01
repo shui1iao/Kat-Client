@@ -7,6 +7,8 @@ import {
   dnsCacheError,
   MAX_TUN_EXCLUDE_CIDRS,
   networkDraft,
+  networkPorts,
+  PORT_KEYS,
   parseTunExcludeCidrs,
   patchNetwork,
   patchTunExcludeCidrs,
@@ -92,6 +94,12 @@ function useNetworkSaveError(c: Client, action: string) {
 
 const customFields = ['servers', 'respect_rules'] as const;
 
+const portLabels = {
+  http_port: { title: 'HTTP 端口', hint: '系统代理使用此端口。' },
+  socks_port: { title: 'SOCKS5 端口', hint: '' },
+  mixed_port: { title: '混合端口', hint: '同时支持 HTTP 和 SOCKS5，留空或填 0 关闭。' },
+};
+
 function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
   const accepted = useMemo(() => networkDraft(c.source!), [c.source]);
   const inactive = section === 'dns' && accepted.dns_mode !== 'custom' ? customFields : undefined;
@@ -130,8 +138,9 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
   // Another page may have switched to system DNS while this form was away.
   // Only an explicit local mode change may discard custom-only edits on save.
   const hiddenCustom = value.dns_mode !== 'custom' && inactive?.some(key => changed.has(key));
+  const portCheck = section === 'ports' ? networkPorts(c.source!.client, value, changed) : null;
   const save = async () => {
-    if (hiddenCustom) return;
+    if (hiddenCustom || portCheck?.firstError) return;
     const onError = begin();
     try {
       await draft.save((val, ch) => c.edit((d) => patchNetwork(d, val, ch), onError));
@@ -143,10 +152,10 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
     set('servers', moveItem(value.servers, i, dir));
   };
 
-  const lanPending = changed.has('allow_lan') || changed.has('http_port') || changed.has('socks_port') || changed.has('mixed_port');
-  const effHttpPort = value.http_port ? Number(value.http_port) : (!changed.has('http_port') && c.status?.local?.http.port) || 7890;
-  const effSocksPort = value.socks_port ? Number(value.socks_port) : (!changed.has('socks_port') && c.status?.local?.socks.port) || 7891;
-  const effMixedPort = Number(value.mixed_port) || 0;
+  const lanPending = changed.has('allow_lan') || PORT_KEYS.some(key => changed.has(key));
+  const effHttpPort = portCheck?.ports.http_port ?? 7890;
+  const effSocksPort = portCheck?.ports.socks_port ?? 7891;
+  const effMixedPort = portCheck?.ports.mixed_port ?? 0;
 
   return (
     <form
@@ -158,40 +167,29 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
     >
       {section === 'ports' && (
         <>
-          <SettingRow title="HTTP 端口" hint="系统代理使用此端口。">
-            <input
-              className="inp num set-inp-xs"
-              aria-label="HTTP 端口"
-              type="number"
-              min="1"
-              max="65535"
-              value={value.http_port}
-              onChange={(e) => set('http_port', e.target.value)}
-            />
-          </SettingRow>
-          <SettingRow title="SOCKS5 端口">
-            <input
-              className="inp num set-inp-xs"
-              aria-label="SOCKS5 端口"
-              type="number"
-              min="1"
-              max="65535"
-              value={value.socks_port}
-              onChange={(e) => set('socks_port', e.target.value)}
-            />
-          </SettingRow>
-          <SettingRow title="混合端口" hint="同时支持 HTTP 和 SOCKS5，留空关闭。">
-            <input
-              className="inp num set-inp-xs"
-              aria-label="混合端口"
-              type="number"
-              min="0"
-              max="65535"
-              placeholder="关闭"
-              value={value.mixed_port}
-              onChange={(e) => set('mixed_port', e.target.value)}
-            />
-          </SettingRow>
+          {PORT_KEYS.map(key => {
+            const { title, hint } = portLabels[key];
+            const message = portCheck?.errors[key];
+            const errorId = `port-error-${key}`;
+            return (
+              <SettingRow key={key} title={title} hint={message
+                ? <span className="port-error" role="status" id={errorId}>{message}</span>
+                : hint}>
+                <input
+                  className="inp num set-inp-xs"
+                  aria-label={title}
+                  aria-invalid={!!message}
+                  aria-describedby={message ? errorId : undefined}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={key === 'mixed_port' ? '关闭' : undefined}
+                  value={value[key]}
+                  onChange={(e) => set(key, e.target.value)}
+                />
+              </SettingRow>
+            );
+          })}
           <SettingRow title="启用 IPv6">
             <SettingSwitch
               ariaLabel="启用 IPv6"
@@ -208,7 +206,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
               onToggle={(next) => set('allow_lan', next)}
             />
           </SettingRow>
-          {value.allow_lan && (
+          {value.allow_lan && !portCheck?.firstError && (
             <div className="set-block lan-entries">
               <div className="set-block-head">
                 <span>局域网接入地址</span>
@@ -340,7 +338,7 @@ function NetworkForm({ c, section }: { c: Client; section: 'ports' | 'dns' }) {
         >
           取消更改
         </button>
-        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty || hiddenCustom}>
+        <button className="btn sm primary" type="submit" disabled={!changed.size || saving || c.doc.dirty || hiddenCustom || !!portCheck?.firstError}>
           <StableText
             current={changed.size && saving ? '保存中…' : section === 'dns' ? '保存 DNS' : '保存网络参数'}
             items={section === 'dns' ? ['保存 DNS', '保存中…'] : ['保存网络参数', '保存中…']}

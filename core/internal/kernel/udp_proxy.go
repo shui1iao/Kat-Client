@@ -558,6 +558,8 @@ func (a *udpAssociation) dropProxy(ses *proxySession) {
 		delete(a.directConflicts, ses.isolated)
 	}
 	if a.proxies[ses.name] == ses {
+		// A replacement channel on this association is not the one captured.
+		a.flow.noteSwitchRoute(nil)
 		delete(a.proxies, ses.name)
 	}
 	a.mu.Unlock()

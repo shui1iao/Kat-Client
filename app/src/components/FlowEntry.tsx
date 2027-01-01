@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent, type MouseEventHandler, type ReactNode } from 'react';
+import { useState, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import { clockStr } from '../client/display';
 import { flowRuleDraft, type FlowRuleSource } from '../client/flowRule';
 import type { ClosedConnection, ConnectionInfo, ConnLogEntry } from '../client/types';
@@ -50,7 +50,7 @@ type FlowEntryProps = ReturnType<typeof useFlowEntries>['entryProps'] & {
       kind: 'active' | 'closed';
       entry: ConnectionInfo | ClosedConnection;
       nested: boolean;
-      onContextMenu: MouseEventHandler<HTMLDivElement>;
+      context: Pick<HTMLAttributes<HTMLDivElement>, 'onPointerDown' | 'onKeyDownCapture' | 'onContextMenu' | 'onBlur'>;
       extraActions?: () => ReactNode;
     }
 );
@@ -68,7 +68,7 @@ export function FlowEntry(props: FlowEntryProps) {
         {...flowToggleProps(open, onToggle)}
         data-conn-id={log ? undefined : props.entry.id}
         aria-label={log ? '连接日志 ' + name : undefined}
-        onContextMenu={log ? undefined : props.onContextMenu}
+        {...(!log && props.context)}
       >
         {log && (
           <time className="num muted" {...tip(props.entry.time)}>

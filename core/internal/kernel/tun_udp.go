@@ -1,14 +1,17 @@
 package kernel
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
 	"github.com/shui1iao/Kat/internal/flowstats"
 	"github.com/shui1iao/Kat/internal/outbound"
 	"github.com/shui1iao/Kat/internal/procattr"
+	"github.com/shui1iao/Kat/internal/route"
 	"github.com/shui1iao/Kat/internal/tunstack"
 	"io"
+	"iter"
 	"net"
 	"net/netip"
 	"runtime"
@@ -25,6 +28,26 @@ type tunNATKey struct {
 	epoch   uint64
 	binding string
 }
+
+// A visit identifies an existing logical path across publication. It is NOT
+// a NAT key: all targets of a policy still use one endpoint-independent PC.
+// In particular a different QUIC connection at the same IP gets a new decision.
+type tunUDPTarget struct {
+	target Address
+	sniff  *sniffResult
+}
+
+const tunUDPHistoryLimit = 4096 // per mapping, independently for visits and reply meters
+
+type tunUDPVisit struct {
+	v        *tunNATSession
+	dst      Address
+	host     string
+	revision uint64 // stable resource revision of v.f.s, not the accepting server
+	input    *routeReplayKey
+	recent   *list.Element // in v.visited; only accessed under u.mu
+}
+
 type tunUDPState struct {
 	a             *udpAssociation
 	c             net.Conn
@@ -37,7 +60,12 @@ type tunUDPState struct {
 	mu            sync.Mutex
 	proofMu       sync.RWMutex // only owner proofs fence device submissions, not table lookups
 	sessions      map[tunNATKey]*tunNATSession
-	pcWG          sync.WaitGroup
+	older         map[*tunNATSession]struct{}  // live mappings displaced by a new generation with the same key
+	visits        map[tunUDPTarget]tunUDPVisit // under mu; removed with the owning mapping
+	// Sender only. Negative evidence, never a route or a socket reference.
+	mixed      map[Address]*list.Element
+	mixedOrder list.List
+	pcWG       sync.WaitGroup
 }
 type tunNATSession struct {
 	u           *tunUDPState
@@ -49,6 +77,8 @@ type tunNATSession struct {
 	assocID     string
 	policyStr   string
 	lastDecided Address
+	visited     list.List     // tunUDPTarget, newest first, under u.mu
+	metaRev     atomic.Uint64 // publication order across sender and reply reader
 	metaDone    bool
 	metaShared  bool
 	metaPeer    netip.AddrPort
@@ -67,6 +97,7 @@ type tunNATSession struct {
 	unvisited   bool
 	routeMu     sync.Mutex
 	routes      map[netip.AddrPort]tunPeerRoute
+	peers       list.List // netip.AddrPort, newest first, under routeMu
 }
 
 // Route accounting is independent of the association-level display fields.
@@ -75,6 +106,20 @@ type tunPeerRoute struct {
 	host, member string
 	rt           *udpRoute
 	ambiguous    bool
+	recent       *list.Element
+}
+
+// Caller holds the history's lock across insertion in both indexes. Reuse
+// the cold node at capacity; no scan or wholesale invalidation on overflow.
+func tunHistoryInsert[K comparable, V any](order *list.List, entries map[K]V, key K) *list.Element {
+	if order.Len() < tunUDPHistoryLimit {
+		return order.PushFront(key)
+	}
+	cold := order.Back()
+	delete(entries, cold.Value.(K))
+	cold.Value = key
+	order.MoveToFront(cold)
+	return cold
 }
 
 func (v *tunNATSession) meters(host, member string) *udpRoute {
@@ -88,30 +133,42 @@ func (v *tunNATSession) meters(host, member string) *udpRoute {
 	return v.f.udpRouteFor(v.key.rule, chain, normalizeDomainKey(host))
 }
 
+// routeMu -> f.mu, never the reverse. Linearize with switch revalidation
+// BEFORE exposing sharing to either path. Display snapshots can arrive late.
+func (v *tunNATSession) shareLocked() {
+	if !v.shared {
+		v.f.noteSwitchRoute(nil)
+		v.shared = true
+		v.f.clearSharedUDPTarget()
+	}
+}
+
 // The writer publishes immutable meters before WriteTo, so immediate replies
 // are charged to the peer rather than whichever target was visited last.
-func (v *tunNATSession) rememberPeer(peer netip.AddrPort, host, member string) (*udpRoute, bool) {
+func (v *tunNATSession) rememberPeer(peer netip.AddrPort, host, member string) *udpRoute {
 	v.routeMu.Lock()
 	defer v.routeMu.Unlock()
 	if !peer.IsValid() {
-		return v.meters(host, member), v.shared
+		return v.meters(host, member)
 	}
 	prev, ok := v.routes[peer]
-	if ok && prev.host == host && prev.member == member {
-		return prev.rt, v.shared
-	}
-	if !ok && len(v.routes) >= 4096 {
-		clear(v.routes)
+	if prev.recent != nil {
+		v.peers.MoveToFront(prev.recent)
+		if prev.host == host && prev.member == member {
+			return prev.rt
+		}
+	} else {
+		prev.recent = tunHistoryInsert(&v.peers, v.routes, peer)
 	}
 	ambiguous := prev.ambiguous || ok && prev.host != host
 	rt := v.meters(host, member)
-	v.routes[peer] = tunPeerRoute{host: host, member: member, rt: rt, ambiguous: ambiguous}
+	v.routes[peer] = tunPeerRoute{host: host, member: member, rt: rt, ambiguous: ambiguous, recent: prev.recent}
 	if !v.firstPeer.IsValid() {
 		v.firstPeer = peer
 	} else if peer != v.firstPeer || ambiguous {
-		v.shared = true
+		v.shareLocked()
 	}
-	return rt, v.shared
+	return rt
 }
 
 func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (result error) {
@@ -121,7 +178,7 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 	if runtime.GOOS == "windows" {
 		u.replyDeadline = procattr.UDPReplyDeadline
 	}
-	a.tunSend = u.send
+	a.tunState, a.tunSend = u, u.send
 	maxActivity(a)
 	// Only this sender can create sessions. Cancellation interrupts ingress;
 	// after sendLoop exits this owner closes and joins every external reader.
@@ -181,10 +238,28 @@ func (s *Server) tunUDP(ctx context.Context, t tunstack.Flow, c net.Conn) (resul
 	}
 	return result
 }
+
+// All mappings share the source's owner proof and teardown, including a
+// retained generation with the same rule index, name and physical binding.
+func (u *tunUDPState) mappingsLocked() iter.Seq[*tunNATSession] {
+	return func(yield func(*tunNATSession) bool) {
+		for _, v := range u.sessions {
+			if !yield(v) {
+				return
+			}
+		}
+		for v := range u.older {
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
 func (u *tunUDPState) closePC() {
 	u.mu.Lock()
-	list := make([]*tunNATSession, 0, len(u.sessions))
-	for _, v := range u.sessions {
+	list := make([]*tunNATSession, 0, len(u.sessions)+len(u.older))
+	for v := range u.mappingsLocked() {
 		list = append(list, v)
 	}
 	u.mu.Unlock()
@@ -277,7 +352,7 @@ func (u *tunUDPState) identity(id procattr.Identity) {
 	u.checkOwner(func() procattr.Identity { return id })
 }
 
-func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) {
+func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) (changed bool) {
 	// Mandatory proofs, retries and revocations fence replies. An early scan
 	// may overlap a live positive only until lookup closes its refresh gate.
 	// Mark revoked mappings before releasing readers; never close/join under mu.
@@ -291,13 +366,14 @@ func (u *tunUDPState) checkOwner(lookup func() procattr.Identity) {
 	if old.Status == "" || sameUDPOwner(old, id) {
 		u.proofMu.Unlock()
 		u.mu.Unlock()
-		return
+		return false
 	}
 	u.retireLocked(id)
 	u.proofMu.Unlock()
 	u.mu.Unlock()
 	u.closePC()
 	u.pcWG.Wait() // called by the only session creator, never its readers
+	return true
 }
 
 func sameUDPOwner(old, id procattr.Identity) bool {
@@ -310,7 +386,7 @@ func (u *tunUDPState) retireLocked(id procattr.Identity) {
 	if id.Status == "known" {
 		revoked = procattr.Identity{Status: "changed"}
 	}
-	for _, v := range u.sessions {
+	for v := range u.mappingsLocked() {
 		if v.revoke() {
 			flowstats.OwnerRetire.Add(1)
 		}
@@ -326,7 +402,7 @@ func (v *tunNATSession) failure(target Address, code string, e error) {
 	v.routeMu.Unlock()
 	if target.Port == 0 {
 		v.f.setError(e)
-		_, rule := v.u.a.server.ruleCounter(v.key.rule)
+		_, rule := v.f.s.ruleCounter(v.key.rule)
 		v.f.emitConnection(v.f.info(time.Now()).Target, rule, v.chain, "error", code)
 	} else {
 		v.f.udpFailure(target, v.key.rule, v.chain, code, e)
@@ -347,18 +423,18 @@ func (u *tunUDPState) packetContext(ctx context.Context, p packet) context.Conte
 	ctx = context.WithValue(ctx, tunFlowKey{}, t)
 	return context.WithValue(withOriginalTarget(ctx, p.target), packetProcessKey{}, &packetProcess{})
 }
-func (u *tunUDPState) failure(ctx context.Context, p packet, rule int, chain []string, code string, e error) {
-	f, _ := u.a.server.newFlow(ctx, "udp", p.target)
+func (s *Server) tunUDPFailure(ctx context.Context, p packet, rule int, chain []string, code string, e error) {
+	f, _ := s.newFlow(ctx, "udp", p.target)
 	f.tunProcess(ctx, p.target)
 	f.udpFailure(p.target, rule, chain, code, e)
 	f.end(code)
-	u.a.server.counters.Dropped.Add(1)
+	s.counters.Dropped.Add(1)
 }
 func (u *tunUDPState) output(b []byte, peer netip.AddrPort, guard tunstack.ReplyGuard) error {
 	if u.a.ctx.Err() != nil {
 		return u.a.ctx.Err()
 	}
-	if u.a.server.cfg.IPv6Disabled() && peer.Addr().Is6() {
+	if peer.Addr().Is6() && u.a.server.current().cfg.IPv6Disabled() {
 		return errors.New("ipv6_disabled")
 	}
 	var n int
@@ -399,14 +475,24 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		u.dnsBusy.Store(false)
 	}()
 	ctx = u.packetContext(ctx, p)
+	target := tunUDPTarget{p.target, a.tunVisitSniff(ctx)}
+	retainable := u.retainableVisit(target, p.payload)
+	var prev tunUDPVisit
+	var ownerName string
 	// Even an unknown owner can have a live mapping. Fence its replies
 	// before querying, including when the next occupant sends only DNS.
-	u.checkOwner(func() procattr.Identity {
-		if p.target.Port == 53 && len(u.sessions) == 0 {
+	changed := u.checkOwner(func() procattr.Identity {
+		if retainable {
+			prev = u.visits[target]
+			if prev.v != nil {
+				prev.v.visited.MoveToFront(prev.recent)
+			}
+		}
+		if p.target.Port == 53 && len(u.sessions) == 0 && len(u.older) == 0 {
 			return u.owner // DNS alone never creates an outbound mapping
 		}
 		if runtime.GOOS == "windows" && u.owner.Status == "known" {
-			for _, v := range u.sessions {
+			for v := range u.mappingsLocked() {
 				if !v.closed.Load() {
 					proof := ctx.Value(packetProcessKey{}).(*packetProcess)
 					proof.activeUDP, proof.refresh = u.owner.UDPContinuity(), &u.refresh
@@ -414,8 +500,46 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 				}
 			}
 		}
-		return processIdentity(ctx, "udp", p.target)()
+		owner := processIdentity(ctx, "udp", p.target)()
+		if owner.Status == "known" {
+			ownerName = owner.Name
+		}
+		return owner
 	})
+	if changed {
+		prev = tunUDPVisit{}
+		if !u.resetPeerOwner(target) {
+			s.counters.Dropped.Add(1)
+			return
+		}
+		retainable = u.retainableVisit(target, p.payload)
+	}
+	// The source reservation belongs to the accepting generation. Only a
+	// still-live visit may keep its old route; never use it to open a socket.
+	s = a.server.current()
+	if v := prev.v; v != nil && v.f.s != s {
+		if v.sendRetained(ctx, p, target, prev) {
+			return
+		}
+		u.discardVisit(target, prev)
+		prev = tunUDPVisit{}
+		s = a.server.current()
+	}
+	// A retained path uses its original identity. A new decision must
+	// never pair the current router with another generation's sniff policy.
+	if !a.tunSniffCurrent(ctx, s) {
+		s.counters.Dropped.Add(1)
+		return
+	}
+	if s != a.server {
+		// begin already holds the initial lease. Later generations need a
+		// decision lease as well as the mapping's independent reader lease.
+		if !s.tryRef() {
+			s.counters.Dropped.Add(1)
+			return
+		}
+		defer s.unref()
+	}
 	if p.target.Port == 53 {
 		// One real query is one DNS activity/record. No empty association row.
 		f, fctx := s.newFlow(ctx, "udp", Address{})
@@ -430,17 +554,29 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		}
 		return
 	}
-	candidates, name, host, rule, e := s.routeUDP(ctx, p.target, a.source)
+	// Sample independently of switch capture (optional even for TUN). Never
+	// stamp a pre-refresh decision with a version sampled after the write.
+	revision := tunUDPRevision(s)
+	var chosen switchRoute
+	candidates, name, host, rule, e := s.routeUDP(ctx, p.target, a.source, &chosen)
 	if e != nil {
-		u.failure(ctx, p, rule, nil, dialResult(e), e)
+		if errors.Is(e, errRouteReject) {
+			u.discardVisit(target, prev)
+		}
+		s.tunUDPFailure(ctx, p, rule, nil, dialResult(e), e)
+		return
+	}
+	if s.current() != s || revision&1 != 0 || revision != tunUDPRevision(s) {
+		// A queued decision may cross publication even with a warm socket.
+		s.counters.Dropped.Add(1)
 		return
 	}
 	if name == "" {
 		name = "direct"
 	}
-	epoch, binding, e := u.binding(name)
+	epoch, binding, e := u.bindingFor(s, name)
 	if e != nil {
-		u.failure(ctx, p, rule, []string{name}, "udp_setup_failed", e)
+		s.tunUDPFailure(ctx, p, rule, []string{name}, "udp_setup_failed", e)
 		return
 	}
 	dst := Address{host, p.target.Port}
@@ -451,21 +587,180 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		dst = p.target
 	}
 	key := tunNATKey{name, rule, epoch, binding}
-	v, e := u.session(ctx, key, p.target)
+	v, e := u.sessionFor(s, ctx, key, p.target)
 	if e != nil {
 		code := "udp_setup_failed"
 		if errors.Is(e, outbound.ErrUDPUnsupported) {
 			code = "udp_unsupported"
 		}
-		u.failure(ctx, p, rule, []string{name}, code, e)
+		s.tunUDPFailure(ctx, p, rule, []string{name}, code, e)
 		return
 	}
 	v.sendMu.Lock()
 	defer v.sendMu.Unlock()
 	if v.closed.Load() {
-		u.failure(ctx, p, rule, v.chain, "udp_send_failed", net.ErrClosed)
+		s.tunUDPFailure(ctx, p, rule, v.chain, "udp_send_failed", net.ErrClosed)
 		return
 	}
+	v.f.noteSwitchRoute(&chosen)
+	visit := tunUDPVisit{v: v, dst: dst, host: v.f.sniffHost(ctx, p.target), revision: revision, recent: prev.recent}
+	grant := tunNewVisit
+	if prev.v == v {
+		grant = tunCurrentVisit
+	}
+	if !v.writeLocked(ctx, p, key, visit, target.sniff, grant) || !retainable {
+		return
+	}
+	// An in-flight WriteTo cannot be recalled, but must not become a new
+	// cross-generation grant if publication completed during the write.
+	if grant == tunNewVisit && s.current() != s {
+		u.discardVisit(target, prev)
+		return
+	}
+	// Only mutable policies need replay evidence. Retain no context, DNS
+	// callbacks or per-packet closures; reuse identical inputs on hot paths.
+	if chosen.head != "" && (len(s.cfg.RuleSets) != 0 || s.cfg.GeoIP != nil || s.cfg.ASN != nil || s.cfg.Geosite != nil) {
+		// A later resource may introduce a process condition. Use this
+		// datagram's owner proof only when the router didn't need the lookup.
+		// Never replace an inconclusive routing lookup with a display name.
+		if chosen.process.queried {
+			ownerName = chosen.process.name
+		}
+		input := chosen.key(ownerName)
+		visit.input = prev.input
+		if prev.input == nil || *prev.input != input {
+			visit.input = new(routeReplayKey)
+			*visit.input = input
+		}
+	}
+	if visit != prev {
+		u.recordVisit(target, visit)
+	}
+}
+
+func (u *tunUDPState) discardVisit(target tunUDPTarget, prev tunUDPVisit) {
+	if prev.v == nil {
+		return
+	}
+	u.mu.Lock()
+	if u.visits[target].recent == prev.recent {
+		u.unlinkVisitLocked(target, prev)
+	}
+	u.mu.Unlock()
+}
+
+func (u *tunUDPState) unlinkVisitLocked(target tunUDPTarget, v tunUDPVisit) {
+	v.v.visited.Remove(v.recent)
+	delete(u.visits, target)
+}
+
+// The source has one sender. A retiring reader can remove its own entries
+// meanwhile, so transfer the inverse link and the lookup atomically under mu.
+func (u *tunUDPState) recordVisit(target tunUDPTarget, visit tunUDPVisit) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.visits == nil {
+		u.visits = make(map[tunUDPTarget]tunUDPVisit)
+	}
+	old := u.visits[target]
+	v := visit.v
+	if old.v != v {
+		if old.v != nil {
+			old.v.visited.Remove(old.recent)
+		}
+		visit.recent = tunHistoryInsert(&v.visited, u.visits, target)
+	} else {
+		visit.recent = old.recent
+	}
+	u.visits[target] = visit
+}
+
+func (v *tunNATSession) forgetLocked() {
+	for v.visited.Len() != 0 {
+		delete(v.u.visits, v.visited.Remove(v.visited.Back()).(tunUDPTarget))
+	}
+}
+
+func tunUDPRevision(s *Server) uint64 {
+	if s.rt == nil || s.rt.engine == nil {
+		return 1 // missing engine is never a stable revision
+	}
+	return s.rt.engine.ResourceRevision()
+}
+
+// A local refresh can invalidate a visit without another datagram before
+// publication. Replay the exact old inputs against the mapping's own engine,
+// never its shared display or the new generation's DNS map. Unknown results
+// and changed rules must go through the normal current-generation decision.
+func (visit tunUDPVisit) stillAllowed(revision uint64) bool {
+	if revision&1 != 0 || visit.revision&1 != 0 {
+		return false
+	}
+	if visit.revision == revision {
+		return true
+	}
+	in, v := visit.input, visit.v
+	if in == nil {
+		return false
+	}
+	m := route.Metadata{
+		Network: in.network, Host: in.host, IP: in.ip, Port: in.port, Source: in.source,
+		SrcPort: in.srcPort, InPort: in.inPort, InName: in.inName, InType: in.inType,
+		Protocol: in.protocol, SniffHost: in.sniffHost,
+	}
+	d, known, _ := v.f.s.rt.engine.ReplayPolicy(m, in.process)
+	return known && d.Kind != route.Reject && d.Rule == v.key.rule && decisionHead(d) == v.key.name && tunUDPRevision(v.f.s) == revision
+}
+
+// The terminal reader takes sendMu before it can drop the mapping lease.
+// Only continue the exact prior visit (including its authorized destination
+// and domain meter). A closed or physically displaced mapping cannot lend
+// any policy, rule index or outbound to a replacement.
+func (v *tunNATSession) sendRetained(ctx context.Context, p packet, target tunUDPTarget, prev tunUDPVisit) bool {
+	v.sendMu.Lock()
+	defer v.sendMu.Unlock()
+	if v.closed.Load() || v.f.killed.Load() {
+		return false
+	}
+	revision := tunUDPRevision(v.f.s)
+	if !prev.stillAllowed(revision) {
+		return false
+	}
+	key := v.key
+	epoch, binding, err := v.u.binding(key.name)
+	if err != nil {
+		v.f.s.tunUDPFailure(ctx, p, key.rule, v.chain, "udp_setup_failed", err)
+		return true
+	}
+	if binding != key.binding || epoch != key.epoch && key.name != "direct" {
+		return false
+	}
+	key.epoch = epoch // binding verified re-admission; retain the creation key
+	visit := prev
+	visit.revision = revision
+	if v.writeLocked(ctx, p, key, visit, target.sniff, tunRetainedVisit) && revision != prev.revision {
+		v.u.recordVisit(target, visit)
+	}
+	return true
+}
+
+type tunVisitGrant uint8
+
+const (
+	tunNewVisit tunVisitGrant = iota
+	tunCurrentVisit
+	tunRetainedVisit
+)
+
+func (v *tunNATSession) writeLocked(ctx context.Context, p packet, key tunNATKey, visit tunUDPVisit, identity *sniffResult, grant tunVisitGrant) bool {
+	u, s := v.u, v.f.s
+	// ListenPacket or physical admission may have overlapped a swap. Do not
+	// even publish a peer meter for a packet without a stable grant.
+	if (grant != tunRetainedVisit && s.current() != s) || visit.revision != tunUDPRevision(s) {
+		s.counters.Dropped.Add(1)
+		return false
+	}
+	dst, accountHost := visit.dst, visit.host
 	v.f.tunProcess(ctx, p.target)
 	firstWrite := v.f.up.Load() == 0
 	var peer netip.AddrPort
@@ -476,18 +771,30 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 	if pc, ok := v.pc.(interface{ MemberFor(outbound.Addr) string }); ok {
 		member = pc.MemberFor(outbound.Addr(dst))
 	}
-	accountHost := v.f.sniffHost(ctx, p.target)
-	rt, isShared := v.rememberPeer(peer, accountHost, member)
-	if isShared {
-		v.f.clearSharedUDPTarget()
+	rt := v.rememberPeer(peer, accountHost, member)
+	if v.f.killed.Load() {
+		return false
 	}
 	v.f.setRemoteDNS(v.chain, dst.Host)
-	if e = u.bindingCurrent(key); e != nil {
+	if e := u.bindingCurrent(key); e != nil {
 		v.failure(p.target, "udp_setup_failed", e)
 		v.close()
-		return
+		return false
 	}
 	_ = v.pc.SetWriteDeadline(time.Now().Add(s.cfg.Limits.DialTimeout.value()))
+	// Member selection, binding checks and the socket can all block. Only
+	// the explicitly revalidated retention path may use a retired engine.
+	if (grant != tunRetainedVisit && s.current() != s) || visit.revision != tunUDPRevision(s) || v.closed.Load() || v.f.killed.Load() {
+		s.counters.Dropped.Add(1)
+		return false
+	}
+	if sn := u.a.replySniffer; sn != nil {
+		if grant == tunNewVisit && identity != nil {
+			sn.bindTUNVisit(p.target, identity, v.f.id)
+		} else if identity == nil && len(p.payload) > 0 && p.payload[0]&0xc0 == 0xc0 {
+			sn.noteUntrackedInitial(p, v.f.id)
+		}
+	}
 	n, e := v.pc.WriteTo(p.payload, outbound.Addr{Host: dst.Host, Port: dst.Port})
 	if e == nil && n != len(p.payload) {
 		e = io.ErrShortWrite
@@ -496,11 +803,11 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 		v.failure(p.target, "udp_send_failed", e)
 		s.counters.Dropped.Add(1)
 		v.close()
-		return
+		return false
 	}
 	if pc, ok := v.pc.(interface{ WriteMember() string }); ok {
 		if actual := pc.WriteMember(); actual != "" && actual != member {
-			rt, _ = v.rememberPeer(peer, accountHost, actual)
+			rt = v.rememberPeer(peer, accountHost, actual)
 			member = actual
 		}
 	}
@@ -511,31 +818,35 @@ func (u *tunUDPState) send(ctx context.Context, p packet, idle time.Duration) {
 	// ListenPacket can create its physical socket lazily on the first write.
 	// A reconcile during creation may never leave a new socket under an old key.
 	if firstWrite {
-		if e = u.bindingCurrent(key); e != nil {
+		if e := u.bindingCurrent(key); e != nil {
 			v.failure(p.target, "udp_setup_failed", e)
 			v.close()
-			return
+			return false
 		}
 	}
 	v.touch()
-	maxActivity(a)
+	maxActivity(u.a)
 	newTarget := v.lastDecided != p.target
 	if newTarget {
 		v.lastDecided = p.target
-		v.f.noteUDPDecision(p.target, rule, v.chain)
+		v.f.noteUDPDecision(p.target, key.rule, v.chain)
 	}
 	// Load balancing can open an additional UDP socket for a new peer.
 	v.metadataForce(firstWrite || newTarget && member != "")
 	// No credit for an unresolved, redirected, cross-family, DNS or proxy
 	// send. These may still depend on the other family's physical owner.
-	if name == "direct" && dst == p.target && peer.IsValid() && peer.Addr().Is6() == u.t.Source.Addr().Is6() {
+	if key.name == "direct" && dst == p.target && peer.IsValid() && peer.Addr().Is6() == u.t.Source.Addr().Is6() {
 		if c, ok := u.c.(interface{ DirectDatagramDone() }); ok {
 			c.DirectDatagramDone()
 		}
 	}
+	return true
 }
 func (u *tunUDPState) binding(name string) (uint64, string, error) {
-	epoch, binding, err := u.currentBinding(name)
+	return u.bindingFor(u.a.server.current(), name)
+}
+func (u *tunUDPState) bindingFor(s *Server, name string) (uint64, string, error) {
+	epoch, binding, err := u.currentBinding(s, name)
 	if err == nil && epoch != u.t.Epoch {
 		c, ok := u.c.(interface{ AdmittedUDPEpoch(uint64) bool })
 		if !ok || !c.AdmittedUDPEpoch(epoch) {
@@ -544,8 +855,8 @@ func (u *tunUDPState) binding(name string) (uint64, string, error) {
 	}
 	return epoch, binding, err
 }
-func (u *tunUDPState) currentBinding(name string) (uint64, string, error) {
-	e := u.a.server.cfg.clientEgress
+func (u *tunUDPState) currentBinding(s *Server, name string) (uint64, string, error) {
+	e := s.cfg.clientEgress
 	if e != nil {
 		if name != "direct" && e.UDPAssociationBinding != nil {
 			return e.UDPAssociationBinding()
@@ -567,33 +878,43 @@ func (u *tunUDPState) bindingCurrent(key tunNATKey) error {
 	return nil
 }
 func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address) (*tunNATSession, error) {
+	return u.sessionFor(u.a.server.current(), ctx, key, target)
+}
+func (u *tunUDPState) sessionFor(s *Server, ctx context.Context, key tunNATKey, target Address) (*tunNATSession, error) {
 	u.mu.Lock()
 	old := u.sessions[key]
+	if old != nil && (old.f.s != s || old.closed.Load() || old.f.killed.Load()) {
+		old = nil
+	}
 	// binding() has already checked re-admission of this exact idle source.
 	// Keep a surviving direct mapping's creation key across even repeated
 	// handovers. New mappings and both bindingCurrent checks always use the
 	// real current epoch. No queued traffic is re-tagged here.
 	if old == nil && key.name == "direct" && key.epoch != u.t.Epoch {
 		for k, candidate := range u.sessions {
-			if k.name == key.name && k.rule == key.rule && k.binding == key.binding && !candidate.closed.Load() {
+			if k.name == key.name && k.rule == key.rule && k.binding == key.binding && candidate.f.s == s && !candidate.closed.Load() && !candidate.f.killed.Load() {
 				old = candidate
 				break
 			}
 		}
 	}
 	u.mu.Unlock()
-	if old != nil && !old.closed.Load() {
+	if old != nil {
 		return old, nil
 	}
-	s := u.a.server
+	if s.current() != s || !s.tryRef() {
+		return nil, net.ErrClosed
+	}
 	putSlot, ok := claimTUNMapping(ctx, s.udpSlots)
 	if !ok {
+		s.unref()
 		return nil, errors.New("TUN_UDP_ASSOCIATION_LIMIT")
 	}
 	release := true
 	defer func() {
 		if release {
 			putSlot()
+			s.unref()
 		}
 	}()
 	if s.rt == nil || s.rt.nodes[key.name] == nil {
@@ -620,11 +941,22 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 	v.touch()
 	v.metadataForce(true)
 	u.mu.Lock()
-	if u.a.ctx.Err() != nil {
+	// A slow ListenPacket may straddle publication. Never install a fresh
+	// mapping using yesterday's decision or replay it through another node.
+	if err := u.a.ctx.Err(); err != nil || s.current() != s {
 		u.mu.Unlock()
 		_ = pc.Close()
 		f.end("idle")
-		return nil, u.a.ctx.Err()
+		if err == nil {
+			err = net.ErrClosed
+		}
+		return nil, err
+	}
+	if prior := u.sessions[key]; prior != nil {
+		if u.older == nil {
+			u.older = make(map[*tunNATSession]struct{})
+		}
+		u.older[prior] = struct{}{}
 	}
 	u.sessions[key] = v
 	flowstats.MappingOpen.Add(1)
@@ -633,6 +965,7 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 	release = false
 	go func() {
 		defer u.pcWG.Done()
+		defer s.unref()
 		defer putSlot()
 		stop := context.AfterFunc(fctx, v.close)
 		defer stop()
@@ -641,6 +974,12 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 			u.mu.Lock()
 			if u.sessions[key] == v {
 				delete(u.sessions, key)
+			} else {
+				delete(u.older, v)
+			}
+			v.forgetLocked()
+			if len(u.visits) == 0 {
+				u.visits = nil
 			}
 			u.mu.Unlock()
 		}()
@@ -660,23 +999,29 @@ func (u *tunUDPState) session(ctx context.Context, key tunNATKey, target Address
 	}()
 	return v, nil
 }
-func (v *tunNATSession) touch()    { v.last.touch(time.Now()) }
-func (v *tunNATSession) metadata() { v.metadataForce(false) }
+func (v *tunNATSession) touch() { v.last.touch(time.Now()) }
 
 func (v *tunNATSession) metadataForce(force bool) {
+	v.metadata(force, netip.AddrPort{}, false)
+}
+
+func (v *tunNATSession) metadata(force bool, reply netip.AddrPort, unmatched bool) {
 	if v.f == nil {
 		return
 	}
 	v.routeMu.Lock()
+	if reply.IsValid() {
+		v.replyPeer, v.unvisited = reply, unmatched
+	}
 	shared, peer, unvisited := v.shared, v.replyPeer, v.unvisited
 	changed := force || !v.metaDone || v.metaShared != shared || v.metaPeer != peer || v.metaUnvis != unvisited
-	if changed {
-		v.metaDone, v.metaShared, v.metaPeer, v.metaUnvis = true, shared, peer, unvisited
-	}
-	v.routeMu.Unlock()
 	if !changed {
+		v.routeMu.Unlock()
 		return
 	}
+	v.metaDone, v.metaShared, v.metaPeer, v.metaUnvis = true, shared, peer, unvisited
+	rev := v.metaRev.Add(1)
+	v.routeMu.Unlock()
 	locals := outbound.LocalEndpoints(v.pc)
 	id := v.assocID
 	if id == "" {
@@ -691,6 +1036,11 @@ func (v *tunNATSession) metadataForce(force bool) {
 		info.ReplyPeer = peer.String()
 	}
 	v.f.mu.Lock()
+	if v.metaRev.Load() != rev {
+		// LocalEndpoints may have overlapped a more recent reply or send.
+		v.f.mu.Unlock()
+		return
+	}
 	v.f.details.UDPAssociation = info
 	if shared {
 		// Payload totals belong to this mapping, NOT the last visited target.
@@ -748,8 +1098,8 @@ func (v *tunNATSession) replyCurrent() bool {
 	u.retireLocked(id)
 	// A reader cannot join itself. Close exactly the retired snapshot,
 	// not mappings a later sender may register once mu is released.
-	retired := make([]*tunNATSession, 0, len(u.sessions))
-	for _, s := range u.sessions {
+	retired := make([]*tunNATSession, 0, len(u.sessions)+len(u.older))
+	for s := range u.mappingsLocked() {
 		retired = append(retired, s)
 	}
 	u.proofMu.Unlock()
@@ -763,6 +1113,9 @@ func (v *tunNATSession) replyCurrent() bool {
 func (v *tunNATSession) read() string {
 	a := v.u.a
 	s := a.server
+	if v.f != nil {
+		s = v.f.s
+	}
 	idle := s.cfg.Limits.UDPIdle.value()
 	b := make([]byte, 65535)
 	var armedDeadline time.Time
@@ -811,13 +1164,19 @@ func (v *tunNATSession) read() string {
 		// EIF: there is intentionally NO previously-sent peer allowlist here.
 		// EIF also admits unsolicited replies. Only a peer used by this
 		// mapping may establish a CID, before the client sees the reply.
-		if sn := a.replySniffer; sn != nil && n > 0 && b[0]&0xc0 == 0xc0 {
-			v.routeMu.Lock()
-			_, visited := v.routes[peer]
-			v.routeMu.Unlock()
-			if visited {
-				sn.observeReply(Address{peer.Addr().String(), peer.Port()}, b[:n], idle)
-			}
+		v.routeMu.Lock()
+		record, visited := v.routes[peer]
+		if !visited {
+			v.shareLocked()
+		} else if record.recent != nil {
+			v.peers.MoveToFront(record.recent)
+		}
+		v.routeMu.Unlock()
+		if v.f != nil && v.f.killed.Load() {
+			return "ok"
+		}
+		if sn := a.replySniffer; visited && sn != nil && n > 0 && b[0]&0xc0 == 0xc0 {
+			sn.observeMappedReply(Address{peer.Addr().String(), peer.Port()}, b[:n], idle, v.f.id)
 		}
 		if e = v.u.output(b[:n], peer, v); e != nil {
 			if v.closed.Load() {
@@ -831,14 +1190,9 @@ func (v *tunNATSession) read() string {
 			s.counters.Dropped.Add(1)
 			continue
 		}
-		v.routeMu.Lock()
-		record, visited := v.routes[peer]
+		// Charge the peer as admitted. A first send to it during a ring
+		// wait cannot retroactively own an unsolicited reply.
 		unvisited := !visited
-		if unvisited {
-			v.shared = true
-		}
-		v.replyPeer, v.unvisited = peer, unvisited
-		v.routeMu.Unlock()
 		rt := record.rt
 		if unvisited || record.ambiguous {
 			// EIF permits unvisited peers, but no visited domain owns those bytes.
@@ -851,7 +1205,7 @@ func (v *tunNATSession) read() string {
 			}
 		}
 		v.f.udpDown(rt, n)
-		v.metadata()
+		v.metadata(false, peer, unvisited)
 		if unvisited {
 			_, rule := s.ruleCounter(v.key.rule)
 			v.f.emitConnection(peer.String(), rule, v.chain, "ok", "udp_eif_reply")

@@ -5,7 +5,7 @@ import { DocumentSession } from '../src/client/session.ts';
 import { detachedSaveError, formDraft, formErrorText } from '../src/lib/formDraft.ts';
 import { errorText } from '../src/lib/errors.ts';
 import { extractCoreJSON, formatCoreJSON } from '../src/client/configProjection.ts';
-import { networkDraft, patchNetwork, updatePreferences } from '../src/client/daily.ts';
+import { networkDraft, networkPorts, patchNetwork, updatePreferences } from '../src/client/daily.ts';
 import { probeDraft, patchProbe, displaySorted, probeTime, desktopExtras, validateBypass, durationMS } from '../src/client/settings.ts';
 const text=' {"schema_version":1,"client":{"mode":"rule","http_port":17890,"probe_url":"http://127.0.0.1/probe","future":9007199254740993},"kernel":{"dns":{"server":"system","cache_entries":0},"groups":[{"name":"g","type":"smart","members":["B","A"],"fixed":"B","priority":{"A":0.8},"use":["p"],"probe":{"url":"http://127.0.0.1/background","timeout":"4s"}}],"providers":[{"name":"p","type":"http","url":"http://127.0.0.1/sub","headers":{"X-Fixture":"test-only-secret"},"timeout":"90s","via":"direct","path":"/loopback/cache","unknown":9007199254740993}]}}\n';
 test('omitted manual probe defaults stay omitted; only touched target patches exact source',()=>{const v=probeDraft(parseDocument(text));assert.equal(v.probe_timeout,'');assert.equal(v.probe_round_timeout,'');assert.equal(v.probe_concurrency,'');assert.equal(editDocument(text,d=>patchProbe(d,v,new Set())),text);v.probe_timeout='100ms';const next=editDocument(text,d=>patchProbe(d,v,new Set(['probe_timeout'])));const d=parseDocument(next);assert.equal(d.client.probe_timeout,'100ms');assert.equal(d.client.probe_round_timeout,undefined);assert.equal(d.client.probe_concurrency,undefined);assert.ok(next.includes('9007199254740993'));assert.deepEqual(d.kernel,parseDocument(text).kernel);});
@@ -75,6 +75,25 @@ test('settings remount overlays dirty fields only; reverting, saving and resetti
   assert.deepEqual([...d.formDrafts.keys()], ['probe']);
   probe.reset();
   assert.equal(d.hasFormDrafts, false);
+});
+
+test('port feedback and save use the same range, syntax and current port conflicts', () => {
+  const d = parseDocument(text);
+  d.client.socks_port = 7891;
+  const v = networkDraft(d);
+  for (const raw of ['', '0', '-1', '65536', '2e3', '0x80', '1.5', '7891']) {
+    const draft = { ...v, http_port: raw };
+    const changed = new Set(['http_port'] as const);
+    const result = networkPorts(d.client, draft, changed);
+    assert.ok(result.errors.http_port);
+    assert.throws(() => patchNetwork(d, draft, changed), { message: result.firstError });
+    assert.equal(d.client.http_port, 17890);
+  }
+  const draft = { ...v, http_port: '1', socks_port: '65535', mixed_port: '0' };
+  patchNetwork(d, draft, new Set(['http_port', 'socks_port', 'mixed_port']));
+  assert.deepEqual([d.client.http_port, d.client.socks_port, d.client.mixed_port], [1, 65535, undefined]);
+  // A different form changed SOCKS5 since the draft was read.
+  assert.throws(() => patchNetwork(d, { ...v, mixed_port: '65535' }, new Set(['mixed_port'])), /SOCKS5/);
 });
 
 test('system DNS defaults cannot acknowledge edits made under custom DNS while that form was away', async () => {

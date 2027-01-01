@@ -30,7 +30,6 @@ interface FlowDetailEntry {
   up?: number;
   down?: number;
   start?: string;
-  time?: string;
   end?: string;
   duration_ms?: number;
   dns_ms?: number;
@@ -108,7 +107,7 @@ export function FlowDetail({
         <div className="cid-item">
           <span>时间与用时</span>
           <b className="num">
-            {clockStr(e.start || e.time)}
+            {clockStr(e.start)}
             {e.end ? ' → ' + clockStr(e.end) : ''}
             {e.duration_ms != null ? ' · ' + showDuration(e.duration_ms) : ''}
           </b>

@@ -1,3 +1,4 @@
+import { parseInstant } from '../lib/instant';
 import type {ConnLogEntry,ConnectionsReply} from './types';
 import {isValidIPv4,splitHostPort} from '../lib/netAddr';
 function lanSubnetTarget(target?:string){
@@ -33,7 +34,20 @@ function sameGroupKey(a:ConnLogEntry,kb:string,bProc?:string){
 
 const KEEP = 2000; // connectionRing capacity and visible log window
 const BATCH = 500;
-type Counters = Pick<ConnLogEntry, 'up' | 'down' | 'duration_ms'>;
+type Reading = Pick<ConnLogEntry, 'up' | 'down' | 'duration_ms' | 'start' | 'end'>;
+// Keep exact timestamps inside the fold only. Never put bigint on a UI/IPC row.
+type Counters = Reading & { first?: bigint; last?: bigint };
+function instant(text?: string) {
+  const t = text && parseInstant(text);
+  return t ? BigInt(t.ms) * 1000000n + BigInt(t.nanos) : undefined;
+}
+function counters(e: Reading): Counters {
+  const { up, down, start, end, duration_ms } = e;
+  const first = instant(start);
+  const last = end ? instant(end) : first != null && duration_ms != null && Number.isSafeInteger(duration_ms) && duration_ms >= 0
+    ? first + BigInt(duration_ms) * 1000000n : undefined;
+  return { up, down, start, end, duration_ms, first, last };
+}
 interface RowFlows {
   fixed?: Counters;
   anonymousOpen: boolean;
@@ -51,24 +65,34 @@ function isFinal(e: ConnLogEntry) {
 function sum(a?: number, b?: number) {
   return a == null || b == null ? undefined : a + b;
 }
+// Sum bytes but span the union's outer boundaries, including gaps. Partial
+// legacy timestamps cannot establish a duration for the whole group.
 function add(a: Counters | undefined, b: Counters): Counters {
-  if (!a) return { up: b.up, down: b.down, duration_ms: b.duration_ms };
-  return { up: sum(a.up, b.up), down: sum(a.down, b.down), duration_ms: sum(a.duration_ms, b.duration_ms) };
+  if (!a) return b;
+  const from = a.first == null || b.first == null ? undefined : a.first <= b.first ? a : b;
+  const to = a.last == null || b.last == null ? undefined : a.last >= b.last ? a : b;
+  const first = from?.first, last = to?.last;
+  return {
+    up: sum(a.up, b.up), down: sum(a.down, b.down), first, last,
+    start: from?.start, end: a.end && b.end ? to?.end : undefined,
+    duration_ms: first != null && last != null && last >= first ? Number((last - first) / 1000000n) : undefined,
+  };
 }
 function record(state: RowFlows, e: ConnLogEntry) {
   const id = e.flow_id;
   if (isFinal(e)) {
+    const previous = id ? state.active.get(id) : undefined;
     if (id) state.active.delete(id);
-    state.fixed = add(state.fixed, e);
+    state.fixed = add(state.fixed, counters(e.start || !previous ? e : { ...e, start: previous.start }));
   } else if (!id) {
     // A legacy anonymous event cannot be paired with a future terminal event.
     state.anonymousOpen = true;
-    state.fixed = add(state.fixed, e);
+    state.fixed = add(state.fixed, counters(e));
   } else {
     // A missed terminal event (ring overrun, old core) must not pin a snapshot
     // forever. Never fold evicted provisional bytes into the terminal total.
     state.active.delete(id);
-    state.active.set(id, { up: e.up, down: e.down, duration_ms: e.duration_ms });
+    state.active.set(id, counters(e));
     if (state.active.size > KEEP) state.active.delete(state.active.keys().next().value!);
   }
 }
@@ -80,7 +104,9 @@ function single(e: ConnLogEntry): RowFlows {
 function totals(fixed: Counters | undefined, active: Map<string, Counters>) {
   let result = fixed;
   for (const v of active.values()) result = add(result, v);
-  return result;
+  if (!result) return {};
+  const { up, down, start, end, duration_ms } = result;
+  return { up, down, start, end, duration_ms };
 }
 
 export function mergeConnectionLogs(old: ConnLogEntry[], incoming: ConnLogEntry[]) {
@@ -118,7 +144,6 @@ export function mergeConnectionLogs(old: ConnLogEntry[], incoming: ConnLogEntry[
         if (state ? !state.active.has(fid) : x.flow_id !== fid || isFinal(x)) continue;
         matched = true;
         const draft = edit(x);
-        const only = !draft.fixed && draft.active.size === 1;
         record(draft, e);
         out[i] = {
           ...x,
@@ -130,8 +155,6 @@ export function mergeConnectionLogs(old: ConnLogEntry[], incoming: ConnLogEntry[
           dest_ips: e.dest_ips?.length ? e.dest_ips : x.dest_ips,
           ...(x.outcome === 'ok' && e.outcome !== 'ok'
             ? { outcome: e.outcome, code: e.code, error_text: e.error_text, error_stage: e.error_stage } : {}),
-          start: only ? e.start ?? x.start : x.start,
-          end: e.end ?? x.end,
         };
         pending.set(out[i], draft);
       }
@@ -153,7 +176,7 @@ export function mergeConnectionLogs(old: ConnLogEntry[], incoming: ConnLogEntry[
       process_name: x.process_name || e.process_name, process_path: x.process_path || e.process_path,
       source_addr: x.source_addr || e.source_addr, inbound_kind: x.inbound_kind || e.inbound_kind,
       dest_ip: sub ? sub.split(':')[0] : x.dest_ip || e.dest_ip,
-      dest_ips: ips.length ? ips : undefined, end: e.end ?? x.end,
+      dest_ips: ips.length ? ips : undefined,
     };
     pending.set(merged, draft);
     out.splice(index, 1);
@@ -187,7 +210,6 @@ export function flowLog(e: ConnLogEntry, list: ConnectionsReply | null) {
   const state = mergedFlows.get(e) ?? single(e);
   const lookup = getFlowLookup(list);
   let live: Map<string, Counters> | undefined;
-  let start = e.start;
   for (const [fid, v] of state.active) {
     const f = lookup.get(fid);
     if (!f) continue;
@@ -209,15 +231,14 @@ export function flowLog(e: ConnLogEntry, list: ConnectionsReply | null) {
         }
       }
     }
-    const grouped = ids && ids.length > 1;
-    if (!state.fixed && state.active.size === 1) start = f.start ?? start;
     live ??= new Map(state.active);
-    live.set(fid, {
+    // A complete live aggregate already supplies the oldest start and the
+    // longest elapsed time. It replaces, rather than adds to, its members.
+    live.set(fid, counters({
       up: f.up ?? base.up, down: f.down ?? base.down,
-      // A grouped live duration is the maximum, not a sum of member durations.
-      duration_ms: grouped ? base.duration_ms : f.duration_ms ?? base.duration_ms,
-    });
+      start: f.start ?? base.start, duration_ms: f.duration_ms ?? base.duration_ms,
+    }));
   }
-  return live ? { ...e, ...totals(state.fixed, live), start } : e;
+  return live ? { ...e, ...totals(state.fixed, live) } : e;
 }
 export const inboundLabel=(s?:string)=>({tun:'TUN',system_proxy:'系统代理(HTTP)',socks:'SOCKS',http:'HTTP'}[s??'']??'—');

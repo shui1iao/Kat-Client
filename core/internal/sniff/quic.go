@@ -36,6 +36,20 @@ type QUIC struct {
 
 var errNotInitial = errors.New("sniff: not a QUIC Initial")
 
+// IsLongHeader recognizes the public prefix of a supported QUIC long
+// header, including 0-RTT and Handshake packets that can arrive first.
+// It is a negative continuity signal only: no decoding, SNI or route metadata.
+func IsLongHeader(p []byte) bool {
+	if len(p) < 7 || p[0]&0xc0 != 0xc0 {
+		return false
+	}
+	switch binary.BigEndian.Uint32(p[1:5]) {
+	case quicV1, quicV2, quicDraft29:
+		return true
+	}
+	return false
+}
+
 // IsInitial reports whether p looks like a QUIC long-header Initial packet
 // of a supported version (no decryption).
 func IsInitial(p []byte) bool {

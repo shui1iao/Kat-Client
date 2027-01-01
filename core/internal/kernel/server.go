@@ -475,8 +475,12 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 	observedStart := time.Now()
 	ctx = s.diagnosticContext(ctx)
 	defer func() { s.runtimeFailure(ctx, "connect", "unknown", err, observedStart) }()
+	var chosen switchRoute
 	defer func() {
 		if f := flowOf(ctx); f != nil {
+			if err == nil && chosen.head != "" {
+				f.noteSwitchRoute(&chosen)
+			}
 			f.connectionOutcome(err)
 		}
 	}()
@@ -529,7 +533,7 @@ func (s *Server) dial(ctx context.Context, a Address) (conn net.Conn, err error)
 		s.outboundFailure(e)
 		return c, e
 	}
-	d, host, e := s.decide(ctx, "tcp", a, sourceOf(parent))
+	d, host, e := s.decide(ctx, "tcp", a, sourceOf(parent), &chosen)
 	if e == nil || errors.Is(e, errRouteReject) {
 		f.route(d.Rule, []string{decisionHead(d)})
 	}

@@ -200,6 +200,7 @@ func (e *Engine) match(c *cond, q *query, x *ipInfo) bool {
 	case kDstPort:
 		return portIn(c.ports, q.port)
 	case kSrcPort:
+		q.readSrcPort = true
 		return q.srcPort != 0 && portIn(c.ports, q.srcPort)
 	case kInPort:
 		return q.inPort != 0 && portIn(c.ports, q.inPort)

@@ -88,9 +88,20 @@ export function exitLabels(exits: readonly string[], label: (key: string) => str
     seen.add(name);
     names.set(key, name);
   }
+  const qualify = (key: string, name: string, suffix: string) => {
+    let candidate = `${name}（${suffix}）`;
+    for (let n = 2; seen.has(candidate); n++) candidate = `${name}（${suffix} ${n}）`;
+    seen.add(candidate);
+    names.set(key, candidate);
+  };
+  // Reserve both literal labels and the final qualified aliases before naming
+  // the built-in. A node with ID 内置 can itself render as 直连（内置）.
+  const direct = names.get('direct') === '直连' && repeated.has('直连');
   for (const [key, name] of names) {
-    if (repeated.has(name) && key !== name) names.set(key, `${name}（${key}）`);
+    if (!repeated.has(name) || key === name || (direct && key === 'direct')) continue;
+    qualify(key, name, key);
   }
+  if (direct) qualify('direct', '直连', seen.has('直连（内置）') ? 'direct' : '内置');
   return names;
 }
 

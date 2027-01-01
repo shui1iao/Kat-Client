@@ -20,6 +20,7 @@ import { tip } from '../components/Tooltip';
 type Panel = 'flow' | 'usage' | 'check';
 type Rank = 'domain' | 'policy';
 const PANELS: Panel[] = ['flow', 'usage', 'check'];
+const RANGE_LABEL: Record<UsageRange, string> = { today: '今天', '7d': '7 天', month: '本月' };
 const NO_ITEMS: ConnectionInfo[] = [];
 
 /** One line on whether Kat is in the way of the traffic, and since when. */
@@ -190,8 +191,9 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                     <Icon name="connections" size={15} />
                     <b>{running ? countStr(c.connectionError ? null : s?.connections.active) : '—'}</b>个连接
                   </button>
+                  <span className="flow-basis" {...tip('按活跃连接的上传和下载速率之和计算占比，不按连接数计算。')}>实时速率</span>
                   <span className="key is-proxy">代理<b>{proxiedPart == null ? '—' : `${proxiedPart}%`}</b></span>
-                  <span className="key is-direct">Direct<b>{proxiedPart == null ? '—' : `${100 - proxiedPart}%`}</b></span>
+                  <span className="key is-direct">直连<b>{proxiedPart == null ? '—' : `${100 - proxiedPart}%`}</b></span>
                   <span className="flow-share" aria-hidden="true">
                     {proxiedPart != null && proxiedPart > 0 && <i style={{ flexGrow: proxiedPart, background: 'var(--proxy)' }} />}
                     {proxiedPart != null && proxiedPart < 100 && <i style={{ flexGrow: 100 - proxiedPart, background: 'var(--direct)' }} />}
@@ -204,9 +206,9 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                   value={usageRange}
                   onChange={setUsageRange}
                   options={[
-                    { value: 'today', label: '今天' },
-                    { value: '7d', label: '7 天' },
-                    { value: 'month', label: '本月' },
+                    { value: 'today', label: RANGE_LABEL['today'] },
+                    { value: '7d', label: RANGE_LABEL['7d'] },
+                    { value: 'month', label: RANGE_LABEL['month'] },
                   ]}
                 />
               )}
@@ -234,7 +236,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                 <dl className="usage-sum num">
                   <div><dt>合计</dt><dd>{metric(showBytes(t ? usage.total : null))}</dd></div>
                   <div><dt className="key is-proxy">代理</dt><dd>{metric(showBytes(t ? usage.proxy : null))}</dd></div>
-                  <div><dt className="key is-direct">Direct</dt><dd>{metric(showBytes(t ? usage.direct : null))}</dd></div>
+                  <div><dt className="key is-direct">直连</dt><dd>{metric(showBytes(t ? usage.direct : null))}</dd></div>
                 </dl>
                 <WeekBars data={usage.bars} mode={usageRange} />
               </div>
@@ -249,15 +251,15 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                       { value: 'policy', label: '策略组' },
                     ]}
                   />
-                  <span className="muted num">{policies || domains?.runtime ? '本次运行' : `共 ${t ? countStr(domains?.items.length ?? 0) : '—'} 个`}</span>
+                  <span className="muted num">{policies || domains?.runtime ? '本次运行用量' : `${RANGE_LABEL[usageRange]} · ${t ? countStr(domains?.items.length ?? 0) : '—'} 个网站`}</span>
                 </div>
                 {domains && <DomainRankList items={domains.items} />}
                 {policies && <TrafficDistribution items={policies.slices} total={policies.total} running={running} />}
                 <footer className="usage-foot num">
                   {domains
                     ? <span>{domains.runtime ? '网站用量' : '每日记录前 12 个网站'}</span>
-                    : <span {...tip('按经过的策略组和 Direct 分别累计，同一连接经过多跳会重复计入。')}>策略合计<b>{metric(showBytes(t ? policies?.total : null))}</b></span>}
-                  <span>累计<b>{metric(showBytes(lifetime))}</b></span>
+                    : <span {...tip('仅统计本次内核运行期间的用量，按策略组和直连分别累计。经过多个策略组时会分别计入。')}>策略合计<b>{metric(showBytes(t ? policies?.total : null))}</b></span>}
+                  <span>历史累计<b>{metric(showBytes(lifetime))}</b></span>
                 </footer>
               </div>
             </div>

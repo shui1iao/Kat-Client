@@ -5,6 +5,7 @@ import { LocalError } from '../components/Editors';
 import { DomainIcon } from '../components/EntityIcons';
 import { canClearDnsCache, useClearDnsCache } from '../client/dnsCacheAction';
 import { useSeqLogStream } from '../client/seqLogStream';
+import { latestRead } from '../lib/epochGuard';
 import { useClipboardCopy } from '../lib/clipboard';
 import { useVirtualRows } from '../lib/virtualRows';
 import { BarTool, PageBar, PauseTool, filterClass } from '../components/PageBar';
@@ -560,6 +561,9 @@ function DnsAddrPopover({ anchor, domain, qtype, addrs, close }: {
   );
 }
 
+// Keep the transport bound even if the page is closed and reopened mid-query.
+const dnsReads = latestRead();
+
 function DnsQueryPopover({
   open,
   c,
@@ -582,23 +586,32 @@ function DnsQueryPopover({
   const noticeSeq = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const querySeq = useRef(0);
+  const pending = useRef(false);
   const [querying, setQuerying] = useState(false);
   const busy = querying || c.busy.has('dns-quick-query');
-  const locked = busy || c.checkingStatus || !running;
+  const unavailable = c.checkingStatus || !running;
+  const locked = busy || unavailable;
 
-  useEffect(() => {
-    if (!open) {
-      querySeq.current += 1;
-      setQuerying(false);
-    }
-  }, [open]);
+  const setPending = (value: boolean) => {
+    pending.current = value;
+    setQuerying(value);
+  };
+  const resetQuery = () => {
+    dnsReads.discard();
+    querySeq.current += 1;
+    setPending(false);
+    setNotice(null);
+  };
+  useLayoutEffect(() => {
+    if (!open || unavailable) resetQuery();
+    return () => { querySeq.current += 1; dnsReads.discard(); };
+  }, [open, unavailable]);
 
-  const submit = () => {
-    if (locked || c.awaitingRefresh('dns-quick-query')) return;
+  const submit = (queryType: typeof type, replacing = false) => {
+    if (!open || !name.trim() || unavailable || (!replacing && (busy || pending.current))) return;
+    if (c.awaitingRefresh('dns-quick-query')) { resetQuery(); return; }
     const parsed = parseDnsQueryInput(name);
     if (!parsed.ok) {
-      querySeq.current += 1;
-      setQuerying(false);
       setNotice({
         id: ++noticeSeq.current,
         tone: 'err',
@@ -609,10 +622,12 @@ function DnsQueryPopover({
     }
 
     const mySeq = ++querySeq.current;
-    setQuerying(true);
-    void (async () => {
+    setPending(true);
+    void dnsReads.run(async () => {
+      if (mySeq !== querySeq.current) return;
       try {
-        const res = normalizeDNSQuery(await core<unknown>('dns.query', { name: parsed.domain, type }));
+        if (c.awaitingRefresh('dns-quick-query')) return;
+        const res = normalizeDNSQuery(await core<unknown>('dns.query', { name: parsed.domain, type: queryType }));
         if (mySeq !== querySeq.current) return;
         const records: QuickRecord[] = res.addresses
           .filter((a) => typeof a.addr === 'string' && a.addr.trim())
@@ -621,7 +636,7 @@ function DnsQueryPopover({
             type: a.type || inferRecordType(a.addr.trim()),
           }));
         const resolvedName = res?.name || parsed.domain;
-        const { skipped, detail } = dnsQueryFeedback(type, res.server, records.length);
+        const { skipped, detail } = dnsQueryFeedback(queryType, res.server, records.length);
         const meta = `${formatServer(res?.server)}${res?.cached ? ' · 缓存命中' : ` · ${Math.round(res?.duration_ms ?? 0)} ms`}`;
         setNotice({
           id: ++noticeSeq.current,
@@ -643,9 +658,9 @@ function DnsQueryPopover({
           fromUrl: parsed.fromUrl,
         });
       } finally {
-        if (mySeq === querySeq.current) setQuerying(false);
+        if (mySeq === querySeq.current) setPending(false);
       }
-    })();
+    });
   };
 
   return (
@@ -665,7 +680,7 @@ function DnsQueryPopover({
         className="rule-judge-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (name.trim() && running && !busy) submit();
+          submit(type);
         }}
       >
         <input
@@ -676,20 +691,26 @@ function DnsQueryPopover({
           autoComplete="off"
           spellCheck={false}
           value={name}
-          disabled={locked}
+          disabled={unavailable}
           onChange={(e) => {
-            querySeq.current += 1;
-            setQuerying(false);
             setName(e.target.value);
-            if (!e.target.value.trim()) setNotice(null);
+            resetQuery();
           }}
         />
-        <Select
+        <Select<typeof type>
           className="inp sm dns-query-type"
           ariaLabel="解析记录类型"
           value={type}
-          disabled={locked}
-          onChange={(v) => setType(v as typeof type)}
+          disabled={unavailable}
+          onChange={(next) => {
+            if (unavailable || next === type) return;
+            // An edit invalidates both the pending read and its result. Never
+            // auto-submit a new name just because the selector moved.
+            const repeat = pending.current || (notice && notice.tone !== 'err');
+            setType(next);
+            setNotice(null);
+            if (repeat) submit(next, true);
+          }}
           options={[
             { value: 'both', label: 'A + AAAA' },
             { value: 'A', label: '仅 A' },
@@ -703,7 +724,7 @@ function DnsQueryPopover({
 
       <div className="rule-judge-slot" role="status" aria-live="polite">
         {busy ? (
-          <div className="rule-judge-empty">正在查询 DNS…</div>
+          <div className="rule-judge-empty">解析中…</div>
         ) : !notice ? (
           <div className="rule-judge-empty">输入域名或粘贴网站链接，按回车查看解析地址与上游耗时</div>
         ) : notice.tone === 'err' ? (

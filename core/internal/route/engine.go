@@ -204,7 +204,8 @@ type Engine struct {
 	dial    func(via string) (DialFunc, error)
 	events  outbound.EventSink
 
-	mu sync.Mutex // serializes data replacement (total entry accounting, file writes)
+	mu               sync.Mutex    // serializes data replacement (total entry accounting, file writes)
+	resourceRevision atomic.Uint64 // zero at construction; odd during a live data swap
 
 	life    sync.Mutex
 	started bool
@@ -492,6 +493,7 @@ type query struct {
 	network                    string
 	src                        netip.Addr
 	srcPort                    uint16
+	readSrcPort                bool
 	inPort                     uint16
 	inName                     string
 	inType                     string
@@ -636,13 +638,13 @@ func toDecision(v verdict) Decision {
 // match where the first non-reject candidate decides. For an IP destination a
 // sniffed domain (SniffHost) is used by the domain conditions.
 func (e *Engine) Decide(ctx context.Context, m Metadata, resolve Resolver) (Decision, error) {
-	return e.decideDNS(ctx, m, resolve, resolve, false)
+	return e.decideDNS(ctx, m, resolve, resolve, false, &query{})
 }
 
 // DecideClientDNS preserves ordered/per-candidate evaluation, but separates an
 // already-decided Direct target lookup from rule-IP DNS, with fail-closed IP DNS.
 func (e *Engine) DecideClientDNS(ctx context.Context, m Metadata, resolve, directResolve Resolver, strict bool) (Decision, error) {
-	return e.decideDNS(ctx, m, resolve, directResolve, strict)
+	return e.decideDNS(ctx, m, resolve, directResolve, strict, &query{})
 }
 
 func (e *Engine) staticSetDomainTri(d *setData, q *query) int8 {
@@ -739,8 +741,32 @@ func (e *Engine) MatchStaticDomain(host string) (Decision, bool) {
 	}
 	return Decision{}, false
 }
-func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResolve Resolver, strict bool) (Decision, error) {
-	q := query{port: m.Port, network: m.Network, srcPort: m.SrcPort, inPort: m.InPort, inName: m.InName, inType: m.InType, protocol: m.Protocol, processName: m.ProcessName, processStatus: m.ProcessStatus, processLookup: m.ProcessLookup, processCause: m.ProcessCause, skipUnavailableProcess: m.SkipUnavailableProcess, processSkipped: m.ProcessSkipped}
+
+// ConstantDecision identifies a final-only policy, including global mode.
+func (e *Engine) ConstantDecision() (Decision, bool) {
+	return toDecision(e.final), len(e.rules) == 0
+}
+
+// ReplayPolicy runs the normal ordered evaluation, but never calls a live
+// provider. The process must remain lazy: preloading it can short-circuit an
+// AND before rule DNS and change later no_resolve matches. A Direct *dial*
+// lookup is immaterial once the policy is known. A rule lookup is not.
+// If no source port comparison was reached, the same answer holds across
+// ephemeral ports (including for nested conditions and external rule sets).
+func (e *Engine) ReplayPolicy(m Metadata, process string) (d Decision, known, readSrcPort bool) {
+	m.ProcessName, m.ProcessStatus = "", ""
+	m.ProcessLookup, m.ProcessCause, m.ProcessSkipped = nil, nil, nil
+	m.SkipUnavailableProcess = false
+	if process != "" {
+		m.ProcessLookup = func() (string, string) { return process, "known" }
+	}
+	var q query
+	d, err := e.decideDNS(context.Background(), m, nil, nil, true, &q)
+	return d, err == nil || err == errNoResolve && d.Kind == Direct, q.readSrcPort
+}
+
+func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResolve Resolver, strict bool, q *query) (Decision, error) {
+	*q = query{port: m.Port, network: m.Network, srcPort: m.SrcPort, inPort: m.InPort, inName: m.InName, inType: m.InType, protocol: m.Protocol, processName: m.ProcessName, processStatus: m.ProcessStatus, processLookup: m.ProcessLookup, processCause: m.ProcessCause, skipUnavailableProcess: m.SkipUnavailableProcess, processSkipped: m.ProcessSkipped}
 	if m.Source.IsValid() {
 		q.src = m.Source.WithZone("").Unmap()
 	}
@@ -754,7 +780,7 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 			}
 		}
 		ip := m.IP.Unmap()
-		v := e.eval(&q, 0, &ipInfo{ip: ip})
+		v := e.eval(q, 0, &ipInfo{ip: ip})
 		if q.processErr != nil {
 			return toDecision(v), q.processErr
 		}
@@ -768,7 +794,7 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 	if q.host == "" {
 		return Decision{Kind: Reject, Rule: -1}, errors.New("route: empty destination")
 	}
-	v, stop := e.preDNS(&q)
+	v, stop := e.preDNS(q)
 	if q.processErr != nil {
 		return Decision{Kind: Reject, Rule: stop + 1}, q.processErr
 	}
@@ -788,7 +814,7 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 			return Decision{Kind: Reject, Rule: stop + 1}, err
 		}
 		// IP conditions cannot match; a non-direct outcome still applies.
-		v = e.eval(&q, stop, nil)
+		v = e.eval(q, stop, nil)
 		if q.processErr != nil {
 			return toDecision(v), q.processErr
 		}
@@ -801,7 +827,7 @@ func (e *Engine) decideDNS(ctx context.Context, m Metadata, resolve, directResol
 	var direct []netip.Addr
 	rejectRule := -1
 	for _, ip := range ips {
-		c := e.eval(&q, stop, &ipInfo{ip: ip})
+		c := e.eval(q, stop, &ipInfo{ip: ip})
 		if q.processErr != nil {
 			return toDecision(c), q.processErr
 		}

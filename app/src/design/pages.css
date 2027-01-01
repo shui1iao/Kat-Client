@@ -187,7 +187,7 @@
 /* ---------- Streams ---------- */
 .flow-sum {
   display: grid;
-  grid-template-columns: 104px 92px 96px 106px;
+  grid-template-columns: minmax(104px, max-content) 80px 90px 90px 106px;
   align-items: center;
   font-size: var(--fs-micro);
   color: var(--text-2);
@@ -204,6 +204,11 @@
   border-radius: var(--r-ctl);
 }
 .flow-count:hover { background: var(--hover); }
+.flow-basis { border-inline-start: 1px solid var(--line-3); padding-inline-start: 14px; }
+@container kat-workspace (max-width: 760px) {
+  .flow-sum { grid-template-columns: minmax(98px, max-content) 74px 86px 86px 72px; }
+  .flow-basis { padding-inline-start: 10px; }
+}
 .flow-share {
   display: flex;
   gap: 2px;
@@ -2418,6 +2423,8 @@
   display: flex;
   flex-direction: column;
 }
+
+.set-row-copy .port-error { color: var(--bad); }
 
 .set-inp-xs {
   width: 78px;

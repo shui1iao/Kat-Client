@@ -25,7 +25,7 @@ func (s *Server) networkPolicy() bool {
 // original resolve (system DNS, first address). Otherwise it holds one shared
 // dialSlots reservation for the decision (including DNS) and returns either
 // the direct candidates or the outbound name plus normalized host.
-func (s *Server) routeUDP(ctx context.Context, a Address, src netip.Addr) (candidates []netip.AddrPort, proxy, host string, rule int, err error) {
+func (s *Server) routeUDP(ctx context.Context, a Address, src netip.Addr, capture ...*switchRoute) (candidates []netip.AddrPort, proxy, host string, rule int, err error) {
 	if !s.networkPolicy() {
 		ip, e := s.resolve(ctx, sniffOf(ctx).target(a))
 		if e != nil {
@@ -48,7 +48,7 @@ func (s *Server) routeUDP(ctx context.Context, a Address, src netip.Addr) (candi
 	}
 	s.counters.Dials.Add(1)
 	defer func() { s.dialSlots.release(); s.counters.Dials.Add(-1) }()
-	d, host, e := s.decide(ctx, "udp", a, src)
+	d, host, e := s.decide(ctx, "udp", a, src, capture...)
 	if e != nil {
 		if errors.Is(e, errRouteReject) {
 			return nil, "", "", d.Rule, e

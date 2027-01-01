@@ -80,6 +80,7 @@ func m2State(t *testing.T, s *Server) *tunUDPState {
 	ctx, cancel := context.WithCancel(s.trafficContext())
 	a, b := net.Pipe()
 	u := &tunUDPState{a: &udpAssociation{server: s, ctx: ctx, cancel: cancel, source: netip.MustParseAddr("10.50.0.2")}, c: a, t: tunstack.Flow{Source: netip.MustParseAddrPort("10.50.0.2:41444"), Destination: netip.MustParseAddrPort("203.0.113.60:4444"), Protocol: tunstack.UDP, Epoch: 44}, sessions: map[tunNATKey]*tunNATSession{}}
+	u.a.tunState = u
 	maxActivity(u.a)
 	t.Cleanup(func() { cancel(); u.closePC(); u.pcWG.Wait(); a.Close(); b.Close() })
 	return u

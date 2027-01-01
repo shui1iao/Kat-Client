@@ -361,6 +361,7 @@ No default drain budget is enlarged by this change.
 - `status.connections.total`：本次启动的逻辑 TCP/UDP 流总数（不是入站传输 socket/握手次数），停止为 null。`traffic.rules` 保留内核快照标签/顺序，`rules_since` 为该内存累计起点；客户端不跨重启累计规则计数。
 - `connections.list {closed_limit?:1..500=200}`：`{active,closed,total,connection_instance,sampled_at?}`。`sampled_at` 是内核快照取完、聚合前的 Unix 毫秒时间，旧版本可缺省。运行时 `connection_instance` 是本次内核启动的非空字符串，停止时为空串；每个活跃行的 `member_ids` 是生成该行时的全部成员 ID（单例也包含自身），`id` 仅是展示代表。closed 500 条内存环形缓冲，最新在前，增加 end；停止/重启清空。source 保持 ConnInfo 的前缀截断，host 在能取得嗅探域名时提供。
 - `logs.connections {after?:seq,limit?:1..500=200}`：`{entries,next_seq,dropped}`。独立 2000 条内存缓冲，游标同 logs.get，停止可保留；进程退出清空，不写磁盘且不参与诊断导出。TCP 建立完成/失败记录结果；UDP 每个新目标路由决定记录，建立失败另记错误。现有 logs.get 完全不变。
+- 「连接 → 已关闭」与「日志 → 连接日志」分别按各自窗口内的成员合并；流量累加，用时按最早开始至最晚结束计算（包含中间空档），并行连接不重复累加时长。成员仍活跃时不显示整组结束时间。两处记录窗口和分组条件不同，成员集合未必相同。
 - `dns.query {name,type?:A|AAAA|both}`：走当前内核同一 DNS 链和缓存；type 仅过滤已有双栈解析的返回视图，不改变查询/缓存/TTL，不绕过缓存。返回实际回答上游（缓存命中为缓存原始上游）、耗时及 cached；系统答案不进内核缓存。失败码 invalid_params、invalid_name、core_not_running、dns_failed。
 - 可选 `client.sniff: {enabled:boolean,override_destination:boolean,tcp_ports?:string,udp_ports?:string,timeout?:string}`（两个布尔字段仍必填，旧的两字段文档完全兼容），缺省关闭。仅给生成的 kat-client SOCKS 入站传递内核已有嗅探选项；系统代理与 TUN 均经此入站。TCP 缺省/空串为 `80,443,8080,8443`，UDP 为 `443`；端口串与内核同规则（逗号或 `/` 分隔、`8000-8100` 范围、`none` 关闭该网络）。timeout 为 Go duration 字符串，1ms–2s；缺省或零时仍为 300ms。校验失败返回 `client.sniff.<字段>`，即使 disabled 也验证而不丢配置；未知字段/错误类型拒绝。设置页毫秒输入只在失焦/回车后保存。支持 TLS SNI / HTTP Host / QUIC SNI，不增加逐协议开关或其它路由机制。原始 JSON/YAML 字节、未知大整数、get/apply 与格式互转保留可选字段，不实体化默认值。
 - `resources.list {}`：返回 items，不含 URL/token/路径。未知大小/条数/时间为 null；停止状态列出配置项并标 pending，不将磁盘存在误当成加载成功。规则集条数来自成功解析，MMDB 不把节点数冒充记录数。
@@ -459,7 +460,11 @@ Smart 专有字段：
 
 IPC `status.groups[]` 新增 `selection_mode / algorithm_version=2 / default_member / most_used_member / learned_sites / selection_reason / candidate / confirm_progress / confirm_required / remaining_dwell_ms`。`current` 仍是默认推荐/健康固定，不是按网站模式的唯一出口；`most_used_member` 是近 10 分钟新连接最多的成员。成员新增 `decision_score_ms / score_parts / effective_samples / sample_count / success_rate / health_state / cooldown_until / dial_ms / confirm_progress / confirm_required`；样本未知分数为 null。分解含响应成本、失败项、抖动项、冷测速、真实首响占比与权重。普通 status 不导出站点 key/域名表，仅计数。
 
-`client.close_on_switch`：bool，缺省 **true**。用户手动改变任意组 `selected` 或 `fixed`（含取消固定）成功提交后，只关闭提交前捕获且策略链包含该组的旧 TCP/UDP/TUN 逻辑连接。嵌套链任意位置可命中；其它组（如 Emby）不受影响。开关关闭时保留旧连接。失败/取消提交、订阅自动刷新、自动性能切换不触发该操作。设置页「延迟测速」卡内立即保存开关，失败沿现有居中错误处理。
+`client.close_on_switch`：bool，缺省 **true**。在「设置 → 网络与测速 → 手动切换时断开旧连接」修改并保存。仅在手动切换成功后，异步断开提交前捕获的受影响逻辑连接，不强制重启内核。
+
+- 手动选择、固定或取消固定节点：按经过的策略组匹配，包含嵌套组。
+- 规则与全局互切，或全局模式更换策略组：比较路由选定的策略出口，不以动态组当前成员推测旧连接。两个不同的策略组即使暂时选中同一节点，仍属于不同策略。不能确认策略变化时保留旧连接，例如需要重新解析域名、缺少必要进程证据或共享 UDP 映射无法按目标拆分。切换期间新建的连接不在旧快照内。
+- 开关关闭、提交失败或回滚、自动订阅刷新、Smart 自动选优，以及仅切入或离开直连模式，不触发上述模式切换清理。
 
 订阅 model2 不变；`smart` 与 `damping` 按现有局部 overlay 字段保存，刷新保留。已有 mihomo 导入仍不把第三方 fork 的 Smart/model 字段伪装成 Kat 支持；可用原生 Kat Smart 或本地把导入组改成 Smart，不新增导入框架。
 
@@ -483,7 +488,7 @@ IPC `status.groups[]` 新增 `selection_mode / algorithm_version=2 / default_mem
 - 侧栏/设置的 `core_restart` 与托盘重启共享宿主逻辑：先恢复自有系统代理/TUN 重定向，再对当前 core 正常 stop/EOF；总计 5 秒仍未退出才通过保留的已核对用户身份与固定镜像的原始子进程句柄终止。退出后创建新的 core 进程（PID 改变），握手并启动当前已保存配置，按原持久意图恢复网络；IPC 不响应不阻止这条恢复路径。不新增 SYSTEM 服务接口/权限，不按进程名或任意 PID 杀进程。旧代理看门狗必须退出后才恢复新代理，避免迟到恢复覆盖新状态。
 - 选节点/固定/取消固定仍调用原 `document.apply`。格式相同且只有 `kernel.groups[].selected`/`fixed` 不同时，运行中直接更新受影响组并持久化原选择/订阅本地覆盖；响应增加可选 `selection_only:true`。监听器、DNS、自动探测和 Smart 学习状态不重建，手动测速任务不取消。其它编辑（含成员/类型/权重/客户端设置/格式转换）仍走原完整 apply 事务及取消边界。
 - 主窗口与托盘共享 `DocumentSession.select` 写入队列，从最新已接纳原文派生每次选择；允许快速连续点击，不进入全页 saving，最新乐观投影保持到对应请求结束，失败恢复已接纳状态并用原居中错误弹窗。编辑器/未保存草稿/不确定事务/安装边界仍受原保护。
-- `client.close_on_switch` 默认开：仅在手动选择/固定/取消固定时关闭操作前捕获、策略链含该组的旧 TCP/UDP 逻辑流；关时保持。自动组自行切换不调用这条关闭路径，其它组的既有流不受影响。
+- 主窗口与托盘共用上述 `client.close_on_switch` 逻辑，默认开启。关闭动作不等待每个应用完成重连。
 - 安装显示名 Kat，内部 app ID、服务内部名、数据/注册表权威名称不变。新装默认 Program Files\Kat，升级保持登记根目录（包括旧 Program Files\Kat Client）。向导和静默安装都不自动运行；完成页“立即运行 Kat”默认不选，选中时经普通用户入口启动。“创建桌面快捷方式”新装默认选、升级继承原存在状态，完成时选/不选均应用，仅变更自有链接并保留外部链接；开始菜单始终创建。最终安装包名 Kat-Setup-x64.exe，源码包名 Kat-Source.tar.gz；不签名、不导入信任证书。
 
 ## 来源策略组动态成员（`include_group`）

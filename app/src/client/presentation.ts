@@ -75,6 +75,17 @@ export function confirmedClosures(frozen: ConnectionsReply, latest: ConnectionsR
   const active = (frozen.active ?? []).filter(row => !row.member_ids?.length || !row.member_ids.every(id => gone.has(id)));
   return { ...frozen, active };
 }
+
+/** Retain the entire target of an unresolved aggregate, including members
+ * already gone. Only a wholly confirmed frozen row retires its target. */
+export function checkFrozenClosures<T extends { data: ConnectionsReply; pending: number[] }>(frozen: T, latest: ConnectionsReply): T {
+  const data = confirmedClosures(frozen.data, latest, frozen.pending);
+  if (data.active.length === frozen.data.active.length) return frozen;
+  const remaining = new Set<number>();
+  for (const row of data.active) for (const id of row.member_ids ?? []) remaining.add(id);
+  return { ...frozen, data, pending: frozen.pending.filter(id => remaining.has(id)) };
+}
+
 export function ruleKindLabel(kind:string,payload=''){return ({final:'FINAL',ip_cidr:payload.includes(':')?'IP-CIDR6':'IP-CIDR',ip_asn:'IP-ASN',src_ip_cidr:'SRC-IP',dst_port:'DST-PORT',process_name:'PROCESS-NAME'} as Record<string,string>)[kind]??kind.toUpperCase().replaceAll('_','-');}
 export function ruleType(r:SourceObject){const f=simpleMatch(r);return f?ruleKindLabel(f,String(r[f])):'COMPLEX';}
 // Display only: preserve the original string in title and never rewrite routing data.

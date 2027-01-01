@@ -1,3 +1,4 @@
+import { exitLabels } from '../client/flow';
 import { SERIES_COLORS, trafficSlices } from '../client/display';
 import type { CoreStatus, Group } from '../client/types';
 import type { Bar } from './WeekBars';
@@ -113,13 +114,16 @@ export function policyDistribution(t: Traffic | undefined, groups: Group[] | und
     raw.push({ name: 'direct', up: t.direct_up ?? 0, down: t.direct_down ?? 0 });
   }
   let n = 0;
-  const slices = trafficSlices(raw).map((s) => {
+  const measured = trafficSlices(raw);
+  const names = exitLabels(measured.map(s => s.label), key => key === 'direct' ? '直连' : key === 'reject' ? 'Reject' : label(key));
+  const slices = measured.map((s) => {
     const id = s.label;
+    const name = names.get(id) ?? label(id);
     if (id === 'direct' || id === 'reject') {
-      return { ...s, id, label: id === 'direct' ? 'Direct' : 'Reject', groupType: id, color: id === 'direct' ? 'var(--direct)' : 'var(--bad)' };
+      return { ...s, id, label: name, groupType: id, color: id === 'direct' ? 'var(--direct)' : 'var(--bad)' };
     }
     const own = meta.get(id);
-    return { ...s, id, label: label(id), iconUrl: own?.icon, groupType: own?.type ?? 'select', color: SERIES_COLORS[n++ % SERIES_COLORS.length] };
+    return { ...s, id, label: name, iconUrl: own?.icon, groupType: own?.type ?? 'select', color: SERIES_COLORS[n++ % SERIES_COLORS.length] };
   });
   return { slices, total: slices.reduce((sum, d) => sum + d.value, 0) };
 }

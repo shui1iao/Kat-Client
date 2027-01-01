@@ -31,9 +31,9 @@ function ProbeForm({ c }: { c: Client }) {
           .catch((err) => setError(errorText(err)));
       }}
     >
-      <SettingRow title="手动切换节点时断开该组的旧连接" className="close-on-switch">
+      <SettingRow title="手动切换时断开旧连接" hint="切换节点、全局策略组或在规则与全局之间切换时，只断开受影响的旧连接。" className="close-on-switch">
         <SettingSwitch
-          ariaLabel="手动切换节点时断开该组的旧连接"
+          ariaLabel="手动切换时断开旧连接"
           on={value.close_on_switch}
           onToggle={(next) => set('close_on_switch', next)}
         />
