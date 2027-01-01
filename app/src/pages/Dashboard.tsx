@@ -103,8 +103,8 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   }
   const slots = useRef<FlowSlots>([[], [], []]);
   const flow = useMemo(
-    () => flowModel(panel === 'flow' ? items : NO_ITEMS, c.connectionSpeeds, slots.current),
-    [panel, items, c.connectionSpeeds],
+    () => flowModel(panel === 'flow' ? items : NO_ITEMS, c.connectionSpeeds, slots.current, c.policyIndex.nodes),
+    [panel, items, c.connectionSpeeds, c.policyIndex.nodes],
   );
   useLayoutEffect(() => {
     if (panel === 'flow') slots.current = flow.slots;
@@ -112,6 +112,7 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
   const programs = useMemo(() => new Map((panel === 'flow' ? items : NO_ITEMS).map((x) => [x.process_name || '', x.process_path])), [panel, items]);
   const names = useMemo(() => (groups ?? []).map((g) => g.name), [groups]);
   const proxiedPart = flow.proxied;
+  const shareHint = '按已确定出口的活跃连接数计算，不计入内部 DNS 查询、已拒绝和出口未定的连接。';
   const groupIcon = (name: string) => {
     const group = groups?.find(g => g.name === name);
     const icon = panel === 'check' ? diagnosticIcon(group?.icon) : group?.icon;
@@ -189,11 +190,10 @@ export function Dashboard({ c, diagnostics, moving, onConnections, onSubscriptio
                   <button type="button" className="flow-count" onClick={() => onConnections(null)}
                     {...tip(running ? `TCP ${countStr(tcp)} · UDP ${countStr(udp)} · 累计 ${countStr(s?.connections.total)}\n相同连接可能合并显示，活跃数按连接 ID 统计；旧内核未提供时按行统计。` : null)}>
                     <Icon name="connections" size={15} />
-                    <b>{running ? countStr(c.connectionError ? null : s?.connections.active) : '—'}</b>个连接
+                    <span><b>{running ? countStr(c.connectionError ? null : s?.connections.active) : '—'}</b>个连接</span>
                   </button>
-                  <span className="flow-basis" {...tip('按活跃连接的上传和下载速率之和计算占比，不按连接数计算。')}>实时速率</span>
-                  <span className="key is-proxy">代理<b>{proxiedPart == null ? '—' : `${proxiedPart}%`}</b></span>
-                  <span className="key is-direct">直连<b>{proxiedPart == null ? '—' : `${100 - proxiedPart}%`}</b></span>
+                  <span className="key is-proxy" {...tip(shareHint)}>代理<b>{proxiedPart == null ? '—' : `${proxiedPart}%`}</b></span>
+                  <span className="key is-direct" {...tip(shareHint)}>直连<b>{proxiedPart == null ? '—' : `${100 - proxiedPart}%`}</b></span>
                   <span className="flow-share" aria-hidden="true">
                     {proxiedPart != null && proxiedPart > 0 && <i style={{ flexGrow: proxiedPart, background: 'var(--proxy)' }} />}
                     {proxiedPart != null && proxiedPart < 100 && <i style={{ flexGrow: 100 - proxiedPart, background: 'var(--direct)' }} />}

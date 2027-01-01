@@ -28,7 +28,7 @@ fn design_tokens() {
   out.push_str("};\n");
  }
  let root=block("\n:root {");
- for (name,token) in [("OUTER_RADIUS","r-card"),("ROW_RADIUS","r-ctl"),("ROW_H","side-row"),("ROW_GAP","side-gap"),("SWITCH_W","side-switch-w"),("SWITCH_H","side-switch-h"),("FS_TITLE","fs-title"),("FS_META","fs-meta"),("FS_MICRO","fs-micro")]{
+ for (name,token) in [("OUTER_RADIUS","r-card"),("ROW_RADIUS","r-ctl"),("SEG_INSET","seg-inset"),("SEG_RADIUS","seg-radius"),("ROW_H","side-row"),("ROW_GAP","side-gap"),("SWITCH_W","side-switch-w"),("SWITCH_H","side-switch-h"),("FS_TITLE","fs-title"),("FS_META","fs-meta"),("FS_MICRO","fs-micro")]{
   let v:f32=get(&root,token).strip_suffix("px").and_then(|v|v.parse().ok()).unwrap_or_else(||panic!("--{token} must be in px"));
   out.push_str(&format!("pub const {name}: f32 = {v:?};\n"));
  }

@@ -206,6 +206,8 @@
   --h-ctl: 34px;        /* standard input / button */
   --h-ctl-sm: 34px;     /* toolbar & card-header controls */
   --h-seg: 28px;        /* every segmented slider */
+  --seg-inset: 3px;     /* shared with the native tray mode selector */
+  --seg-radius: 6px;
   /* Three corners, each half the one before: what holds things (cards, dialogs, menus), what is
      pressed or typed in, and small labels. A control sits --inset from the edge of its card, so
      both arcs share one centre: --r-ctl = --r-card - --inset. */

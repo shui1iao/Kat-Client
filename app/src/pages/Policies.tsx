@@ -46,6 +46,20 @@ function activate(e: KeyboardEvent, fn: () => void) {
   }
 }
 
+// Only hide a matching prefix when GroupIcon actually paints that flag.
+// A service badge, a custom image (including one loaded later), or an exit
+// in a different region must keep the original label.
+function nestedExit(group: string, name: string) {
+  const iso = regionOf(group)?.iso;
+  if (!iso) return name;
+  const flag = isoToFlag(iso);
+  if (!name.startsWith(flag)) return name;
+  // Punctuation is part of the exit name: "-1" and "1" are distinct.
+  const short = name.slice(flag.length).trimStart();
+  if (!short) return name;
+  return <><span className="same-region-prefix">{name.slice(0, -short.length)}</span>{short}</>;
+}
+
 // Group-local counts, not probe samples, current selection or the visible sort order.
 function smartUsage(count: number | undefined, mostUsed: boolean) {
   if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
@@ -298,9 +312,11 @@ export function Policies({
           const nestedNode = isGroup ? pathOf(m).node : null;
           const protoType = member?.protocol ?? typeByName.get(m) ?? '';
           const isDirectOrReject = m === 'direct' || m === 'reject';
-          const subtitle = isGroup ? `→ ${nestedNode ? c.label(nestedNode) : '无可用节点'}`
+          const exitName = nestedNode ? c.label(nestedNode) : '无可用节点';
+          const subtitle = isGroup ? `→ ${exitName}`
             : isDirectOrReject ? c.label(m) : protoType ? protocolInfo(protoType).label : '—';
           const usage = g.type === 'smart' ? smartUsage(member?.tcp_dials_10m, runtime?.most_used_member === m) : null;
+          const usageText = usage && <span className="smart-usage" data-tone={usage.tone}>{usage.label}</span>;
           const probeMember = probeAction(c, 'node', target, testing);
           const choose = {
             disabled: choiceDisabled(),
@@ -349,13 +365,15 @@ export function Policies({
                   <Icon name={m === 'direct' ? 'direct' : m === 'reject' ? 'shield' : 'nodes'} size={22} />
                 </span>
               )}
-              <span className="row-t" {...tip(usage ? null : c.label(m), true)}>
-                {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
+              <span className="row-t">
+                <span className="member-name ell" {...tip(usage ? null : c.label(m), true)}>
+                  {region && !isGroup ? bareName(c.label(m)) : c.label(m)}
+                </span>
                 {showPin && <Icon name="pin" size={12} />}
+                {isGroup && usageText}
               </span>
               <span className="row-s" {...tip(isGroup && !usage ? subtitle : null, true)}>
-                {usage ? <span className="smart-usage" data-tone={usage.tone}>{usage.label}</span> : subtitle}
-                {usage && isGroup && ` ${subtitle}`}
+                {isGroup ? <>→ {nestedExit(m, exitName)}</> : usageText ?? subtitle}
                 {standIn && ' · 暂代'}
                 {nodeReading && ` · 最近测速 ${nodeReading}`}
               </span>

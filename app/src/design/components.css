@@ -435,8 +435,8 @@ textarea.inp {
 .seg-fill::after {
   content: "";
   position: absolute;
-  inset: 3px;
-  border-radius: calc(var(--r-ctl) - 2px);
+  inset: var(--seg-inset);
+  border-radius: var(--seg-radius);
   background: var(--thumb);
   box-shadow: var(--shadow-thumb);
 }
@@ -502,7 +502,7 @@ textarea.inp {
 }
 
 /* Only the sliding surface is translucent, not its text or icons. */
-.glide-member { z-index: 1; background: var(--picked); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.glide-member { z-index: 1; background: var(--picked); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent); }
 
 .seg > button {
   position: relative;

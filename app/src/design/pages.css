@@ -187,7 +187,7 @@
 /* ---------- Streams ---------- */
 .flow-sum {
   display: grid;
-  grid-template-columns: minmax(104px, max-content) 80px 90px 90px 106px;
+  grid-template-columns: minmax(104px, max-content) 104px 90px 106px;
   align-items: center;
   font-size: var(--fs-micro);
   color: var(--text-2);
@@ -197,17 +197,19 @@
 .flow-count {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   height: 28px;
-  margin-left: -6px;
+  margin-inline-end: 6px;
   padding: 0 6px;
   border-radius: var(--r-ctl);
 }
+.flow-count > span { display: inline-flex; align-items: baseline; gap: 4px; line-height: 18px; }
 .flow-count:hover { background: var(--hover); }
-.flow-basis { border-inline-start: 1px solid var(--line-3); padding-inline-start: 14px; }
+.flow-sum .is-proxy { border-inline-start: 1px solid var(--line-3); padding-inline-start: 14px; }
 @container kat-workspace (max-width: 760px) {
-  .flow-sum { grid-template-columns: minmax(98px, max-content) 74px 86px 86px 72px; }
-  .flow-basis { padding-inline-start: 10px; }
+  .flow-sum { grid-template-columns: minmax(98px, max-content) 96px 86px 72px; }
+  .flow-sum .is-proxy { padding-inline-start: 10px; }
 }
 .flow-share {
   display: flex;
@@ -771,11 +773,6 @@
   font-size: var(--fs-micro);
 }
 
-.member .row-t > svg {
-  margin-left: 6px;
-  vertical-align: -1px;
-}
-
 .pc-route i {
   margin: 0 5px;
   font-style: normal;
@@ -851,21 +848,20 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  /* Keep a numbered name and protocol beside a three-digit latency. */
-  --tile-min: 224px;
-  grid-template-columns: repeat(auto-fill, minmax(min(var(--tile-min), 100%), 1fr));
+  /* Every group uses the same tracks; resizing only changes the column count. */
+  grid-template-columns: repeat(auto-fill, 260px);
+  justify-content: start;
   grid-auto-rows: 56px;
   gap: 12px;
   padding: 2px 14px 14px;
 }
 
-/* Route labels include an arrow and flag; weighted readings need a wider last column. */
-.member-grid:has(> [data-subgroup]) { --tile-min: 244px; }
-.member-grid[data-weighted] { --tile-min: 280px; }
-.member-grid[data-weighted]:has(> [data-subgroup]) { --tile-min: 304px; }
-/* A nested Smart member shows both usage and the exit on its second line. */
-.member-grid:has(> [data-subgroup] .smart-usage) { --tile-min: 300px; }
-.member-grid[data-weighted]:has(> [data-subgroup] .smart-usage) { --tile-min: 360px; }
+/* Keep the full second line for the exit of a nested Smart group. */
+:where(.member .row-t) .smart-usage { color: var(--text-3); }
+.member > .pc-icon-box.is-flag ~ .row-s .same-region-prefix { display: none; }
+/* Leave room for a different exit flag without shrinking the font or tile. */
+.member-grid[data-weighted] .member[data-subgroup] { column-gap: 4px; }
+.member-grid[data-weighted] .member[data-subgroup] .nt-test .metric-value { word-spacing: -1.5px; }
 .member-grid[data-weighted] .nt-test { max-width: 120px; }
 .member-grid[data-weighted] .nt-test > span { overflow: hidden; text-overflow: ellipsis; }
 
@@ -889,7 +885,7 @@
   grid-template-columns: 26px minmax(0, 1fr) auto;
   grid-template-rows: 20px 20px;
   align-content: center;
-  gap: 0 8px;
+  gap: 0 6px;
   height: 100%;
   padding: 0 5px 0 10px;
   /* Every node is its own tile; the current one is pale blue. */
@@ -917,9 +913,17 @@
 }
 
 /* Keep the latency centered on the whole tile, like the icon, even for nested groups. */
-.member .row-t { grid-area: 1 / 2; transition: color var(--t-fast) var(--ease); }
+.member .row-t {
+  grid-area: 1 / 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: color var(--t-fast) var(--ease);
+}
+.member .member-name { min-width: 0; }
+.member .row-t > :is(svg, .smart-usage) { flex: none; }
 .member .row-s { grid-area: 2 / 2; font-size: var(--fs-micro); }
-.member .nt-test { grid-area: 1 / 3 / 3 / 4; height: 24px; min-width: 32px; padding-inline: 0 6px; }
+.member .nt-test { grid-area: 1 / 3 / 3 / 4; height: 24px; min-width: 32px; padding-inline: 0 4px; }
 .member .nt-test .metric-value { font-size: var(--fs-micro); }
 .member.on .row-t { color: var(--accent-text); }
 

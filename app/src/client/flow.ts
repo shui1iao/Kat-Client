@@ -24,7 +24,7 @@ export interface FlowModel {
   /** Include folded exits so the same name stays unambiguous when a row changes hands. */
   exits: string[];
   connections: number;
-  /** Share of the measured speed that left through a proxy, 0..100. Null while one side is still unmeasured. */
+  /** Proxy share of classified active connections, 0..100. Independent of rate samples. */
   proxied: number | null;
 }
 
@@ -128,14 +128,20 @@ export function flowModel(
   items: readonly ConnectionInfo[],
   speeds: Readonly<Record<number, number | null>>,
   previous: FlowSlots,
+  nodes: { has(name: string): boolean },
 ): FlowModel {
+  let proxy = 0, direct = 0;
   const rows = items.map((x) => {
     const speed = speeds[x.id];
-    return {
-      keys: flowKeys(x),
-      count: activeMultiplicity(x),
-      rate: usable(speed) ? speed : null,
-    };
+    const keys = flowKeys(x);
+    const count = activeMultiplicity(x);
+    const exit = keys[2];
+    // A dialing group may not have selected its leaf. Only count a known
+    // outbound, never a policy name or the internal DNS gateway. A user
+    // node named "dns" remains valid when the routing rule is not "dns".
+    if (exit === 'direct') direct += count;
+    else if (exit && exit !== 'reject' && !(x.rule === 'dns' && exit === 'dns') && nodes.has(exit)) proxy += count;
+    return { keys, count, rate: usable(speed) ? speed : null };
   });
   const total = rows.reduce((sum, r) => sum + (r.rate ?? 0), 0);
   const connections = rows.reduce((sum, r) => sum + r.count, 0);
@@ -147,13 +153,7 @@ export function flowModel(
   const slots = weights.map((w, i) => keepSlots(previous[i], w, FLOW_ROWS)) as FlowSlots;
 
   const paths = new Map<string, FlowPath>();
-  const sides = { proxy: { rate: 0, unread: false }, direct: { rate: 0, unread: false } };
   for (const r of rows) {
-    if (r.keys[2] && r.keys[2] !== 'reject') {
-      const side = r.keys[2] === 'direct' ? sides.direct : sides.proxy;
-      if (r.rate == null) side.unread = true;
-      else side.rate += r.rate;
-    }
     const keys = r.keys.map((k, i) => (slots[i].includes(k) ? k : FLOW_REST)) as FlowKeys;
     const id = JSON.stringify(keys);
     const old = paths.get(id);
@@ -164,9 +164,7 @@ export function flowModel(
       old.connections += r.count;
     }
   }
-  const { proxy, direct } = sides;
-  const moved = proxy.rate + direct.rate;
-  // A side nobody has measured yet is unknown, not zero.
-  const known = moved > 0 && [proxy, direct].every((side) => side.rate > 0 || !side.unread);
-  return { paths: [...paths.values()], slots, exits: [...weights[2].keys()], connections, proxied: known ? Math.round((proxy.rate / moved) * 100) : null };
+  const classified = proxy + direct;
+  const proxied = classified ? Math.round(100 * proxy / classified) : null;
+  return { paths: [...paths.values()], slots, exits: [...weights[2].keys()], connections, proxied };
 }

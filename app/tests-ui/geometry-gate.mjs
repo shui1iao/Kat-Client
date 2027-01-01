@@ -473,6 +473,18 @@ try {
     await vCtx.addInitScript(() => {
       const d = JSON.parse(window.__TEST.text);
       d.kernel.routing ??= { final: 'direct', rules: [] };
+      // Exercise real member rendering as well as the synthetic column checks.
+      const pinned = '新加坡自动选择';
+      const members = [pinned, '美国一', '美国二'];
+      const exits = ['🇸🇬 新加坡 01', '🇺🇸-1', '🇺🇸1'];
+      d.kernel.groups.push({ name: 'Nested', type: 'smart', members, fixed: pinned,
+        priority: { [pinned]: 1.25 }, probe: d.kernel.groups[1].probe });
+      members.forEach((name, i) => {
+        const leaf = `example-${i}`;
+        d.kernel.outbounds.push({ ...d.kernel.outbounds[0], name: leaf, filter_name: exits[i] });
+        d.kernel.groups.push({ name, type: 'select', members: [leaf], selected: leaf });
+        window.__TEST.probes[leaf] = window.__TEST.probes[name] = 148;
+      });
       d.kernel.routing.rules = Array.from({ length: 5000 }, (_, i) => ({
         domain_suffix: `virtual-rule-${i}.example.com`,
         action: i % 2 === 0 ? 'direct' : 'route',
@@ -509,6 +521,11 @@ try {
           }
           if (m === 'status') {
             const s = await inv(cmd, args);
+            const nested = s.groups.find(g => g.name === 'Nested');
+            if (nested) {
+              nested.most_used_member = pinned;
+              nested.members[0].tcp_dials_10m = 12;
+            }
             s.traffic.daily = [{ date: '2026-11-27', up: NaN, down: Infinity, direct: -500, proxy: NaN }, { date: '2026-11-28', up: 4096, down: 8192 }];
             s.connections = { active: bigConns.length, total: bigConns.length, tcp: 1334, udp: 666, items: bigConns.slice(0, 20) };
             s.rules = d.kernel.routing.rules.map((r, idx) => ({
@@ -572,14 +589,14 @@ try {
         for (const kind of ['node', 'subgroup', 'smart-subgroup']) {
           const nested = kind !== 'node';
           const tile = grid.querySelector(nested ? '.member[data-subgroup]' : '.member:not([data-subgroup])').cloneNode(true);
-          tile.querySelector('.row-t').textContent = nested ? 'US' : '美国 洛杉矶 01';
+          tile.querySelector('.member-name').textContent = nested ? 'US' : '美国 洛杉矶 01';
           const subtitle = tile.querySelector('.row-s');
           subtitle.textContent = nested ? '→ 🇺🇸 美国 洛杉矶 01' : 'Shadowsocks';
           if (kind === 'smart-subgroup') {
             const usage = document.createElement('span');
             usage.className = 'smart-usage';
             usage.textContent = '最常使用';
-            subtitle.prepend(usage, ' ');
+            tile.querySelector('.row-t').append(usage);
           }
           sample.replaceChildren(tile);
           const latency = tile.querySelector('.nt-test');
@@ -589,7 +606,11 @@ try {
             for (const width of [564, 640, 682, 730, 760, 784, 850, 904, 964, 1100]) {
               sample.style.width = `${width}px`;
               const tag = `member ${width}px ${kind} weighted=${weighted}`;
-              for (const el of tile.querySelectorAll('.row-t, .row-s, .nt-test, .nt-test > span')) {
+              const rect = tile.getBoundingClientRect();
+              if (Math.abs(rect.width - 260) > 0.5 || Math.abs(rect.height - 56) > 0.5) {
+                issues.push(`${tag} unexpected size ${rect.width} × ${rect.height}`);
+              }
+              for (const el of tile.querySelectorAll('.row-t, .member-name, .row-s, .nt-test, .nt-test > span')) {
                 if (el.scrollWidth > el.clientWidth + 1) issues.push(`${tag} clipped ${el.textContent}`);
               }
               for (const el of [latency, tile.querySelector('.lead, .pc-icon-box')]) {
@@ -604,6 +625,21 @@ try {
     failures.push(...tileIssues);
     await head.press('Enter');
     await vp.waitForFunction(() => document.querySelector('.pcard') && !document.querySelector('.pcard .pc-reveal-inner > *'));
+    const nestedCard = vp.locator('.pcard[data-group="Nested"]');
+    await nestedCard.locator('.pc-head').click();
+    const pinnedRow = nestedCard.locator('[data-member="新加坡自动选择"]');
+    await pinnedRow.locator('.smart-usage').filter({ hasText: '最常使用' }).waitFor();
+    await pinnedRow.locator('.nt-test').filter({ hasText: '1.25' }).waitFor();
+    assert.deepEqual(await nestedCard.locator('.member .row-s').allInnerTexts(), ['→ 新加坡 01', '→ -1', '→ 1']);
+    assert.ok(await pinnedRow.evaluate(row => {
+      const title = row.querySelector('.row-t'), name = title.querySelector('.member-name');
+      const pin = title.querySelector('svg').getBoundingClientRect();
+      const usage = title.querySelector('.smart-usage').getBoundingClientRect();
+      return name.scrollWidth > name.clientWidth && name.clientWidth > 0 && getComputedStyle(name).textOverflow === 'ellipsis' &&
+        name.getBoundingClientRect().right <= pin.left && pin.width >= 12 && pin.right <= usage.left &&
+        usage.width > 0 && usage.right <= title.getBoundingClientRect().right + 0.5 && title.scrollWidth <= title.clientWidth + 1;
+    }), 'only the name can shrink; the pin and usage must fit');
+    await nestedCard.locator('.pc-head').click();
     await vp.click('[data-page="connections"]');
     await vp.waitForSelector('.conn-entry');
 

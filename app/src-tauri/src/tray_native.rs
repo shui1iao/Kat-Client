@@ -105,7 +105,7 @@ mod design {
     include!(concat!(env!("OUT_DIR"), "/design_tokens.rs"));
 }
 pub use design::OUTER_RADIUS;
-use design::{FS_META, FS_MICRO, FS_TITLE, ROW_GAP, ROW_H, ROW_RADIUS, SWITCH_H, SWITCH_W};
+use design::{FS_META, FS_MICRO, FS_TITLE, ROW_GAP, ROW_H, ROW_RADIUS, SEG_INSET, SEG_RADIUS, SWITCH_H, SWITCH_W};
 
 impl Palette {
     pub const fn for_theme(theme: Theme) -> Self {
@@ -696,15 +696,20 @@ impl Layout {
                     let target = HitTarget::SelectItem { id: child.id.clone(), is_radio: true, checked };
                     let hovered = p.hit(cell, true, enabled, true, target);
                     let dim = if enabled { 1.0 } else { DISABLED };
+                    // Only the visible thumb is inset. Keep the full cell for hit testing and text.
+                    let thumb = RectF::new(
+                        cell.x + SEG_INSET, cell.y + SEG_INSET,
+                        cell.w - 2.0 * SEG_INSET, cell.h - 2.0 * SEG_INSET,
+                    );
                     if checked {
-                        p.fill(cell, ROW_RADIUS, pal.selected.with_alpha_scale(dim), true);
+                        p.fill(thumb, SEG_RADIUS, pal.selected.with_alpha_scale(dim), true);
                         if hovered {
                             p.shapes.push(ShapeDraw::RoundedStroke {
-                                rect: cell, radius: ROW_RADIUS, stroke: 1.5, color: pal.solid, in_list: true,
+                                rect: thumb, radius: SEG_RADIUS, stroke: 1.5, color: pal.solid, in_list: true,
                             });
                         }
                     } else if hovered {
-                        p.fill(cell, ROW_RADIUS, pal.hover, true);
+                        p.fill(thumb, SEG_RADIUS, pal.hover, true);
                     }
                     let ink = if checked || hovered { pal.text } else { pal.text2 };
                     p.text(cell, &child.title, FS_META, FontWeight::Medium, ink.with_alpha_scale(dim), TextAlign::Center, true);
@@ -3335,8 +3340,16 @@ mod tests {
             let selected = sample(0);
             assert_eq!(selected, pal.selected);
             let focused = Layout::compute(&nodes, &[], theme, false, None, Some(0), 0.0, 0.0, 560.0);
+            let cell = focused.items[0].rect;
+            let thumb = RectF::new(cell.x + 3.0, cell.y + 3.0, cell.w - 6.0, cell.h - 6.0);
+            assert_eq!(focused.hit_test(cell.x + 1.0, cell.y + cell.h * 0.5), Some(0));
             assert!(focused.shapes.iter().any(|s| matches!(s,
-                ShapeDraw::RoundedStroke { rect, color, .. } if *rect == focused.items[0].rect && *color == pal.solid
+                ShapeDraw::RoundedRect { rect, radius, color, .. }
+                    if *rect == thumb && *radius == 6.0 && *color == pal.selected
+            )));
+            assert!(focused.shapes.iter().any(|s| matches!(s,
+                ShapeDraw::RoundedStroke { rect, radius, color, .. }
+                    if *rect == thumb && *radius == 6.0 && *color == pal.solid
             )));
             assert!(selected.b.abs_diff(sample(1).b) >= 15 || selected.r.abs_diff(sample(1).r) >= 15);
             assert_eq!(sample(3), pal.card);
